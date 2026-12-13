@@ -1,0 +1,201 @@
+export type NavSection =
+  | "overview"
+  | "new-research"
+  | "deep-research"
+  | "social-research"
+  | "youtube-research"
+  | "github-research"
+  | "web-research"
+  | "history"
+  | "reports"
+  | "channels"
+  | "settings";
+
+export type ResearchDepth = "quick" | "standard" | "deep";
+export type ResearchMode =
+  | "general"
+  | "deep"
+  | "competitor"
+  | "youtube"
+  | "github"
+  | "pain_points"
+  | "social"
+  | "web";
+
+export interface ChannelActionSpec {
+  name: string;
+  help: string;
+  usage: string;
+}
+
+export interface ChannelLiveTest {
+  channel: string;
+  ok: boolean;
+  passed_count: number;
+  total_count: number;
+  results: Array<{
+    channel: string;
+    action: string;
+    backend?: string;
+    passed: boolean;
+    elapsed_ms?: number;
+    error?: string | null;
+    item_count?: number;
+  }>;
+  error_message?: string | null;
+  tested_at: string;
+}
+
+export interface ChannelInfo {
+  channel: string;
+  label: string;
+  description: string;
+  level: string;
+  raw_status: string;
+  status_label: "Connected" | "Requires Login" | "Partially Working" | "Unavailable" | "Not Configured";
+  problems: string[];
+  verified_actions: string[];
+  actions: ChannelActionSpec[];
+  hint?: string | null;
+  checked_at?: string | null;
+  last_live_test?: ChannelLiveTest | null;
+  supported_in_app: boolean;
+  setup_guide?: {
+    login_command: string;
+    verify_command: string;
+    notes: string[];
+  } | null;
+}
+
+export interface ResearchStep {
+  step_key: string;
+  title: string;
+  status: "pending" | "in_progress" | "done" | "failed" | "skipped";
+  detail?: string;
+  started_at?: string;
+  finished_at?: string;
+}
+
+export interface ResearchItem {
+  id: number;
+  channel: string;
+  action: string;
+  backend?: string | null;
+  title?: string | null;
+  url?: string | null;
+  author?: string | null;
+  published_at?: string | null;
+  text?: string | null;
+  raw?: Record<string, any> | null;
+  source_kind: string;
+}
+
+export interface ChannelRun {
+  channel: string;
+  action: string;
+  status: "success" | "partial" | "failed";
+  backend?: string | null;
+  elapsed_ms?: number | null;
+  item_count: number;
+  error_code?: string | null;
+  error_message?: string | null;
+  limitation_note?: string | null;
+}
+
+export interface ReportInsight {
+  title: string;
+  detail: string;
+  kind?: "pattern" | "opportunity" | "recommendation";
+}
+
+export interface ReportData {
+  id: string;
+  task_id: string;
+  title: string;
+  query: string;
+  mode: string;
+  summary: string;
+  key_findings: string[];
+  insights: ReportInsight[];
+  limitations: string[];
+  ai_synthesis?: string | null;
+  ai_provider?: string | null;
+  created_at: string;
+}
+
+export interface ChatMessage {
+  id?: number;
+  role: "user" | "assistant";
+  content: string;
+  provider?: string | null;
+  created_at: string;
+}
+
+export interface ResearchTaskBundle {
+  task: {
+    id: string;
+    query: string;
+    mode: ResearchMode;
+    depth: ResearchDepth;
+    channels: string[];
+    max_results: number;
+    status: "queued" | "running" | "completed" | "failed";
+    current_step?: string | null;
+    progress: number;
+    error_message?: string | null;
+    created_at: string;
+    updated_at: string;
+    completed_at?: string | null;
+  };
+  steps: ResearchStep[];
+  items: ResearchItem[];
+  channel_runs: ChannelRun[];
+  report: ReportData | null;
+  chat: ChatMessage[];
+}
+
+export interface OverviewResponse {
+  metrics: {
+    total_tasks: number;
+    completed_tasks: number;
+    failed_tasks: number;
+    connected_channels: number;
+    available_channels: number;
+    login_required_channels: number;
+    partial_channels: number;
+  };
+  channels: ChannelInfo[];
+  recent_tasks: Array<{
+    id: string;
+    query: string;
+    mode: string;
+    depth: string;
+    channels: string[];
+    status: string;
+    progress: number;
+    created_at: string;
+  }>;
+  recent_reports: ReportData[];
+  ai_status: AIStatus;
+}
+
+export interface AIStatus {
+  provider: "gemini" | "openai_compatible";
+  configured: boolean;
+  gemini_configured: boolean;
+  gemini_key_masked: string;
+  gemini_model: string;
+  openai_configured: boolean;
+  openai_key_masked: string;
+  openai_base_url: string;
+  openai_model: string;
+}
+
+export interface AppSettings {
+  ai: AIStatus;
+  theme: "dark" | "light";
+  default_max_results: number;
+  agent_reach_bin: string | null;
+  bind_host: string;
+  bind_port: number;
+}

@@ -1,0 +1,683 @@
+"""FastAPI entrypoint for Reach Intelligence."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, Literal
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, PlainTextResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from .ai_provider import chat_with_research_context, get_public_ai_status, test_ai_connection
+from .config import APP_HOST, APP_PORT, FRONTEND_DIST_DIR, resolve_agent_reach_bin
+from .db import get_conn, get_setting, init_db, json_dumps, set_setting, utc_now
+from .exporter import export_json, export_markdown, export_pdf
+from .reach_runner import ALLOWED_CHANNELS, build_channel_command, run_agent_reach
+from .research_engine import execute_research_task, subscribe_task, unsubscribe_task
+
+CHANNEL_SETUP_GUIDES: dict[str, dict[str, Any]] = {
+    "instagram": {
+        "login_command": "agent-reach login instagram",
+        "verify_command": "agent-reach check instagram --text",
+        "notes": [
+            "Open a local PowerShell / Terminal window on your desktop and run `agent-reach login instagram`.",
+            "Sign in manually inside the dedicated CloakBrowser window that opens (personal Chrome is never touched).",
+            "Once logged in, click 'Test Connection' here to verify search, profile, and posts.",
+            "Until authenticated, Reach Intelligence can still search publicly indexed Instagram pages via Web fallback.",
+        ],
+    },
+    "linkedin": {
+        "login_command": "agent-reach login linkedin",
+        "verify_command": "agent-reach check linkedin --text",
+        "notes": [
+            "Open a local PowerShell / Terminal window on your desktop and run `agent-reach login linkedin`.",
+            "Sign in manually inside the dedicated CloakBrowser window.",
+            "LinkedIn native actions cover job search and job description reads; public industry Pulse articles can also be researched via Web fallback.",
+        ],
+    },
+    "reddit": {
+        "login_command": "agent-reach login reddit",
+        "verify_command": "agent-reach check reddit --text",
+        "notes": [
+            "Reddit sometimes blocks unauthenticated JSON endpoints with HTTP 403 network security blocks.",
+            "Reach Intelligence automatically uses `--backend public-web` search as a safe fallback for Reddit discussions.",
+            "You can optionally run `agent-reach login reddit` in a local PowerShell window and re-test.",
+        ],
+    },
+    "bilibili": {
+        "login_command": "agent-reach login bilibili",
+        "verify_command": "agent-reach check bilibili --text",
+        "notes": [
+            "Bilibili search and hot rankings work without login; subtitle reading may require signing in via `agent-reach login bilibili`.",
+        ],
+    },
+}
+
+
+class CreateResearchRequest(BaseModel):
+    query: str = Field(..., min_length=2, max_length=1000)
+    mode: Literal["general", "deep", "competitor", "youtube", "github", "pain_points", "social", "web"] = "general"
+    depth: Literal["quick", "standard", "deep"] = "standard"
+    channels: list[str] = Field(default_factory=lambda: ["web"])
+    max_results: int = Field(default=5, ge=1, le=15)
+    allow_public_fallback: bool = True
+    target_url: str | None = None
+
+
+class ChatRequest(BaseModel):
+    task_id: str = Field(..., min_length=3, max_length=64)
+    question: str = Field(..., min_length=2, max_length=1500)
+
+
+class SettingsUpdateRequest(BaseModel):
+    ai_provider: Literal["gemini", "openai_compatible"] | None = None
+    gemini_api_key: str | None = None
+    gemini_model: str | None = None
+    openai_api_key: str | None = None
+    openai_base_url: str | None = None
+    openai_model: str | None = None
+    theme: Literal["dark", "light"] | None = None
+    default_max_results: int | None = Field(default=None, ge=1, le=15)
+
+
+class DirectToolRequest(BaseModel):
+    target: str = Field(..., min_length=1, max_length=2048)
+    lang: str | None = "en,en-orig"
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    init_db()
+    yield
+
+
+app = FastAPI(title="Reach Intelligence API", version="1.0.0", lifespan=lifespan)
+
+_extra_cors = [
+    o.strip().rstrip("/")
+    for o in os.environ.get("REACH_CORS_ORIGINS", "").split(",")
+    if o.strip()
+]
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://127.0.0.1:5173",
+        "http://localhost:5173",
+        f"http://{APP_HOST}:{APP_PORT}",
+        f"http://localhost:{APP_PORT}",
+        *_extra_cors,
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+def _map_status_label(raw_status: str) -> str:
+    return {
+        "ready": "Connected",
+        "needs_login": "Requires Login",
+        "broken": "Partially Working",
+        "not_added": "Not Configured",
+        "needs_setup": "Not Configured",
+        "unverified": "Connected",
+    }.get(raw_status, "Unavailable")
+
+
+def _row_to_report(row: Any) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "task_id": row["task_id"],
+        "title": row["title"],
+        "query": row["query"],
+        "mode": row["mode"],
+        "summary": row["summary"],
+        "key_findings": json.loads(row["key_findings_json"] or "[]"),
+        "insights": json.loads(row["insights_json"] or "[]"),
+        "limitations": json.loads(row["limitations_json"] or "[]"),
+        "ai_synthesis": row["ai_synthesis"],
+        "ai_provider": row["ai_provider"],
+        "created_at": row["created_at"],
+    }
+
+
+def _load_task_bundle(task_id: str) -> dict[str, Any]:
+    with get_conn() as conn:
+        t_row = conn.execute("SELECT * FROM research_tasks WHERE id = ?", (task_id,)).fetchone()
+        if not t_row:
+            raise HTTPException(status_code=404, detail="Research task not found")
+        steps = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT step_key, title, status, detail, started_at, finished_at FROM research_steps WHERE task_id = ? ORDER BY id ASC",
+                (task_id,),
+            ).fetchall()
+        ]
+        items = []
+        for r in conn.execute(
+            "SELECT id, channel, action, backend, title, url, author, published_at, text, raw_json, source_kind FROM research_items WHERE task_id = ? ORDER BY id ASC",
+            (task_id,),
+        ).fetchall():
+            d = dict(r)
+            d["raw"] = json.loads(d.pop("raw_json")) if d.get("raw_json") else None
+            items.append(d)
+        runs = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT channel, action, status, backend, elapsed_ms, item_count, error_code, error_message, limitation_note FROM channel_runs WHERE task_id = ? ORDER BY id ASC",
+                (task_id,),
+            ).fetchall()
+        ]
+        rep_row = conn.execute("SELECT * FROM reports WHERE task_id = ? ORDER BY created_at DESC LIMIT 1", (task_id,)).fetchone()
+        chat = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT id, role, content, provider, created_at FROM chat_messages WHERE task_id = ? ORDER BY id ASC",
+                (task_id,),
+            ).fetchall()
+        ]
+
+    return {
+        "task": {
+            "id": t_row["id"],
+            "query": t_row["query"],
+            "mode": t_row["mode"],
+            "depth": t_row["depth"],
+            "channels": json.loads(t_row["channels_json"]),
+            "max_results": t_row["max_results"],
+            "status": t_row["status"],
+            "current_step": t_row["current_step"],
+            "progress": t_row["progress"],
+            "error_message": t_row["error_message"],
+            "created_at": t_row["created_at"],
+            "updated_at": t_row["updated_at"],
+            "completed_at": t_row["completed_at"],
+        },
+        "steps": steps,
+        "items": items,
+        "channel_runs": runs,
+        "report": _row_to_report(rep_row) if rep_row else None,
+        "chat": chat,
+    }
+
+
+async def _refresh_diagnostics() -> dict[str, Any]:
+    doc_res, ch_res, br_res, ver_res = await asyncio.gather(
+        run_agent_reach(["doctor"], timeout=25.0),
+        run_agent_reach(["channels"], timeout=20.0),
+        run_agent_reach(["browser", "status"], timeout=15.0),
+        run_agent_reach(["version"], timeout=10.0),
+    )
+
+    doc_channels = (doc_res.data or {}).get("result", {}).get("channels", []) if doc_res.ok else []
+    tools = (doc_res.data or {}).get("result", {}).get("tools", []) if doc_res.ok else []
+    spec_channels = {c["name"]: c for c in ((ch_res.data or {}).get("channels", []) if ch_res.ok else [])}
+
+    now = utc_now()
+    with get_conn() as conn:
+        for c in doc_channels:
+            ch = c["channel"]
+            conn.execute(
+                """
+                INSERT INTO channel_diagnostics
+                (channel, status, level, problems_json, verified_actions_json, hint, checked_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(channel) DO UPDATE SET
+                    status = excluded.status,
+                    level = excluded.level,
+                    problems_json = excluded.problems_json,
+                    verified_actions_json = excluded.verified_actions_json,
+                    hint = excluded.hint,
+                    checked_at = excluded.checked_at,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    ch,
+                    c.get("status", "unknown"),
+                    c.get("level", "optional"),
+                    json_dumps(c.get("problems") or []),
+                    json_dumps(c.get("verified_actions") or []),
+                    c.get("hint"),
+                    c.get("checked_at"),
+                    now,
+                ),
+            )
+        cached_tests = {
+            r["channel"]: json.loads(r["last_live_test_json"]) if r["last_live_test_json"] else None
+            for r in conn.execute("SELECT channel, last_live_test_json FROM channel_diagnostics").fetchall()
+        }
+
+    merged: list[dict[str, Any]] = []
+    for c in doc_channels:
+        ch = c["channel"]
+        spec = spec_channels.get(ch, {})
+        raw_status = c.get("status", "unknown")
+        merged.append(
+            {
+                "channel": ch,
+                "label": ALLOWED_CHANNELS.get(ch, {}).get("label", ch.title()),
+                "description": spec.get("description") or "",
+                "level": c.get("level", "optional"),
+                "raw_status": raw_status,
+                "status_label": _map_status_label(raw_status),
+                "problems": c.get("problems") or [],
+                "verified_actions": c.get("verified_actions") or [],
+                "actions": spec.get("actions") or [],
+                "hint": c.get("hint"),
+                "checked_at": c.get("checked_at"),
+                "last_live_test": cached_tests.get(ch),
+                "supported_in_app": ch in ALLOWED_CHANNELS,
+                "setup_guide": CHANNEL_SETUP_GUIDES.get(ch),
+            }
+        )
+
+    return {
+        "agent_reach_bin": resolve_agent_reach_bin(),
+        "version": ((ver_res.data or {}).get("result") or {}).get("version") if ver_res.ok else None,
+        "install_method": ((ver_res.data or {}).get("result") or {}).get("install_method") if ver_res.ok else None,
+        "tools": tools,
+        "browser": (br_res.data or {}).get("result") if br_res.ok else {"error": br_res.error_message},
+        "channels": merged,
+    }
+
+
+@app.get("/api/health")
+async def health() -> dict[str, Any]:
+    exe = resolve_agent_reach_bin()
+    ver = await run_agent_reach(["version"], timeout=10.0) if exe else None
+    return {
+        "ok": True,
+        "agent_reach_found": bool(exe),
+        "agent_reach_bin": exe,
+        "agent_reach_version": ((ver.data or {}).get("result") or {}).get("version") if ver and ver.ok else None,
+    }
+
+
+@app.get("/api/overview")
+async def overview() -> dict[str, Any]:
+    diag = await _refresh_diagnostics()
+    channels = diag["channels"]
+    with get_conn() as conn:
+        totals = conn.execute(
+            """
+            SELECT
+                COUNT(*) AS total,
+                SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed,
+                SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed
+            FROM research_tasks
+            """
+        ).fetchone()
+        recent_tasks = [
+            {
+                "id": r["id"],
+                "query": r["query"],
+                "mode": r["mode"],
+                "depth": r["depth"],
+                "channels": json.loads(r["channels_json"]),
+                "status": r["status"],
+                "progress": r["progress"],
+                "created_at": r["created_at"],
+            }
+            for r in conn.execute(
+                "SELECT id, query, mode, depth, channels_json, status, progress, created_at FROM research_tasks ORDER BY created_at DESC LIMIT 6"
+            ).fetchall()
+        ]
+        recent_reports = [
+            _row_to_report(r)
+            for r in conn.execute("SELECT * FROM reports ORDER BY created_at DESC LIMIT 5").fetchall()
+        ]
+
+    connected = [c for c in channels if c["raw_status"] in ("ready", "unverified")]
+    login_req = [c for c in channels if c["raw_status"] == "needs_login"]
+    partial = [c for c in channels if c["raw_status"] == "broken"]
+    return {
+        "metrics": {
+            "total_tasks": int(totals["total"] or 0),
+            "completed_tasks": int(totals["completed"] or 0),
+            "failed_tasks": int(totals["failed"] or 0),
+            "connected_channels": len(connected),
+            "available_channels": len([c for c in channels if c["raw_status"] != "not_added"]),
+            "login_required_channels": len(login_req),
+            "partial_channels": len(partial),
+        },
+        "channels": channels,
+        "recent_tasks": recent_tasks,
+        "recent_reports": recent_reports,
+        "ai_status": get_public_ai_status(),
+    }
+
+
+@app.get("/api/channels")
+async def list_channels() -> dict[str, Any]:
+    return await _refresh_diagnostics()
+
+
+@app.post("/api/channels/diagnostics")
+async def run_full_diagnostics() -> dict[str, Any]:
+    diag = await _refresh_diagnostics()
+    text_res = await run_agent_reach(["doctor"], timeout=20.0)
+    return {
+        **diag,
+        "raw_doctor": text_res.data,
+    }
+
+
+@app.post("/api/channels/{channel}/test")
+async def test_channel(channel: str) -> dict[str, Any]:
+    if channel not in ALLOWED_CHANNELS:
+        raise HTTPException(status_code=400, detail=f"Unsupported channel '{channel}'.")
+    res = await run_agent_reach(["check", channel], timeout=75.0)
+    results = (res.data or {}).get("results") or []
+    passed_count = sum(1 for r in results if r.get("passed"))
+    summary = {
+        "channel": channel,
+        "ok": res.ok,
+        "passed_count": passed_count,
+        "total_count": len(results),
+        "results": results,
+        "error_message": res.error_message,
+        "tested_at": utc_now(),
+    }
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE channel_diagnostics SET last_live_test_json = ?, updated_at = ? WHERE channel = ?",
+            (json_dumps(summary), utc_now(), channel),
+        )
+    diag = await _refresh_diagnostics()
+    return {"test": summary, "diagnostics": diag}
+
+
+@app.post("/api/research")
+async def start_research(req: CreateResearchRequest) -> dict[str, Any]:
+    valid_channels = [c for c in req.channels if c in ALLOWED_CHANNELS]
+    if not valid_channels:
+        raise HTTPException(status_code=400, detail="Select at least one supported channel.")
+    task_id = f"task_{uuid.uuid4().hex[:12]}"
+    now = utc_now()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO research_tasks
+            (id, query, mode, depth, channels_json, max_results, status, current_step, progress, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, 'queued', 'Queued', 2, ?, ?)
+            """,
+            (task_id, req.query.strip(), req.mode, req.depth, json_dumps(valid_channels), req.max_results, now, now),
+        )
+    asyncio.create_task(
+        execute_research_task(
+            task_id,
+            query=req.query.strip(),
+            mode=req.mode,
+            depth=req.depth,
+            channels=valid_channels,
+            max_results=req.max_results,
+            allow_public_fallback=req.allow_public_fallback,
+            target_url=req.target_url,
+        )
+    )
+    return {"task_id": task_id, "status": "queued"}
+
+
+@app.get("/api/research/{task_id}")
+async def get_research(task_id: str) -> dict[str, Any]:
+    return _load_task_bundle(task_id)
+
+
+@app.get("/api/research/{task_id}/events")
+async def stream_research_events(task_id: str):
+    bundle = _load_task_bundle(task_id)
+    q = subscribe_task(task_id)
+
+    async def event_stream():
+        try:
+            yield f"data: {json.dumps({'type': 'snapshot', 'bundle': bundle}, ensure_ascii=False)}\n\n"
+            if bundle["task"]["status"] in ("completed", "failed"):
+                return
+            while True:
+                try:
+                    ev = await asyncio.wait_for(q.get(), timeout=20.0)
+                    yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+                    if ev.get("type") in ("done", "error"):
+                        break
+                except asyncio.TimeoutError:
+                    yield f": keepalive\n\n"
+        finally:
+            unsubscribe_task(task_id, q)
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+@app.get("/api/history")
+async def get_history(q: str = Query(default="")) -> dict[str, Any]:
+    term = f"%{q.strip()}%"
+    with get_conn() as conn:
+        if q.strip():
+            rows = conn.execute(
+                "SELECT * FROM research_tasks WHERE query LIKE ? OR mode LIKE ? ORDER BY created_at DESC LIMIT 100",
+                (term, term),
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM research_tasks ORDER BY created_at DESC LIMIT 100").fetchall()
+        reports_by_task = {
+            r["task_id"]: r["id"]
+            for r in conn.execute("SELECT id, task_id FROM reports").fetchall()
+        }
+    return {
+        "tasks": [
+            {
+                "id": r["id"],
+                "query": r["query"],
+                "mode": r["mode"],
+                "depth": r["depth"],
+                "channels": json.loads(r["channels_json"]),
+                "status": r["status"],
+                "progress": r["progress"],
+                "report_id": reports_by_task.get(r["id"]),
+                "created_at": r["created_at"],
+                "completed_at": r["completed_at"],
+            }
+            for r in rows
+        ]
+    }
+
+
+@app.delete("/api/history/{task_id}")
+async def delete_history(task_id: str) -> dict[str, Any]:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM research_tasks WHERE id = ?", (task_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Task not found")
+    return {"ok": True, "deleted": task_id}
+
+
+@app.get("/api/reports")
+async def list_reports(q: str = Query(default="")) -> dict[str, Any]:
+    term = f"%{q.strip()}%"
+    with get_conn() as conn:
+        if q.strip():
+            rows = conn.execute(
+                "SELECT * FROM reports WHERE title LIKE ? OR query LIKE ? OR summary LIKE ? ORDER BY created_at DESC LIMIT 100",
+                (term, term, term),
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM reports ORDER BY created_at DESC LIMIT 100").fetchall()
+    return {"reports": [_row_to_report(r) for r in rows]}
+
+
+@app.get("/api/reports/{report_id}")
+async def get_report(report_id: str) -> dict[str, Any]:
+    with get_conn() as conn:
+        r = conn.execute("SELECT * FROM reports WHERE id = ?", (report_id,)).fetchone()
+        if not r:
+            raise HTTPException(status_code=404, detail="Report not found")
+    bundle = _load_task_bundle(r["task_id"])
+    return bundle
+
+
+@app.delete("/api/reports/{report_id}")
+async def delete_report(report_id: str) -> dict[str, Any]:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM reports WHERE id = ?", (report_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Report not found")
+    return {"ok": True, "deleted": report_id}
+
+
+@app.get("/api/reports/{report_id}/export")
+async def export_report(report_id: str, format: Literal["md", "json", "pdf"] = "md"):
+    with get_conn() as conn:
+        r = conn.execute("SELECT * FROM reports WHERE id = ?", (report_id,)).fetchone()
+        if not r:
+            raise HTTPException(status_code=404, detail="Report not found")
+    bundle = _load_task_bundle(r["task_id"])
+    report = _row_to_report(r)
+    items = bundle["items"]
+    runs = bundle["channel_runs"]
+
+    if format == "json":
+        content = export_json(report, items, runs)
+        return Response(
+            content=content,
+            media_type="application/json",
+            headers={"Content-Disposition": f'attachment; filename="{report_id}.json"'},
+        )
+    if format == "pdf":
+        pdf_bytes = export_pdf(report, items, runs)
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="{report_id}.pdf"'},
+        )
+    md = export_markdown(report, items, runs)
+    return PlainTextResponse(
+        content=md,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{report_id}.md"'},
+    )
+
+
+@app.post("/api/assistant/chat")
+async def assistant_chat(req: ChatRequest) -> dict[str, Any]:
+    bundle = _load_task_bundle(req.task_id)
+    now = utc_now()
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT INTO chat_messages (task_id, role, content, provider, created_at) VALUES (?, 'user', ?, NULL, ?)",
+            (req.task_id, req.question.strip(), now),
+        )
+
+    reply, provider = await chat_with_research_context(
+        question=req.question.strip(),
+        query=bundle["task"]["query"],
+        report_summary=(bundle["report"] or {}).get("summary", ""),
+        items=bundle["items"],
+        channel_runs=bundle["channel_runs"],
+        chat_history=bundle["chat"],
+    )
+
+    reply_time = utc_now()
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT INTO chat_messages (task_id, role, content, provider, created_at) VALUES (?, 'assistant', ?, ?, ?)",
+            (req.task_id, reply, provider, reply_time),
+        )
+    return {"role": "assistant", "content": reply, "provider": provider, "created_at": reply_time}
+
+
+@app.post("/api/tools/youtube/subtitle")
+async def fetch_youtube_subtitle(req: DirectToolRequest) -> dict[str, Any]:
+    try:
+        cmd = build_channel_command("youtube", "subtitle", target=req.target, lang=req.lang or "en,en-orig", timeout=60)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    res = await run_agent_reach(cmd, timeout=70.0)
+    if not res.ok or not res.data:
+        raise HTTPException(status_code=502, detail=res.error_message or "Failed to extract subtitles")
+    return res.data
+
+
+@app.post("/api/tools/github/read")
+async def fetch_github_repo(req: DirectToolRequest) -> dict[str, Any]:
+    try:
+        cmd = build_channel_command("github", "read", target=req.target, timeout=45)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    res = await run_agent_reach(cmd, timeout=55.0)
+    if not res.ok or not res.data:
+        raise HTTPException(status_code=502, detail=res.error_message or "Failed to read repository")
+    return res.data
+
+
+@app.post("/api/tools/web/read")
+async def fetch_web_page(req: DirectToolRequest) -> dict[str, Any]:
+    try:
+        cmd = build_channel_command("web", "read", target=req.target, timeout=45)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    res = await run_agent_reach(cmd, timeout=55.0)
+    if not res.ok or not res.data:
+        raise HTTPException(status_code=502, detail=res.error_message or "Failed to read web page")
+    return res.data
+
+
+@app.get("/api/settings")
+async def get_settings() -> dict[str, Any]:
+    return {
+        "ai": get_public_ai_status(),
+        "theme": get_setting("theme", "dark"),
+        "default_max_results": int(get_setting("default_max_results", "5") or "5"),
+        "agent_reach_bin": resolve_agent_reach_bin(),
+        "bind_host": APP_HOST,
+        "bind_port": APP_PORT,
+    }
+
+
+@app.put("/api/settings")
+async def update_settings(req: SettingsUpdateRequest) -> dict[str, Any]:
+    if req.ai_provider is not None:
+        set_setting("ai_provider", req.ai_provider)
+    if req.gemini_api_key is not None and req.gemini_api_key.strip() and "•" not in req.gemini_api_key:
+        set_setting("gemini_api_key", req.gemini_api_key.strip())
+    if req.gemini_model is not None and req.gemini_model.strip():
+        set_setting("gemini_model", req.gemini_model.strip())
+    if req.openai_api_key is not None and req.openai_api_key.strip() and "•" not in req.openai_api_key:
+        set_setting("openai_api_key", req.openai_api_key.strip())
+    if req.openai_base_url is not None and req.openai_base_url.strip():
+        set_setting("openai_base_url", req.openai_base_url.strip())
+    if req.openai_model is not None and req.openai_model.strip():
+        set_setting("openai_model", req.openai_model.strip())
+    if req.theme is not None:
+        set_setting("theme", req.theme)
+    if req.default_max_results is not None:
+        set_setting("default_max_results", str(req.default_max_results))
+    return await get_settings()
+
+
+@app.post("/api/settings/test-ai")
+async def test_ai_route() -> dict[str, Any]:
+    return await test_ai_connection()
+
+
+# Serve built Vite SPA when present
+if FRONTEND_DIST_DIR.is_dir():
+    assets_dir = FRONTEND_DIST_DIR / "assets"
+    if assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
+
+    @app.get("/{full_path:path}")
+    async def serve_spa(full_path: str):
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Not found")
+        candidate = (FRONTEND_DIST_DIR / full_path).resolve()
+        if full_path and candidate.is_file() and FRONTEND_DIST_DIR.resolve() in candidate.parents:
+            return FileResponse(candidate)
+        return FileResponse(FRONTEND_DIST_DIR / "index.html")
