@@ -78,9 +78,11 @@ class ChatRequest(BaseModel):
 
 
 class SettingsUpdateRequest(BaseModel):
-    ai_provider: Literal["gemini", "openai_compatible"] | None = None
+    ai_provider: Literal["gemini", "anthropic", "openai_compatible"] | None = None
     gemini_api_key: str | None = None
     gemini_model: str | None = None
+    anthropic_api_key: str | None = None
+    anthropic_model: str | None = None
     openai_api_key: str | None = None
     openai_base_url: str | None = None
     openai_model: str | None = None
@@ -658,6 +660,10 @@ async def update_settings(req: SettingsUpdateRequest) -> dict[str, Any]:
         set_setting("gemini_api_key", req.gemini_api_key.strip())
     if req.gemini_model is not None and req.gemini_model.strip():
         set_setting("gemini_model", req.gemini_model.strip())
+    if req.anthropic_api_key is not None and req.anthropic_api_key.strip() and "•" not in req.anthropic_api_key:
+        set_setting("anthropic_api_key", req.anthropic_api_key.strip())
+    if req.anthropic_model is not None and req.anthropic_model.strip():
+        set_setting("anthropic_model", req.anthropic_model.strip())
     if req.openai_api_key is not None and req.openai_api_key.strip() and "•" not in req.openai_api_key:
         set_setting("openai_api_key", req.openai_api_key.strip())
     if req.openai_base_url is not None and req.openai_base_url.strip():

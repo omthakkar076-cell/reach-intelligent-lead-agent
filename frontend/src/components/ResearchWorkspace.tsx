@@ -172,7 +172,7 @@ export function ResearchWorkspace({
     setError(null);
     setStarting(true);
     try {
-      const { task_id } = await api.startResearch({
+      const res = await api.startResearch({
         query: query.trim(),
         mode,
         depth,
@@ -181,8 +181,13 @@ export function ResearchWorkspace({
         allow_public_fallback: allowFallback,
         target_url: targetUrl.trim() || undefined,
       });
-      const bundle = await api.getResearch(task_id);
-      onSelectBundle(bundle);
+      if (res.bundle) {
+        onSelectBundle(res.bundle);
+        onCompleted();
+      } else {
+        const bundle = await api.getResearch(res.task_id);
+        onSelectBundle(bundle);
+      }
     } catch (err: any) {
       setError(err.message);
     } finally {

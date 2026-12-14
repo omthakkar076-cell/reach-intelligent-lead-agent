@@ -16,6 +16,8 @@ def get_ai_config() -> dict[str, str]:
     provider = get_setting("ai_provider", "") or os.environ.get("REACH_AI_PROVIDER", "gemini")
     gemini_key = get_setting("gemini_api_key", "") or os.environ.get("GEMINI_API_KEY", "") or os.environ.get("GOOGLE_API_KEY", "")
     gemini_model = get_setting("gemini_model", "") or os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+    anthropic_key = get_setting("anthropic_api_key", "") or os.environ.get("ANTHROPIC_API_KEY", "")
+    anthropic_model = get_setting("anthropic_model", "") or os.environ.get("ANTHROPIC_MODEL", "claude-3-5-haiku-latest")
     openai_key = get_setting("openai_api_key", "") or os.environ.get("OPENAI_API_KEY", "")
     openai_base_url = get_setting("openai_base_url", "") or os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")
     openai_model = get_setting("openai_model", "") or os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
@@ -23,6 +25,8 @@ def get_ai_config() -> dict[str, str]:
         "provider": provider or "gemini",
         "gemini_api_key": gemini_key.strip(),
         "gemini_model": gemini_model.strip() or "gemini-2.5-flash",
+        "anthropic_api_key": anthropic_key.strip(),
+        "anthropic_model": anthropic_model.strip() or "claude-3-5-haiku-latest",
         "openai_api_key": openai_key.strip(),
         "openai_base_url": openai_base_url.strip().rstrip("/") or "https://api.openai.com/v1",
         "openai_model": openai_model.strip() or "gpt-4o-mini",
@@ -42,6 +46,7 @@ def get_public_ai_status() -> dict[str, Any]:
     active = cfg["provider"]
     configured = bool(
         (active == "gemini" and cfg["gemini_api_key"])
+        or (active == "anthropic" and cfg["anthropic_api_key"])
         or (active == "openai_compatible" and cfg["openai_api_key"])
     )
     return {
@@ -50,6 +55,9 @@ def get_public_ai_status() -> dict[str, Any]:
         "gemini_configured": bool(cfg["gemini_api_key"]),
         "gemini_key_masked": mask_secret(cfg["gemini_api_key"]),
         "gemini_model": cfg["gemini_model"],
+        "anthropic_configured": bool(cfg["anthropic_api_key"]),
+        "anthropic_key_masked": mask_secret(cfg["anthropic_api_key"]),
+        "anthropic_model": cfg["anthropic_model"],
         "openai_configured": bool(cfg["openai_api_key"]),
         "openai_key_masked": mask_secret(cfg["openai_api_key"]),
         "openai_base_url": cfg["openai_base_url"],
@@ -97,6 +105,24 @@ async def _call_openai_compatible(
         return ((choices[0].get("message") or {}).get("content") or "").strip()
 
 
+async def _call_anthropic(prompt: str, *, system_instruction: str, api_key: str, model: str) -> str:
+    url = "https://api.anthropic.com/v1/messages"
+    headers = {"x-api-key": api_key, "anthropic-version": "2023-06-01", "Content-Type": "application/json"}
+    payload = {
+        "model": model,
+        "max_tokens": 2048,
+        "system": system_instruction,
+        "messages": [{"role": "user", "content": prompt}],
+    }
+    async with httpx.AsyncClient(timeout=45.0) as client:
+        resp = await client.post(url, headers=headers, json=payload)
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Claude HTTP {resp.status_code}: {resp.text[:300]}")
+        body = resp.json()
+        blocks = body.get("content") or []
+        return "\n".join(b.get("text", "") for b in blocks if b.get("text")).strip()
+
+
 async def generate_text(prompt: str, *, system_instruction: str) -> tuple[str | None, str, str | None]:
     """Call configured AI provider. Returns (text, provider_label, error_if_any)."""
     cfg = get_ai_config()
@@ -113,6 +139,18 @@ async def generate_text(prompt: str, *, system_instruction: str) -> tuple[str | 
             return out, f"Gemini ({cfg['gemini_model']})", None
         except Exception as exc:
             return None, f"Gemini ({cfg['gemini_model']})", str(exc)
+
+    if provider == "anthropic" and cfg["anthropic_api_key"]:
+        try:
+            out = await _call_anthropic(
+                prompt,
+                system_instruction=system_instruction,
+                api_key=cfg["anthropic_api_key"],
+                model=cfg["anthropic_model"],
+            )
+            return out, f"Claude ({cfg['anthropic_model']})", None
+        except Exception as exc:
+            return None, f"Claude ({cfg['anthropic_model']})", str(exc)
 
     if provider == "openai_compatible" and cfg["openai_api_key"]:
         try:

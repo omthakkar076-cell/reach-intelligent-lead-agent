@@ -13,7 +13,7 @@ import {
   Sparkles,
   Youtube,
 } from "lucide-react";
-import { api, apiUrl } from "../api";
+import { api, downloadBundleReport } from "../api";
 import type { ResearchItem, ResearchTaskBundle } from "../types";
 import { TaskStatusBadge } from "./StatusBadge";
 
@@ -58,7 +58,7 @@ export function ResearchResultsView({
     if (!chatInput.trim() || chatSending) return;
     setChatSending(true);
     try {
-      await api.sendAssistantMessage(task.id, chatInput.trim());
+      await api.sendAssistantMessage(task.id, chatInput.trim(), bundle);
       setChatInput("");
       const updated = await api.getResearch(task.id);
       onRefreshBundle(updated);
@@ -124,14 +124,15 @@ export function ResearchResultsView({
             {report && (
               <div className="flex items-center gap-1">
                 {(["md", "pdf", "json"] as const).map((fmt) => (
-                  <a
+                  <button
                     key={fmt}
-                    href={apiUrl(`/api/reports/${encodeURIComponent(report.id)}/export?format=${fmt}`)}
+                    type="button"
+                    onClick={() => downloadBundleReport(bundle, fmt)}
                     className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800/80 px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
                   >
                     <Download className="h-3 w-3" />
                     {fmt.toUpperCase()}
-                  </a>
+                  </button>
                 ))}
               </div>
             )}

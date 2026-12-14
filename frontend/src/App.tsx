@@ -20,6 +20,7 @@ export default function App() {
   const [channels, setChannels] = useState<ChannelInfo[]>([]);
   const [browser, setBrowser] = useState<Record<string, any>>({});
   const [version, setVersion] = useState<string | null>(null);
+  const [runtime, setRuntime] = useState<"local" | "vercel-cloud">("local");
   const [tools, setTools] = useState<Array<{ tool: string; version?: string }>>([]);
   const [loading, setLoading] = useState(true);
   const [backendError, setBackendError] = useState<string | null>(null);
@@ -45,6 +46,7 @@ export default function App() {
     try {
       const [ov, ch] = await Promise.all([api.getOverview(), api.getChannels()]);
       setOverview(ov);
+      setRuntime(ov.runtime === "vercel-cloud" ? "vercel-cloud" : "local");
       setChannels(ch.channels);
       setBrowser(ch.browser);
       setVersion(ch.version);
@@ -107,7 +109,9 @@ export default function App() {
           </div>
           <div className="flex items-center gap-3">
             <span className="hidden rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-400 sm:inline-flex">
-              Localhost Engine · Agent Reach {version || "1.6.2"}
+              {runtime === "vercel-cloud"
+                ? "Vercel Cloud · Public + AI"
+                : `Localhost Engine · Agent Reach ${version || "1.6.2"}`}
             </span>
             <button
               onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}

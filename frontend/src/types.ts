@@ -155,6 +155,7 @@ export interface ResearchTaskBundle {
 }
 
 export interface OverviewResponse {
+  runtime?: "vercel-cloud" | "local";
   metrics: {
     total_tasks: number;
     completed_tasks: number;
@@ -180,11 +181,14 @@ export interface OverviewResponse {
 }
 
 export interface AIStatus {
-  provider: "gemini" | "openai_compatible";
+  provider: "gemini" | "anthropic" | "openai_compatible";
   configured: boolean;
   gemini_configured: boolean;
   gemini_key_masked: string;
   gemini_model: string;
+  anthropic_configured?: boolean;
+  anthropic_key_masked?: string;
+  anthropic_model?: string;
   openai_configured: boolean;
   openai_key_masked: string;
   openai_base_url: string;
@@ -192,6 +196,7 @@ export interface AIStatus {
 }
 
 export interface AppSettings {
+  runtime?: "vercel-cloud" | "local";
   ai: AIStatus;
   theme: "dark" | "light";
   default_max_results: number;

@@ -1,4 +1,71 @@
-import type { AppSettings, ChannelInfo, OverviewResponse, ReportData, ResearchDepth, ResearchMode, ResearchTaskBundle } from "./types";
+import type {
+  AppSettings,
+  ChannelInfo,
+  OverviewResponse,
+  ReportData,
+  ResearchDepth,
+  ResearchMode,
+  ResearchTaskBundle,
+} from "./types";
+
+const CLOUD_BUNDLES_KEY = "reach_cloud_bundles_v1";
+const AI_CONFIG_KEY = "reach_ai_config_v1";
+let runtimeMode: "local" | "vercel-cloud" = "local";
+
+export interface LocalAiConfig {
+  provider: "gemini" | "anthropic" | "openai_compatible";
+  gemini_api_key?: string;
+  gemini_model?: string;
+  anthropic_api_key?: string;
+  anthropic_model?: string;
+  openai_api_key?: string;
+  openai_base_url?: string;
+  openai_model?: string;
+}
+
+export function getRuntimeMode(): "local" | "vercel-cloud" {
+  return runtimeMode;
+}
+
+export function getLocalAiConfig(): LocalAiConfig {
+  if (typeof window === "undefined") return { provider: "gemini" };
+  try {
+    const raw = localStorage.getItem(AI_CONFIG_KEY);
+    return raw ? JSON.parse(raw) : { provider: "gemini" };
+  } catch {
+    return { provider: "gemini" };
+  }
+}
+
+export function saveLocalAiConfig(patch: Partial<LocalAiConfig>): LocalAiConfig {
+  const cur = getLocalAiConfig();
+  const next: LocalAiConfig = { ...cur, ...patch };
+  if (typeof window !== "undefined") {
+    localStorage.setItem(AI_CONFIG_KEY, JSON.stringify(next));
+  }
+  return next;
+}
+
+function readCloudBundles(): ResearchTaskBundle[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(CLOUD_BUNDLES_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeCloudBundles(bundles: ResearchTaskBundle[]): void {
+  if (typeof window === "undefined") return;
+  localStorage.setItem(CLOUD_BUNDLES_KEY, JSON.stringify(bundles.slice(0, 50)));
+}
+
+function upsertCloudBundle(bundle: ResearchTaskBundle): void {
+  const list = readCloudBundles().filter((b) => b.task.id !== bundle.task.id);
+  list.unshift(bundle);
+  writeCloudBundles(list);
+}
 
 export function getApiBaseUrl(): string {
   const override = typeof window !== "undefined" ? localStorage.getItem("reach_api_base") : null;
@@ -22,24 +89,27 @@ export function apiUrl(path: string): string {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const aiCfg = getLocalAiConfig();
   let res: Response;
   try {
     res = await fetch(apiUrl(path), {
-      headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
+      headers: {
+        "Content-Type": "application/json",
+        "X-Ai-Config": JSON.stringify(aiCfg),
+        ...(init?.headers || {}),
+      },
       ...init,
     });
-  } catch (err: any) {
+  } catch {
     const base = getApiBaseUrl() || window.location.origin;
     throw new Error(
-      `Cannot reach backend at ${base}. Make sure start.bat is running on your PC (http://127.0.0.1:8787).`
+      `Cannot reach backend at ${base}. Make sure the server is running or clear Backend API URL in Settings to use Vercel Cloud.`
     );
   }
 
   const contentType = res.headers.get("content-type") || "";
   if (!contentType.includes("application/json")) {
-    throw new Error(
-      "Backend API is not connected here. Start start.bat on your PC and connect http://127.0.0.1:8787 in Settings (or open http://127.0.0.1:8787 directly)."
-    );
+    throw new Error("Unexpected non-JSON response from backend.");
   }
 
   if (!res.ok) {
@@ -49,22 +119,127 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json();
 }
 
+export function downloadBundleReport(bundle: ResearchTaskBundle, format: "md" | "json" | "pdf"): void {
+  const report = bundle.report;
+  if (!report) return;
+
+  if (runtimeMode === "local") {
+    window.open(apiUrl(`/api/reports/${encodeURIComponent(report.id)}/export?format=${format}`), "_blank");
+    return;
+  }
+
+  if (format === "json") {
+    const blob = new Blob([JSON.stringify({ report, channel_runs: bundle.channel_runs, items: bundle.items }, null, 2)], {
+      type: "application/json",
+    });
+    triggerDownload(blob, `${report.id}.json`);
+    return;
+  }
+
+  const md = [
+    `# ${report.title}`,
+    "",
+    `- **Query:** ${report.query}`,
+    `- **Mode:** ${report.mode}`,
+    `- **Generated:** ${report.created_at}`,
+    `- **Synthesis:** ${report.ai_provider || "N/A"}`,
+    "",
+    "## Executive Summary",
+    report.summary,
+    "",
+    "## Key Findings",
+    ...(report.key_findings.length ? report.key_findings.map((f) => `- ${f}`) : ["- None"]),
+    "",
+    "## Synthesis",
+    report.ai_synthesis || "",
+    "",
+    "## Sources",
+    ...bundle.items.map((it, idx) => `- [${idx + 1}] ${it.title || it.url || "Untitled"} (${it.channel}) ${it.url || ""}`),
+  ].join("\n");
+
+  if (format === "md") {
+    triggerDownload(new Blob([md], { type: "text/markdown;charset=utf-8" }), `${report.id}.md`);
+    return;
+  }
+
+  // Printable PDF via browser print dialog in cloud mode
+  const win = window.open("", "_blank");
+  if (win) {
+    win.document.write(
+      `<html><head><title>${report.title}</title><style>body{font-family:system-ui,sans-serif;max-width:800px;margin:40px auto;line-height:1.5;color:#111}pre{white-space:pre-wrap;font-family:inherit}</style></head><body><pre>${md
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")}</pre></body></html>`
+    );
+    win.document.close();
+    win.print();
+  }
+}
+
+function triggerDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
 export const api = {
-  checkHealth: () => request<{ ok: boolean; agent_reach_found: boolean; agent_reach_version: string | null }>("/api/health"),
-  getOverview: () => request<OverviewResponse>("/api/overview"),
-  getChannels: () =>
-    request<{
+  checkHealth: () =>
+    request<{ ok: boolean; runtime?: "local" | "vercel-cloud"; agent_reach_found: boolean; agent_reach_version: string | null }>("/api/health"),
+
+  getOverview: async (): Promise<OverviewResponse> => {
+    const res = await request<OverviewResponse>("/api/overview");
+    runtimeMode = res.runtime === "vercel-cloud" ? "vercel-cloud" : "local";
+    if (runtimeMode === "vercel-cloud") {
+      const bundles = readCloudBundles();
+      return {
+        ...res,
+        metrics: {
+          ...res.metrics,
+          total_tasks: bundles.length,
+          completed_tasks: bundles.filter((b) => b.task.status === "completed").length,
+          failed_tasks: bundles.filter((b) => b.task.status === "failed").length,
+        },
+        recent_tasks: bundles.slice(0, 6).map((b) => ({
+          id: b.task.id,
+          query: b.task.query,
+          mode: b.task.mode,
+          depth: b.task.depth,
+          channels: b.task.channels,
+          status: b.task.status,
+          progress: b.task.progress,
+          created_at: b.task.created_at,
+        })),
+        recent_reports: bundles
+          .filter((b) => b.report)
+          .slice(0, 5)
+          .map((b) => b.report!),
+      };
+    }
+    return res;
+  },
+
+  getChannels: async () => {
+    const res = await request<{
+      runtime?: "local" | "vercel-cloud";
       agent_reach_bin: string | null;
       version: string | null;
       install_method: string | null;
       tools: Array<{ tool: string; version?: string; scope?: string }>;
       browser: Record<string, any>;
       channels: ChannelInfo[];
-    }>("/api/channels"),
+    }>("/api/channels");
+    if (res.runtime === "vercel-cloud") runtimeMode = "vercel-cloud";
+    return res;
+  },
+
   runDiagnostics: () => request<any>("/api/channels/diagnostics", { method: "POST" }),
   testChannel: (channel: string) => request<any>(`/api/channels/${encodeURIComponent(channel)}/test`, { method: "POST" }),
 
-  startResearch: (payload: {
+  startResearch: async (payload: {
     query: string;
     mode: ResearchMode;
     depth: ResearchDepth;
@@ -72,22 +247,98 @@ export const api = {
     max_results: number;
     allow_public_fallback: boolean;
     target_url?: string;
-  }) => request<{ task_id: string; status: string }>("/api/research", { method: "POST", body: JSON.stringify(payload) }),
-
-  getResearch: (taskId: string) => request<ResearchTaskBundle>(`/api/research/${encodeURIComponent(taskId)}`),
-
-  getHistory: (q = "") => request<{ tasks: any[] }>(`/api/history?q=${encodeURIComponent(q)}`),
-  deleteHistory: (taskId: string) => request<{ ok: boolean }>(`/api/history/${encodeURIComponent(taskId)}`, { method: "DELETE" }),
-
-  getReports: (q = "") => request<{ reports: ReportData[] }>(`/api/reports?q=${encodeURIComponent(q)}`),
-  getReportBundle: (reportId: string) => request<ResearchTaskBundle>(`/api/reports/${encodeURIComponent(reportId)}`),
-  deleteReport: (reportId: string) => request<{ ok: boolean }>(`/api/reports/${encodeURIComponent(reportId)}`, { method: "DELETE" }),
-
-  sendAssistantMessage: (taskId: string, question: string) =>
-    request<{ role: "assistant"; content: string; provider: string; created_at: string }>("/api/assistant/chat", {
+  }): Promise<{ task_id: string; status: string; bundle?: ResearchTaskBundle }> => {
+    const res = await request<{ task_id: string; status: string; bundle?: ResearchTaskBundle }>("/api/research", {
       method: "POST",
-      body: JSON.stringify({ task_id: taskId, question }),
-    }),
+      body: JSON.stringify(payload),
+    });
+    if (res.bundle) {
+      runtimeMode = "vercel-cloud";
+      upsertCloudBundle(res.bundle);
+    }
+    return res;
+  },
+
+  getResearch: async (taskId: string): Promise<ResearchTaskBundle> => {
+    if (runtimeMode === "vercel-cloud") {
+      const found = readCloudBundles().find((b) => b.task.id === taskId);
+      if (found) return found;
+    }
+    return request<ResearchTaskBundle>(`/api/research/${encodeURIComponent(taskId)}`);
+  },
+
+  getHistory: async (q = ""): Promise<{ tasks: any[] }> => {
+    if (runtimeMode === "vercel-cloud") {
+      const term = q.trim().toLowerCase();
+      const tasks = readCloudBundles()
+        .filter((b) => !term || b.task.query.toLowerCase().includes(term) || b.task.mode.toLowerCase().includes(term))
+        .map((b) => ({
+          id: b.task.id,
+          query: b.task.query,
+          mode: b.task.mode,
+          depth: b.task.depth,
+          channels: b.task.channels,
+          status: b.task.status,
+          progress: b.task.progress,
+          report_id: b.report?.id || null,
+          created_at: b.task.created_at,
+          completed_at: b.task.completed_at,
+        }));
+      return { tasks };
+    }
+    return request<{ tasks: any[] }>(`/api/history?q=${encodeURIComponent(q)}`);
+  },
+
+  deleteHistory: async (taskId: string): Promise<{ ok: boolean }> => {
+    if (runtimeMode === "vercel-cloud") {
+      writeCloudBundles(readCloudBundles().filter((b) => b.task.id !== taskId));
+      return { ok: true };
+    }
+    return request<{ ok: boolean }>(`/api/history/${encodeURIComponent(taskId)}`, { method: "DELETE" });
+  },
+
+  getReports: async (q = ""): Promise<{ reports: ReportData[] }> => {
+    if (runtimeMode === "vercel-cloud") {
+      const term = q.trim().toLowerCase();
+      const reports = readCloudBundles()
+        .map((b) => b.report)
+        .filter((r): r is ReportData => Boolean(r))
+        .filter((r) => !term || r.title.toLowerCase().includes(term) || r.summary.toLowerCase().includes(term));
+      return { reports };
+    }
+    return request<{ reports: ReportData[] }>(`/api/reports?q=${encodeURIComponent(q)}`);
+  },
+
+  deleteReport: async (reportId: string): Promise<{ ok: boolean }> => {
+    if (runtimeMode === "vercel-cloud") {
+      writeCloudBundles(readCloudBundles().filter((b) => b.report?.id !== reportId));
+      return { ok: true };
+    }
+    return request<{ ok: boolean }>(`/api/reports/${encodeURIComponent(reportId)}`, { method: "DELETE" });
+  },
+
+  sendAssistantMessage: async (taskId: string, question: string, bundle?: ResearchTaskBundle) => {
+    const res = await request<{ role: "assistant"; content: string; provider: string; created_at: string }>(
+      "/api/assistant/chat",
+      {
+        method: "POST",
+        body: JSON.stringify({ task_id: taskId, question, bundle }),
+      }
+    );
+    if (runtimeMode === "vercel-cloud" && bundle) {
+      const now = new Date().toISOString();
+      const updated: ResearchTaskBundle = {
+        ...bundle,
+        chat: [
+          ...bundle.chat,
+          { role: "user", content: question, created_at: now },
+          { role: "assistant", content: res.content, provider: res.provider, created_at: res.created_at },
+        ],
+      };
+      upsertCloudBundle(updated);
+    }
+    return res;
+  },
 
   fetchYouTubeSubtitle: (target: string, lang = "en,en-orig") =>
     request<any>("/api/tools/youtube/subtitle", { method: "POST", body: JSON.stringify({ target, lang }) }),
@@ -97,7 +348,18 @@ export const api = {
     request<any>("/api/tools/web/read", { method: "POST", body: JSON.stringify({ target }) }),
 
   getSettings: () => request<AppSettings>("/api/settings"),
-  updateSettings: (payload: Record<string, any>) =>
-    request<AppSettings>("/api/settings", { method: "PUT", body: JSON.stringify(payload) }),
+  updateSettings: async (payload: Record<string, any>) => {
+    saveLocalAiConfig({
+      provider: payload.ai_provider,
+      gemini_api_key: payload.gemini_api_key,
+      gemini_model: payload.gemini_model,
+      anthropic_api_key: payload.anthropic_api_key,
+      anthropic_model: payload.anthropic_model,
+      openai_api_key: payload.openai_api_key,
+      openai_base_url: payload.openai_base_url,
+      openai_model: payload.openai_model,
+    });
+    return request<AppSettings>("/api/settings", { method: "PUT", body: JSON.stringify(payload) });
+  },
   testAI: () => request<{ ok: boolean; provider: string; message: string }>("/api/settings/test-ai", { method: "POST" }),
 };

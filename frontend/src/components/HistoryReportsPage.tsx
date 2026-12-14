@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Download, ExternalLink, FileText, Play, Search, Trash2 } from "lucide-react";
-import { api, apiUrl } from "../api";
+import { api, downloadBundleReport } from "../api";
 import type { ReportData } from "../types";
 import { TaskStatusBadge } from "./StatusBadge";
 
@@ -169,14 +169,18 @@ export function HistoryReportsPage({
                     Open Report
                   </button>
                   {(["md", "pdf", "json"] as const).map((fmt) => (
-                    <a
+                    <button
                       key={fmt}
-                      href={apiUrl(`/api/reports/${encodeURIComponent(r.id)}/export?format=${fmt}`)}
+                      type="button"
+                      onClick={async () => {
+                        const b = await api.getResearch(r.task_id);
+                        downloadBundleReport(b, fmt);
+                      }}
                       className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 dark:border-zinc-700 px-2.5 py-1.5 text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800"
                     >
                       <Download className="h-3 w-3" />
                       {fmt.toUpperCase()}
-                    </a>
+                    </button>
                   ))}
                   <button
                     onClick={() => handleDeleteReport(r.id)}
