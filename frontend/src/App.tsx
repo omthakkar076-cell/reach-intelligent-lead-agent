@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
-import { Moon, Sun } from "lucide-react";
-import { api } from "./api";
+import { AlertTriangle, Moon, Plug, RefreshCw, Sun } from "lucide-react";
+import { api, getApiBaseUrl, setApiBaseUrl } from "./api";
 import { ChannelsPage } from "./components/ChannelsPage";
 import { HistoryReportsPage } from "./components/HistoryReportsPage";
 import { OverviewPage } from "./components/OverviewPage";
@@ -22,6 +22,7 @@ export default function App() {
   const [version, setVersion] = useState<string | null>(null);
   const [tools, setTools] = useState<Array<{ tool: string; version?: string }>>([]);
   const [loading, setLoading] = useState(true);
+  const [backendError, setBackendError] = useState<string | null>(null);
 
   const [activeBundle, setActiveBundle] = useState<ResearchTaskBundle | null>(null);
   const [draft, setDraft] = useState<{ query: string; mode: ResearchMode; channels: string[]; nonce: number } | null>(null);
@@ -40,6 +41,7 @@ export default function App() {
 
   const refreshData = async () => {
     setLoading(true);
+    setBackendError(null);
     try {
       const [ov, ch] = await Promise.all([api.getOverview(), api.getChannels()]);
       setOverview(ov);
@@ -47,6 +49,8 @@ export default function App() {
       setBrowser(ch.browser);
       setVersion(ch.version);
       setTools(ch.tools);
+    } catch (err: any) {
+      setBackendError(err?.message || "Unable to connect to the Reach Intelligence backend.");
     } finally {
       setLoading(false);
     }
@@ -56,10 +60,19 @@ export default function App() {
     refreshData();
   }, []);
 
+  const connectLocalBackend = async () => {
+    setApiBaseUrl("http://127.0.0.1:8787");
+    await refreshData();
+  };
+
   const openTask = async (taskId: string) => {
-    const bundle = await api.getResearch(taskId);
-    setActiveBundle(bundle);
-    setNav("new-research");
+    try {
+      const bundle = await api.getResearch(taskId);
+      setActiveBundle(bundle);
+      setNav("new-research");
+    } catch (err: any) {
+      setBackendError(err?.message || "Failed to load research task.");
+    }
   };
 
   const launchTemplate = (opts: { query: string; mode: ResearchMode; channels: string[]; nav: NavSection }) => {
@@ -107,6 +120,45 @@ export default function App() {
         </header>
 
         <main className="mx-auto w-full max-w-7xl flex-1 p-6">
+          {backendError && (
+            <div className="mb-5 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                  <div className="space-y-1">
+                    <div className="font-semibold text-amber-300">Backend Not Connected</div>
+                    <div className="text-zinc-700 dark:text-zinc-300">{backendError}</div>
+                    <div className="text-[11px] text-zinc-500">
+                      Current API target: <span className="font-mono">{getApiBaseUrl() || `${window.location.origin} (same-origin)`}</span>
+                    </div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    onClick={connectLocalBackend}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 font-medium text-white hover:bg-indigo-500"
+                  >
+                    <Plug className="h-3.5 w-3.5" />
+                    Connect Local Backend (127.0.0.1:8787)
+                  </button>
+                  <button
+                    onClick={refreshData}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 px-3 py-1.5 font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Retry
+                  </button>
+                  <button
+                    onClick={() => setNav("settings")}
+                    className="rounded-lg border border-zinc-300 dark:border-zinc-700 px-3 py-1.5 font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                  >
+                    Settings
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {nav === "overview" && (
             <OverviewPage
               data={overview}

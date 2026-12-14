@@ -22,10 +22,26 @@ export function apiUrl(path: string): string {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(apiUrl(path), {
-    headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
-    ...init,
-  });
+  let res: Response;
+  try {
+    res = await fetch(apiUrl(path), {
+      headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
+      ...init,
+    });
+  } catch (err: any) {
+    const base = getApiBaseUrl() || window.location.origin;
+    throw new Error(
+      `Cannot reach backend at ${base}. Make sure start.bat is running on your PC (http://127.0.0.1:8787).`
+    );
+  }
+
+  const contentType = res.headers.get("content-type") || "";
+  if (!contentType.includes("application/json")) {
+    throw new Error(
+      "Backend API is not connected here. Start start.bat on your PC and connect http://127.0.0.1:8787 in Settings (or open http://127.0.0.1:8787 directly)."
+    );
+  }
+
   if (!res.ok) {
     const body = await res.json().catch(() => ({ detail: res.statusText }));
     throw new Error(body.detail || `HTTP ${res.status}`);
@@ -34,6 +50,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  checkHealth: () => request<{ ok: boolean; agent_reach_found: boolean; agent_reach_version: string | null }>("/api/health"),
   getOverview: () => request<OverviewResponse>("/api/overview"),
   getChannels: () =>
     request<{

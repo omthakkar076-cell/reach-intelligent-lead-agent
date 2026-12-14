@@ -22,17 +22,28 @@ export function SettingsPage({
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [backendStatus, setBackendStatus] = useState<{ ok: boolean; message: string } | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
 
+  const loadSettings = () => {
+    api
+      .getSettings()
+      .then((s) => {
+        setSettings(s);
+        setProvider(s.ai.provider);
+        setGeminiModel(s.ai.gemini_model);
+        setOpenaiBaseUrl(s.ai.openai_base_url);
+        setOpenaiModel(s.ai.openai_model);
+        setDefaultMax(s.default_max_results);
+        setBackendStatus({ ok: true, message: `Connected (Agent Reach ${s.agent_reach_bin ? "detected" : "missing"})` });
+      })
+      .catch((err: any) => {
+        setBackendStatus({ ok: false, message: err?.message || "Backend not reachable" });
+      });
+  };
+
   useEffect(() => {
-    api.getSettings().then((s) => {
-      setSettings(s);
-      setProvider(s.ai.provider);
-      setGeminiModel(s.ai.gemini_model);
-      setOpenaiBaseUrl(s.ai.openai_base_url);
-      setOpenaiModel(s.ai.openai_model);
-      setDefaultMax(s.default_max_results);
-    });
+    loadSettings();
   }, []);
 
   const handleSave = async (e: React.FormEvent) => {
@@ -55,6 +66,9 @@ export function SettingsPage({
       setGeminiKey("");
       setOpenaiKey("");
       setSavedNotice(true);
+      loadSettings();
+    } catch (err: any) {
+      setBackendStatus({ ok: false, message: err?.message || "Failed to save settings" });
     } finally {
       setSaving(false);
     }
@@ -112,9 +126,22 @@ export function SettingsPage({
         <hr className="border-zinc-200 dark:border-zinc-800" />
 
         <div className="space-y-2">
-          <div className="flex items-center gap-2 text-sm font-semibold">
-            <Globe className="h-4 w-4 text-indigo-400" />
-            Backend API URL (for Vercel / Remote UI)
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-semibold">
+              <Globe className="h-4 w-4 text-indigo-400" />
+              Backend API URL (for Vercel / Remote UI)
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setApiBase("http://127.0.0.1:8787");
+                setApiBaseUrl("http://127.0.0.1:8787");
+                loadSettings();
+              }}
+              className="rounded-lg border border-zinc-300 dark:border-zinc-700 px-2.5 py-1 text-[11px] hover:bg-zinc-100 dark:hover:bg-zinc-800"
+            >
+              Use Local PC (http://127.0.0.1:8787)
+            </button>
           </div>
           <input
             value={apiBase}
@@ -122,8 +149,13 @@ export function SettingsPage({
             placeholder="Leave blank for local same-origin (http://127.0.0.1:8787)"
             className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2 text-xs outline-none focus:border-indigo-500"
           />
+          {backendStatus && (
+            <div className={`text-[11px] ${backendStatus.ok ? "text-emerald-400" : "text-amber-400"}`}>
+              {backendStatus.message}
+            </div>
+          )}
           <div className="text-[11px] text-zinc-500">
-            Leave empty when running locally via start.bat. When hosted on Vercel, enter your FastAPI backend URL.
+            Leave empty when running locally via start.bat. When hosted on Vercel, run start.bat on your PC and click &quot;Use Local PC&quot; (or enter your backend URL) then Save.
           </div>
         </div>
 

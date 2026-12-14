@@ -17,9 +17,11 @@ export function HistoryReportsPage({
   const [tasks, setTasks] = useState<any[]>([]);
   const [reports, setReports] = useState<ReportData[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   const load = async (q = search) => {
     setLoading(true);
+    setError(null);
     try {
       if (mode === "history") {
         const res = await api.getHistory(q);
@@ -28,6 +30,8 @@ export function HistoryReportsPage({
         const res = await api.getReports(q);
         setReports(res.reports);
       }
+    } catch (err: any) {
+      setError(err?.message || "Failed to load data from backend.");
     } finally {
       setLoading(false);
     }
@@ -83,6 +87,12 @@ export function HistoryReportsPage({
           </button>
         </form>
       </div>
+
+      {error && (
+        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-400">
+          {error}
+        </div>
+      )}
 
       {loading ? (
         <div className="py-10 text-center text-xs text-zinc-500">Loading...</div>
