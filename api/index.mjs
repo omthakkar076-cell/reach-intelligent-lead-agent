@@ -17,6 +17,15 @@ function json(data, status = 200) {
   });
 }
 
+function resolvePath(request) {
+  const url = new URL(request.url);
+  const rewritten = url.searchParams.get("__path");
+  return {
+    url,
+    path: rewritten ? `/api/${rewritten.replace(/^\/+/, "")}` : url.pathname,
+  };
+}
+
 function nowIso() {
   return new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 }
@@ -579,8 +588,7 @@ async function synthesizeCloud(cfg, query, mode, items, channelRuns, limitations
 }
 
 export async function GET(request) {
-  const url = new URL(request.url);
-  const path = url.pathname;
+  const { url, path } = resolvePath(request);
   const cfg = resolveAiConfig(request);
 
   if (path === "/api/health") {
@@ -649,8 +657,7 @@ export async function GET(request) {
 }
 
 export async function POST(request) {
-  const url = new URL(request.url);
-  const path = url.pathname;
+  const { path } = resolvePath(request);
   const body = await request.json().catch(() => ({}));
   const cfg = resolveAiConfig(request, body);
 
@@ -929,8 +936,8 @@ export async function POST(request) {
 }
 
 export async function PUT(request) {
-  const url = new URL(request.url);
-  if (url.pathname === "/api/settings") {
+  const { url, path } = resolvePath(request);
+  if (path === "/api/settings") {
     const body = await request.json().catch(() => ({}));
     const cfg = resolveAiConfig(request, body);
     return json({
