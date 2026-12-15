@@ -6,6 +6,7 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
+from app.lead_scraper import is_safe_public_url
 from app.main import app
 from app.reach_runner import validate_args
 
@@ -139,3 +140,37 @@ def test_real_youtube_and_github_queries():
 
         client.delete(f"/api/history/{yt_id}")
         client.delete(f"/api/history/{gh_id}")
+
+
+def test_realtime_lead_scraper_and_ssrf_guard():
+    assert is_safe_public_url("https://example.com/about") is True
+    assert is_safe_public_url("http://127.0.0.1:8787/api/health") is False
+    assert is_safe_public_url("http://169.254.169.254/latest/meta-data/") is False
+    assert is_safe_public_url("file:///etc/passwd") is False
+
+    with TestClient(app) as client:
+        res = client.post(
+            "/api/leads/scrape",
+            json={
+                "industry": "B2B SaaS",
+                "service_type": "SEO",
+                "location": "Global",
+                "sources": ["web"],
+                "engine": "live_web",
+                "max_results": 4,
+            },
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["industry"] == "B2B SaaS"
+        assert body["service_type"] == "SEO"
+        assert len(body["leads"]) >= 1
+        first_lead = body["leads"][0]
+        assert first_lead["website"].startswith("http")
+
+        pitch = client.post(
+            "/api/leads/pitch",
+            json={"lead": first_lead, "service_type": "SEO"},
+        )
+        assert pitch.status_code == 200
+        assert len(pitch.json()["pitch"]) > 20

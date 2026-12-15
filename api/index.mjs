@@ -30,6 +30,436 @@ function nowIso() {
   return new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 }
 
+function isSafePublicHttpUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || "").trim());
+    if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+    const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (!h || h === "localhost" || h === "0.0.0.0" || h === "::1" || h.endsWith(".local")) return false;
+    if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(h)) return false;
+    if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(h)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function decodeHtmlEntities(str) {
+  return String(str || "")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/&nbsp;/gi, " ");
+}
+
+function stripHtmlTags(rawHtml) {
+  return decodeHtmlEntities(
+    String(rawHtml || "")
+      .replace(/<(script|style|noscript)[^>]*>[\s\S]*?<\/\1>/gi, " ")
+      .replace(/<[^>]+>/g, " ")
+  )
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function extractMetaTag(rawHtml, name) {
+  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const r1 = new RegExp(`<meta[^>]+(?:name|property)=["']${esc}["'][^>]+content=["']([^"']+)["']`, "i");
+  const r2 = new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:name|property)=["']${esc}["']`, "i");
+  const m = r1.exec(rawHtml) || r2.exec(rawHtml);
+  return m ? decodeHtmlEntities(m[1]).trim() : null;
+}
+
+const LEAD_IGNORE_DOMAINS = [
+  "example.com",
+  "sentry.io",
+  "wixpress.com",
+  "googleapis.com",
+  "schema.org",
+  "w3.org",
+  "cloudflare.com",
+  "yourdomain.com",
+  "domain.com",
+];
+const LEAD_IGNORE_EXT = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".css", ".js"];
+const LEAD_AGGREGATORS = [
+  "clutch.co",
+  "goodfirms.co",
+  "g2.com",
+  "capterra.com",
+  "yelp.com",
+  "yellowpages.com",
+  "justdial.com",
+  "indiamart.com",
+  "sulekha.com",
+  "sortlist.com",
+  "upcity.com",
+  "designrush.com",
+  "wikipedia.org",
+  "reddit.com",
+];
+
+function extractEmailsFromHtml(rawHtml, visible) {
+  const found = [];
+  const seen = new Set();
+  const add = (em) => {
+    const low = em.toLowerCase();
+    if (seen.has(low)) return;
+    if (LEAD_IGNORE_EXT.some((ext) => low.endsWith(ext))) return;
+    if (LEAD_IGNORE_DOMAINS.some((dom) => low.includes(dom))) return;
+    seen.add(low);
+    found.push(em);
+  };
+  for (const m of rawHtml.matchAll(/mailto:([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,12})/gi)) {
+    add(m[1]);
+  }
+  for (const m of visible.matchAll(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,12}\b/g)) {
+    add(m[0]);
+    if (found.length >= 5) break;
+  }
+  return found.slice(0, 5);
+}
+
+function extractPhonesFromHtml(rawHtml, visible) {
+  const found = [];
+  const seen = new Set();
+  for (const m of rawHtml.matchAll(/href=["']tel:([^"']+)["']/gi)) {
+    const cleaned = decodeURIComponent(m[1]).replace(/[^\d+\-() ]/g, "").trim();
+    const digits = cleaned.replace(/\D/g, "");
+    if (digits.length >= 7 && digits.length <= 15 && !seen.has(digits)) {
+      seen.add(digits);
+      found.push(cleaned);
+    }
+  }
+  for (const m of visible.slice(0, 20000).matchAll(/(?:\+\d{1,3}[\s.-]?)?(?:\(?\d{2,4}\)?[\s.-]?){2,4}\d{3,4}/g)) {
+    const cleaned = m[0].trim();
+    const digits = cleaned.replace(/\D/g, "");
+    if (digits.length >= 8 && digits.length <= 14 && !/^(19|20)\d{6}$/.test(digits) && !seen.has(digits)) {
+      seen.add(digits);
+      found.push(cleaned);
+      if (found.length >= 3) break;
+    }
+  }
+  return found.slice(0, 3);
+}
+
+function extractSocialsFromHtml(rawHtml) {
+  const socials = {};
+  const patterns = {
+    linkedin: /https?:\/\/(?:[a-z]+\.)?linkedin\.com\/(?:company|in)\/[A-Za-z0-9_.-]+/i,
+    instagram: /https?:\/\/(?:www\.)?instagram\.com\/[A-Za-z0-9_.]+/i,
+    facebook: /https?:\/\/(?:www\.)?facebook\.com\/[A-Za-z0-9_.]+/i,
+    x: /https?:\/\/(?:www\.)?(?:twitter\.com|x\.com)\/[A-Za-z0-9_]+/i,
+    youtube: /https?:\/\/(?:www\.)?youtube\.com\/(?:@|channel\/|c\/)[A-Za-z0-9_.-]+/i,
+  };
+  for (const [k, rx] of Object.entries(patterns)) {
+    const m = rx.exec(rawHtml);
+    if (m) {
+      const u = m[0].replace(/\/+$/, "");
+      if (!u.endsWith("/share") && !u.endsWith("/sharer") && !u.endsWith("/intent")) socials[k] = u;
+    }
+  }
+  return socials;
+}
+
+function auditWebsiteSignals(finalUrl, rawHtml, serviceType, socials) {
+  const low = rawHtml.toLowerCase();
+  const gaps = [];
+  const tech = [];
+
+  const isHttps = finalUrl.startsWith("https://");
+  if (!isHttps) gaps.push("Site is not using HTTPS");
+
+  const hasViewport = /<meta[^>]+name=["']viewport["']/i.test(low);
+  if (!hasViewport) gaps.push("Missing mobile viewport meta tag");
+
+  const metaDesc = extractMetaTag(rawHtml, "description") || "";
+  const hasH1 = /<h1[\s>]/i.test(low);
+  const hasSchema = low.includes("application/ld+json");
+  const hasOg = low.includes('property="og:') || low.includes("property='og:");
+
+  if (!metaDesc) gaps.push("Missing SEO meta description");
+  else if (metaDesc.length < 50) gaps.push("Short SEO meta description (<50 chars)");
+  if (!hasH1) gaps.push("No H1 heading detected on homepage");
+  if (!hasSchema) gaps.push("No Schema.org JSON-LD structured data");
+  if (!hasOg) gaps.push("Missing Open Graph social tags");
+
+  const hasGtm = low.includes("googletagmanager.com");
+  const hasGa = low.includes("gtag(") || low.includes("google-analytics.com");
+  const hasMetaPixel = low.includes("fbevents.js") || low.includes("connect.facebook.net");
+  if (!hasGtm && !hasGa) gaps.push("No Google Analytics / GTM tracking detected");
+  if (!hasMetaPixel) gaps.push("No Meta Pixel detected (untapped paid social retargeting)");
+
+  if (low.includes("wp-content") || low.includes("wp-includes")) tech.push("WordPress");
+  else if (low.includes("cdn.shopify.com")) tech.push("Shopify");
+  else if (low.includes("wixstatic.com")) tech.push("Wix");
+  else if (low.includes("webflow")) tech.push("Webflow");
+  else if (low.includes("squarespace")) tech.push("Squarespace");
+  else if (low.includes("_next/static")) tech.push("Next.js");
+
+  if (hasGtm) tech.push("GTM");
+  if (hasMetaPixel) tech.push("Meta Pixel");
+  if (!socials.instagram && !socials.linkedin) gaps.push("No LinkedIn or Instagram links found on homepage");
+
+  const svc = String(serviceType || "").toLowerCase();
+  let score = 50;
+  if (/(web|design|ui|app)/.test(svc)) {
+    if (!isHttps) score += 20;
+    if (!hasViewport) score += 20;
+    if (tech.some((t) => ["Wix", "WordPress", "Squarespace"].includes(t))) score += 10;
+  } else if (svc.includes("seo")) {
+    if (!metaDesc) score += 20;
+    if (!hasH1) score += 15;
+    if (!hasSchema) score += 15;
+  } else if (/(perf|ads|ppc|marketing|growth|lead)/.test(svc)) {
+    if (!hasMetaPixel) score += 20;
+    if (!hasGtm && !hasGa) score += 20;
+  } else if (svc.includes("social")) {
+    if (!socials.instagram) score += 15;
+    if (!hasOg) score += 15;
+    if (!hasMetaPixel) score += 10;
+  } else {
+    score += Math.min(35, gaps.length * 6);
+  }
+  return { gaps: gaps.slice(0, 6), tech: tech.slice(0, 5), score: Math.min(98, Math.max(25, score)) };
+}
+
+async function duckDuckGoSearch(query, limit = 6) {
+  try {
+    const res = await fetch("https://html.duckduckgo.com/html/", {
+      method: "POST",
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: new URLSearchParams({ q: query }).toString(),
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!res.ok) return [];
+    const raw = await res.text();
+    const out = [];
+    const linkRe = /<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+    const snipRe = /<(?:a|div)[^>]+class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/(?:a|div)>/gi;
+    const links = [...raw.matchAll(linkRe)];
+    const snips = [...raw.matchAll(snipRe)];
+    for (let i = 0; i < links.length; i++) {
+      let href = decodeHtmlEntities(links[i][1]);
+      if (href.includes("duckduckgo.com/l/?")) {
+        try {
+          const u = new URL(href.startsWith("http") ? href : `https:${href}`);
+          const uddg = u.searchParams.get("uddg");
+          if (uddg) href = decodeURIComponent(uddg);
+        } catch {}
+      }
+      if (!href.startsWith("http")) continue;
+      out.push({
+        title: stripHtmlTags(links[i][2]),
+        url: href,
+        snippet: snips[i] ? stripHtmlTags(snips[i][1]) : "",
+        source_engine: "DuckDuckGo Web Search",
+      });
+      if (out.length >= limit) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function searchGoogleViaGemini(cfg, { industry, serviceType, location, clientProfile, maxResults }) {
+  if (!cfg.gemini_api_key) {
+    return { candidates: [], queries: [], error: "Gemini API key not configured for Google Search Grounding." };
+  }
+  const prompt =
+    `Use Google Search to find ${maxResults} REAL businesses / potential clients matching:\n` +
+    `- Industry: ${industry}\n` +
+    `- Service we want to pitch: ${serviceType}\n` +
+    `- Location / Market: ${location}\n` +
+    `- Ideal client profile / keywords: ${clientProfile || "active growing businesses with an online presence"}\n\n` +
+    `IMPORTANT: Find actual businesses/brands in that industry (NOT marketing agencies, NOT generic blog listicles).\n` +
+    `Return JSON array ONLY with keys: name, website, reason_for_fit, location.`;
+
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.gemini_model)}:generateContent?key=${encodeURIComponent(cfg.gemini_api_key)}`;
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      tools: [{ google_search: {} }],
+      generationConfig: { temperature: 0.2, maxOutputTokens: 2048 },
+    }),
+    signal: AbortSignal.timeout(30000),
+  });
+  if (!res.ok) {
+    const txt = await res.text();
+    return { candidates: [], queries: [], error: `Google Search Grounding HTTP ${res.status}: ${txt.slice(0, 220)}` };
+  }
+  const data = await res.json();
+  const cand = data?.candidates?.[0] || {};
+  const grounding = cand.groundingMetadata || {};
+  const queries = grounding.webSearchQueries || [];
+  const chunks = grounding.groundingChunks || [];
+  const text = (cand?.content?.parts || []).map((p) => p.text || "").join("\n").trim();
+
+  const byDom = {};
+  let cleaned = text;
+  if (cleaned.startsWith("```")) cleaned = cleaned.replace(/^```(?:json)?/i, "").replace(/```$/, "").trim();
+  try {
+    const parsed = JSON.parse(cleaned);
+    if (Array.isArray(parsed)) {
+      for (const e of parsed) {
+        try {
+          const dom = new URL(e.website).hostname.toLowerCase().replace(/^www\./, "");
+          byDom[dom] = { name: e.name || "", reason: e.reason_for_fit || "" };
+        } catch {}
+      }
+    }
+  } catch {}
+
+  const resolved = await Promise.all(
+    chunks.slice(0, maxResults * 2).map(async (ch) => {
+      const uri = ch?.web?.uri;
+      const title = ch?.web?.title || "";
+      if (!uri) return null;
+      let finalUri = uri;
+      if (uri.includes("grounding-api-redirect")) {
+        try {
+          const r = await fetch(uri, { redirect: "follow", signal: AbortSignal.timeout(6000) });
+          finalUri = r.url || uri;
+        } catch {
+          return null;
+        }
+      }
+      try {
+        const dom = new URL(finalUri).hostname.toLowerCase().replace(/^www\./, "");
+        const hint = byDom[dom];
+        return {
+          title: hint?.name || title || dom,
+          url: finalUri,
+          snippet: hint?.reason || `Discovered via live Google Search (${title})`,
+          source_engine: "Google Search (Gemini Grounding)",
+        };
+      } catch {
+        return null;
+      }
+    })
+  );
+
+  const out = resolved.filter(Boolean);
+  for (const [dom, hint] of Object.entries(byDom)) {
+    if (out.length >= maxResults) break;
+    if (!out.some((r) => r.url.includes(dom))) {
+      out.push({
+        title: hint.name || dom,
+        url: `https://${dom}`,
+        snippet: hint.reason,
+        source_engine: "Google Search (Gemini Grounding)",
+      });
+    }
+  }
+  return { candidates: out.slice(0, maxResults), queries, error: null };
+}
+
+async function enrichLeadCandidate(cand, serviceType) {
+  if (!isSafePublicHttpUrl(cand.url)) return null;
+  let host = "";
+  try {
+    host = new URL(cand.url).hostname.toLowerCase().replace(/^www\./, "");
+  } catch {
+    return null;
+  }
+  const isAgg = LEAD_AGGREGATORS.some((a) => host.includes(a));
+  let finalUrl = cand.url;
+  let companyName = cand.title || host;
+  let description = cand.snippet || "";
+  let emails = [];
+  let phones = [];
+  let socials = {};
+  let gaps = [];
+  let tech = [];
+  let fitScore = 45;
+  let scrapeStatus = "snippet_only";
+
+  try {
+    const res = await fetch(cand.url, {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+        Accept: "text/html,application/xhtml+xml",
+      },
+      redirect: "follow",
+      signal: AbortSignal.timeout(7000),
+    });
+    finalUrl = res.url || cand.url;
+    const ctype = (res.headers.get("content-type") || "").toLowerCase();
+    if (res.ok && ctype.includes("text/html")) {
+      const rawHtml = (await res.text()).slice(0, 300000);
+      const visible = stripHtmlTags(rawHtml);
+      const siteName = extractMetaTag(rawHtml, "og:site_name");
+      const titleM = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(rawHtml);
+      if (siteName && siteName.length < 60) companyName = siteName;
+      else if (titleM && (!companyName || companyName.length < 3)) {
+        companyName = stripHtmlTags(titleM[1]).split("|")[0].split("—")[0].trim().slice(0, 70);
+      }
+      const metaDesc = extractMetaTag(rawHtml, "description");
+      if (metaDesc) description = metaDesc;
+      emails = extractEmailsFromHtml(rawHtml, visible);
+      phones = extractPhonesFromHtml(rawHtml, visible);
+      socials = extractSocialsFromHtml(rawHtml);
+
+      if (!emails.length && !isAgg && host !== "linkedin.com" && host !== "instagram.com") {
+        const origin = new URL(finalUrl).origin;
+        for (const suffix of ["/contact", "/contact-us"]) {
+          try {
+            const cr = await fetch(`${origin}${suffix}`, {
+              headers: { "User-Agent": UA },
+              redirect: "follow",
+              signal: AbortSignal.timeout(4500),
+            });
+            if (cr.ok && (cr.headers.get("content-type") || "").toLowerCase().includes("text/html")) {
+              const ch = (await cr.text()).slice(0, 180000);
+              const cv = stripHtmlTags(ch);
+              for (const em of extractEmailsFromHtml(ch, cv)) if (!emails.includes(em)) emails.push(em);
+              for (const ph of extractPhonesFromHtml(ch, cv)) if (!phones.includes(ph)) phones.push(ph);
+              if (emails.length) break;
+            }
+          } catch {}
+        }
+      }
+
+      if (!isAgg && host !== "linkedin.com" && host !== "instagram.com") {
+        const audit = auditWebsiteSignals(finalUrl, rawHtml, serviceType, socials);
+        gaps = audit.gaps;
+        tech = audit.tech;
+        fitScore = audit.score;
+      } else {
+        fitScore = 60;
+        gaps = ["Directory / Social listing — verify company domain directly"];
+      }
+      scrapeStatus = "scraped";
+    }
+  } catch (e) {
+    scrapeStatus = `unreachable (${e?.name || "error"})`;
+  }
+
+  return {
+    company_name: String(companyName || host).slice(0, 90),
+    domain: host,
+    website: finalUrl,
+    description: String(description || "").slice(0, 320),
+    emails: emails.slice(0, 5),
+    phones: phones.slice(0, 3),
+    socials,
+    gaps,
+    tech_stack: tech,
+    fit_score: fitScore,
+    source_engine: cand.source_engine || "Web Search",
+    scrape_status: scrapeStatus,
+    scraped_at: nowIso(),
+  };
+}
+
 function maskKey(val) {
   if (!val) return "";
   if (val.length <= 6) return "•".repeat(val.length);
@@ -930,6 +1360,140 @@ export async function POST(request) {
         items.slice(0, 5).map((it, idx) => `- [${idx + 1}] ${it.title || it.url} (${it.channel})`).join("\n");
 
     return json({ role: "assistant", content, provider: res.label, created_at: nowIso() });
+  }
+
+  if (path === "/api/leads/scrape") {
+    const industry = String(body.industry || "").trim();
+    const serviceType = String(body.service_type || "").trim();
+    if (!industry || !serviceType) return json({ detail: "Both industry and service_type are required." }, 400);
+    const location = String(body.location || "Global").trim() || "Global";
+    const clientProfile = String(body.client_profile || "").trim();
+    const sources = Array.isArray(body.sources) && body.sources.length ? body.sources : ["web"];
+    const engine = body.engine || "auto";
+    const maxResults = Math.max(3, Math.min(20, Number(body.max_results || 10)));
+
+    const queriesExecuted = [];
+    const notes = [];
+    const rawCandidates = [];
+    const locPart = /^(|global|worldwide|all)$/i.test(location) ? "" : ` ${location}`;
+    const profPart = clientProfile ? ` ${clientProfile}` : "";
+
+    const useGemini = (engine === "auto" || engine === "google_gemini") && Boolean(cfg.gemini_api_key);
+    if (engine === "google_gemini" && !cfg.gemini_api_key) {
+      notes.push("Gemini API key is not configured in Settings — switched to Live Web Search (DuckDuckGo + Exa).");
+    }
+
+    if (useGemini) {
+      const g = await searchGoogleViaGemini(cfg, {
+        industry,
+        serviceType,
+        location,
+        clientProfile,
+        maxResults,
+      });
+      rawCandidates.push(...g.candidates);
+      queriesExecuted.push(...g.queries);
+      if (g.error) notes.push(g.error);
+    }
+
+    if (engine !== "google_gemini" || rawCandidates.length < maxResults) {
+      const jobs = [];
+      const perSource = Math.max(4, Math.ceil(maxResults / Math.max(1, sources.length)) + 2);
+      if (sources.includes("web")) {
+        const qWeb = `${industry}${locPart}${profPart} official website contact`;
+        queriesExecuted.push(qWeb);
+        jobs.push(duckDuckGoSearch(qWeb, perSource));
+        jobs.push(
+          exaSearch(`${industry}${locPart}${profPart} company services`, perSource)
+            .then((arr) => arr.map((x) => ({ ...x, snippet: x.text?.slice(0, 300) || "", source_engine: "Exa Semantic Search" })))
+            .catch(() => [])
+        );
+      }
+      if (sources.includes("linkedin")) {
+        const qLi = `site:linkedin.com/company ${industry}${locPart}${profPart}`;
+        queriesExecuted.push(qLi);
+        jobs.push(
+          exaSearch(qLi, perSource)
+            .then((arr) => arr.map((x) => ({ ...x, snippet: x.text?.slice(0, 300) || "", source_engine: "Exa (LinkedIn)" })))
+            .catch(() => [])
+        );
+      }
+      if (sources.includes("instagram")) {
+        const qIg = `site:instagram.com ${industry}${locPart}${profPart}`;
+        queriesExecuted.push(qIg);
+        jobs.push(
+          exaSearch(qIg, perSource)
+            .then((arr) => arr.map((x) => ({ ...x, snippet: x.text?.slice(0, 300) || "", source_engine: "Exa (Instagram)" })))
+            .catch(() => [])
+        );
+      }
+      if (sources.includes("directories")) {
+        const qDir = `${industry}${locPart} directory clutch OR goodfirms OR yelp`;
+        queriesExecuted.push(qDir);
+        jobs.push(duckDuckGoSearch(qDir, perSource));
+      }
+      const batches = await Promise.all(jobs);
+      for (const b of batches) if (Array.isArray(b)) rawCandidates.push(...b);
+    }
+
+    const seen = new Set();
+    const deduped = [];
+    for (const c of rawCandidates) {
+      if (!c?.url) continue;
+      try {
+        const dom = new URL(c.url).hostname.toLowerCase().replace(/^www\./, "");
+        if (!dom || seen.has(dom)) continue;
+        seen.add(dom);
+        deduped.push(c);
+        if (deduped.length >= maxResults) break;
+      } catch {}
+    }
+
+    const enriched = await Promise.all(deduped.map((c) => enrichLeadCandidate(c, serviceType)));
+    const leads = enriched.filter(Boolean).sort((a, b) => {
+      const ae = a.emails?.length ? 1 : 0;
+      const be = b.emails?.length ? 1 : 0;
+      if (ae !== be) return be - ae;
+      return (b.fit_score || 0) - (a.fit_score || 0);
+    });
+
+    return json({
+      industry,
+      service_type: serviceType,
+      location,
+      engine_used: useGemini ? "Google Search (Gemini) + Live Scraper" : "Live Web Search (DuckDuckGo + Exa) + Live Scraper",
+      queries_executed: [...new Set(queriesExecuted)],
+      notes,
+      total_leads: leads.length,
+      leads,
+      scraped_at: nowIso(),
+    });
+  }
+
+  if (path === "/api/leads/pitch") {
+    const lead = body.lead || {};
+    const serviceType = String(body.service_type || "Digital Marketing").trim();
+    const company = lead.company_name || lead.domain || "there";
+    const website = lead.website || "";
+    const gaps = Array.isArray(lead.gaps) ? lead.gaps : [];
+    const sys =
+      "You write concise, high-converting B2B cold outreach emails for a digital agency. " +
+      "Reference ONLY the verified company details and observed website gaps provided. Never invent metrics.";
+    const prompt =
+      `Target Business: ${company}\nWebsite: ${website}\nDescription: ${lead.description || ""}\n` +
+      `Service We Offer: ${serviceType}\nObserved Website/Marketing Gaps: ${gaps.join(", ") || "General growth audit"}\n\n` +
+      `Write a crisp 100-130 word cold email (Subject + Body) offering a quick audit focused on those observed gaps.`;
+    const res = await generateAiText(cfg, prompt, sys);
+    const fallbackPitch =
+      `Subject: Quick ${serviceType} audit for ${company}\n\n` +
+      `Hi ${company} team,\n\n` +
+      `I just checked ${website} and spotted a few specific opportunities:\n` +
+      `${(gaps.length ? gaps.slice(0, 3) : [`Tailored ${serviceType} audit`]).map((g) => `- ${g}`).join("\n")}\n\n` +
+      `We help teams with ${serviceType}. Happy to send over a 2-minute walkthrough—interested?`;
+    return json({
+      pitch: res.text || fallbackPitch,
+      provider: res.text ? res.label : res.error ? `Fallback (${res.error})` : "Evidence Template (Add AI Key in Settings)",
+    });
   }
 
   return json({ detail: "Not found" }, 404);

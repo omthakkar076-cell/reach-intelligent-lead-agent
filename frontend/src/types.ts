@@ -1,5 +1,6 @@
 export type NavSection =
   | "overview"
+  | "lead-scraper"
   | "new-research"
   | "deep-research"
   | "social-research"
@@ -203,4 +204,34 @@ export interface AppSettings {
   agent_reach_bin: string | null;
   bind_host: string;
   bind_port: number;
+}
+
+export type LeadSearchEngine = "auto" | "google_gemini" | "live_web";
+
+export interface ScrapedLead {
+  company_name: string;
+  domain: string;
+  website: string;
+  description: string;
+  emails: string[];
+  phones: string[];
+  socials: Record<string, string>;
+  gaps: string[];
+  tech_stack: string[];
+  fit_score: number;
+  source_engine: string;
+  scrape_status: string;
+  scraped_at: string;
+}
+
+export interface LeadScrapeResponse {
+  industry: string;
+  service_type: string;
+  location: string;
+  engine_used: string;
+  queries_executed: string[];
+  notes: string[];
+  total_leads: number;
+  leads: ScrapedLead[];
+  scraped_at: string;
 }

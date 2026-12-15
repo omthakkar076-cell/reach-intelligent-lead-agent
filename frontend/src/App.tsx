@@ -3,6 +3,7 @@ import { AlertTriangle, Moon, Plug, RefreshCw, Sun } from "lucide-react";
 import { api, getApiBaseUrl, setApiBaseUrl } from "./api";
 import { ChannelsPage } from "./components/ChannelsPage";
 import { HistoryReportsPage } from "./components/HistoryReportsPage";
+import { LeadScraperPage } from "./components/LeadScraperPage";
 import { OverviewPage } from "./components/OverviewPage";
 import { ResearchWorkspace } from "./components/ResearchWorkspace";
 import { SettingsPage } from "./components/SettingsPage";
@@ -172,6 +173,8 @@ export default function App() {
               onNavigate={setNav}
             />
           )}
+
+          {nav === "lead-scraper" && <LeadScraperPage onOpenSettings={() => setNav("settings")} />}
 
           {isResearchSection && (
             <ResearchWorkspace

@@ -1,11 +1,14 @@
 import type {
   AppSettings,
   ChannelInfo,
+  LeadScrapeResponse,
+  LeadSearchEngine,
   OverviewResponse,
   ReportData,
   ResearchDepth,
   ResearchMode,
   ResearchTaskBundle,
+  ScrapedLead,
 } from "./types";
 
 const CLOUD_BUNDLES_KEY = "reach_cloud_bundles_v1";
@@ -362,4 +365,24 @@ export const api = {
     return request<AppSettings>("/api/settings", { method: "PUT", body: JSON.stringify(payload) });
   },
   testAI: () => request<{ ok: boolean; provider: string; message: string }>("/api/settings/test-ai", { method: "POST" }),
+
+  scrapeLeads: (payload: {
+    industry: string;
+    service_type: string;
+    location: string;
+    client_profile: string;
+    sources: string[];
+    engine: LeadSearchEngine;
+    max_results: number;
+  }) =>
+    request<LeadScrapeResponse>("/api/leads/scrape", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  generateLeadPitch: (lead: ScrapedLead, service_type: string) =>
+    request<{ pitch: string; provider: string }>("/api/leads/pitch", {
+      method: "POST",
+      body: JSON.stringify({ lead, service_type }),
+    }),
 };

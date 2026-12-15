@@ -8,6 +8,7 @@ import {
   MessageSquareWarning,
   Search,
   Sparkles,
+  Target,
   TrendingUp,
   Youtube,
 } from "lucide-react";
@@ -186,14 +187,23 @@ export function OverviewPage({
 
       {/* Quick-Start Templates */}
       <div>
-        <div className="mb-3 flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Quick-Start Research Templates</h2>
-          <button
-            onClick={() => onNavigate("channels")}
-            className="text-xs text-indigo-400 hover:underline"
-          >
-            Check Channel Status →
-          </button>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Quick-Start Research & Lead Templates</h2>
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => onNavigate("lead-scraper")}
+              className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-400 hover:bg-emerald-500/20"
+            >
+              <Target className="h-3.5 w-3.5" />
+              Open Real-Time Lead Scraper
+            </button>
+            <button
+              onClick={() => onNavigate("channels")}
+              className="text-xs text-indigo-400 hover:underline"
+            >
+              Check Channel Status →
+            </button>
+          </div>
         </div>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {TEMPLATES.map((tpl) => {
