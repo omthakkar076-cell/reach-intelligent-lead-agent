@@ -327,3 +327,308 @@ async def trigger_outreach_campaign(
         "total_selected": len(leads),
         "channels": {r["channel"]: r for r in reports},
     }
+
+
+def _mask_secret(val: str) -> str:
+    if not val:
+        return ""
+    if len(val) <= 6:
+        return "•" * len(val)
+    return f"{val[:3]}{'•' * 8}{val[-4:]}"
+
+
+def _test_smtp_sync(*, host: str, port: int, user: str, password: str) -> str:
+    if port == 465:
+        with smtplib.SMTP_SSL(host, port, timeout=12) as server:
+            if user and password:
+                server.login(user, password)
+            server.noop()
+    else:
+        with smtplib.SMTP(host, port, timeout=12) as server:
+            server.ehlo()
+            server.starttls()
+            server.ehlo()
+            if user and password:
+                server.login(user, password)
+            server.noop()
+    return f"SMTP authenticated & healthy on {host}:{port}"
+
+
+def get_public_outreach_status(override_cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+    cfg = get_outreach_config(override_cfg)
+    em_mode = cfg["email_mode"] or "none"
+    wa_mode = cfg["whatsapp_mode"] or "none"
+
+    em_enabled = bool(
+        (em_mode == "resend" and cfg["resend_api_key"])
+        or (em_mode == "smtp" and cfg["smtp_host"] and cfg["smtp_user"] and cfg["smtp_password"])
+        or (em_mode == "webhook" and is_safe_public_url(cfg["email_webhook_url"]))
+    )
+    if em_enabled:
+        em_status_label = "Connected"
+        em_raw = "ready"
+        em_problems: list[str] = []
+        if em_mode == "resend":
+            em_detail = f"Resend API enabled (from: {cfg['from_email'] or 'onboarding@resend.dev'})"
+        elif em_mode == "smtp":
+            em_detail = f"SMTP enabled ({cfg['smtp_host']}:{cfg['smtp_port']})"
+        else:
+            em_detail = "Email Automation Webhook enabled"
+    elif em_mode != "none":
+        em_status_label = "Partially Working"
+        em_raw = "broken"
+        em_problems = [f"Email mode '{em_mode}' is missing required API key, SMTP credentials, or valid public webhook URL."]
+        em_detail = em_problems[0]
+    else:
+        em_status_label = "Not Configured"
+        em_raw = "needs_setup"
+        em_problems = ["Email marketing API automation is currently NOT enabled (Manual Mailto Queue is still active)."]
+        em_detail = em_problems[0]
+
+    wa_enabled = bool(
+        (wa_mode == "whatsapp_cloud" and cfg["whatsapp_token"] and cfg["whatsapp_phone_id"])
+        or (wa_mode == "webhook" and is_safe_public_url(cfg["whatsapp_webhook_url"]))
+    )
+    if wa_enabled:
+        wa_status_label = "Connected"
+        wa_raw = "ready"
+        wa_problems: list[str] = []
+        wa_detail = (
+            f"Meta WhatsApp Cloud API enabled (Phone ID {cfg['whatsapp_phone_id']})"
+            if wa_mode == "whatsapp_cloud"
+            else "WhatsApp Automation Webhook enabled"
+        )
+    elif wa_mode != "none":
+        wa_status_label = "Partially Working"
+        wa_raw = "broken"
+        wa_problems = [f"WhatsApp mode '{wa_mode}' is missing Token, Phone Number ID, or valid public webhook URL."]
+        wa_detail = wa_problems[0]
+    else:
+        wa_status_label = "Not Configured"
+        wa_raw = "needs_setup"
+        wa_problems = ["WhatsApp marketing API automation is currently NOT enabled (1-Click wa.me Web Queue is still active)."]
+        wa_detail = wa_problems[0]
+
+    return {
+        "email": {
+            "channel": "email_outreach",
+            "label": "Email Marketing",
+            "mode": em_mode,
+            "enabled": em_enabled,
+            "raw_status": em_raw,
+            "status_label": em_status_label,
+            "detail": em_detail,
+            "problems": em_problems,
+            "from_email": cfg["from_email"],
+            "resend_configured": bool(cfg["resend_api_key"]),
+            "resend_key_masked": _mask_secret(cfg["resend_api_key"]),
+            "smtp_host": cfg["smtp_host"],
+            "smtp_port": cfg["smtp_port"],
+            "smtp_user": cfg["smtp_user"],
+            "smtp_configured": bool(cfg["smtp_host"] and cfg["smtp_user"] and cfg["smtp_password"]),
+            "email_webhook_url": cfg["email_webhook_url"],
+        },
+        "whatsapp": {
+            "channel": "whatsapp_outreach",
+            "label": "WhatsApp Marketing",
+            "mode": wa_mode,
+            "enabled": wa_enabled,
+            "raw_status": wa_raw,
+            "status_label": wa_status_label,
+            "detail": wa_detail,
+            "problems": wa_problems,
+            "whatsapp_phone_id": cfg["whatsapp_phone_id"],
+            "whatsapp_configured": bool(cfg["whatsapp_token"] and cfg["whatsapp_phone_id"]),
+            "whatsapp_token_masked": _mask_secret(cfg["whatsapp_token"]),
+            "whatsapp_webhook_url": cfg["whatsapp_webhook_url"],
+        },
+    }
+
+
+def build_outreach_channel_cards(
+    override_cfg: dict[str, Any] | None = None,
+    cached_tests: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    st = get_public_outreach_status(override_cfg)
+    cache = cached_tests or {}
+    now = utc_now()
+    em = st["email"]
+    wa = st["whatsapp"]
+    return [
+        {
+            "channel": "email_outreach",
+            "label": "Email Marketing",
+            "category": "outreach",
+            "description": f"1-click bulk cold email campaigns via Resend API, SMTP, or Webhook ({em['detail']}).",
+            "level": "outreach",
+            "raw_status": em["raw_status"],
+            "status_label": em["status_label"],
+            "problems": em["problems"],
+            "verified_actions": ["bulk_send", "template_merge"] if em["enabled"] else ["mailto_queue"],
+            "actions": [
+                {"name": "resend", "help": "Automated API send via Resend (3,000 free emails/mo)", "usage": "Configure API Key"},
+                {"name": "smtp", "help": "Local PC SMTP / Gmail App Password sending", "usage": "Configure SMTP"},
+                {"name": "webhook", "help": "Trigger n8n, Zapier, or Make workflow", "usage": "Configure Webhook"},
+            ],
+            "hint": em["detail"],
+            "checked_at": now,
+            "last_live_test": cache.get("email_outreach"),
+            "supported_in_app": True,
+            "setup_guide": {
+                "login_command": "Click 'Configure Connection' -> Choose Resend API, SMTP, or Webhook",
+                "verify_command": "Click 'Test Connection' to verify API authentication live",
+                "notes": [
+                    "Resend API offers 3,000 free automated emails/month and works on both Vercel Cloud and Localhost.",
+                    "SMTP works directly from your Windows PC (start.bat) using Gmail / Workspace App Passwords.",
+                    "Even without an API key, 1-Click Mailto Queue in Lead Scraper opens personalized drafts instantly.",
+                ],
+            },
+        },
+        {
+            "channel": "whatsapp_outreach",
+            "label": "WhatsApp Marketing",
+            "category": "outreach",
+            "description": f"1-click bulk WhatsApp campaigns via Meta Cloud API or Webhook ({wa['detail']}).",
+            "level": "outreach",
+            "raw_status": wa["raw_status"],
+            "status_label": wa["status_label"],
+            "problems": wa["problems"],
+            "verified_actions": ["cloud_api_send", "template_merge"] if wa["enabled"] else ["wa_me_queue"],
+            "actions": [
+                {"name": "whatsapp_cloud", "help": "Official Meta WhatsApp Business Cloud API v21.0", "usage": "Phone ID + Token"},
+                {"name": "webhook", "help": "Forward bulk WhatsApp jobs to WATI, Twilio, n8n, or Make", "usage": "Webhook URL"},
+                {"name": "wa_me_queue", "help": "Zero-API 1-click WhatsApp Web launch queue", "usage": "Always Ready"},
+            ],
+            "hint": wa["detail"],
+            "checked_at": now,
+            "last_live_test": cache.get("whatsapp_outreach"),
+            "supported_in_app": True,
+            "setup_guide": {
+                "login_command": "Click 'Configure Connection' -> Enter Meta WhatsApp Phone Number ID & Access Token (or Webhook)",
+                "verify_command": "Click 'Test Connection' to verify Meta Graph API live",
+                "notes": [
+                    "Meta WhatsApp Cloud API gives 1,000 free business service conversations/month from developers.facebook.com.",
+                    "You can also plug in WATI, Interakt, Twilio, Make, or n8n via Webhook URL.",
+                    "Even before API setup, 1-Click WhatsApp links (wa.me) work instantly from every scraped lead.",
+                ],
+            },
+        },
+    ]
+
+
+async def test_outreach_connection(channel: str, override_cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+    cfg = get_outreach_config(override_cfg)
+    started = utc_now()
+    ok = False
+    detail = ""
+
+    if channel == "email_outreach":
+        mode = cfg["email_mode"] or "none"
+        if mode == "none":
+            detail = "Email marketing API is NOT enabled yet (mode: none). Connect Resend API, SMTP, or Webhook."
+        elif mode == "resend":
+            if not cfg["resend_api_key"]:
+                detail = "Resend API key is missing."
+            else:
+                try:
+                    async with httpx.AsyncClient(timeout=12.0) as client:
+                        resp = await client.get(
+                            "https://api.resend.com/domains",
+                            headers={"Authorization": f"Bearer {cfg['resend_api_key']}"},
+                        )
+                    if resp.status_code < 400:
+                        data = resp.json()
+                        doms = len(data.get("data") or [])
+                        ok = True
+                        detail = f"Resend API connected ({doms} domain(s) found on account)."
+                    else:
+                        detail = f"Resend authentication failed (HTTP {resp.status_code}): {resp.text[:160]}"
+                except Exception as exc:
+                    detail = f"Resend check error: {exc}"
+        elif mode == "smtp":
+            if not (cfg["smtp_host"] and cfg["smtp_user"] and cfg["smtp_password"]):
+                detail = "SMTP host, username, or password is missing."
+            else:
+                try:
+                    detail = await asyncio.to_thread(
+                        _test_smtp_sync,
+                        host=cfg["smtp_host"],
+                        port=cfg["smtp_port"],
+                        user=cfg["smtp_user"],
+                        password=cfg["smtp_password"],
+                    )
+                    ok = True
+                except Exception as exc:
+                    detail = f"SMTP connection failed: {exc}"
+        elif mode == "webhook":
+            if not is_safe_public_url(cfg["email_webhook_url"]):
+                detail = "Email Webhook URL must be a valid public http(s) URL."
+            else:
+                try:
+                    async with httpx.AsyncClient(timeout=12.0) as client:
+                        resp = await client.post(
+                            cfg["email_webhook_url"],
+                            json={"event": "reach_connection_test", "channel": "email", "dry_run": True, "tested_at": started},
+                        )
+                    ok = resp.status_code < 400
+                    detail = f"Email Webhook responded HTTP {resp.status_code}" if ok else f"Email Webhook error HTTP {resp.status_code}"
+                except Exception as exc:
+                    detail = f"Email Webhook error: {exc}"
+    elif channel == "whatsapp_outreach":
+        mode = cfg["whatsapp_mode"] or "none"
+        if mode == "none":
+            detail = "WhatsApp marketing API is NOT enabled yet (mode: none). Connect Meta Cloud API or Webhook."
+        elif mode == "whatsapp_cloud":
+            if not cfg["whatsapp_token"] or not cfg["whatsapp_phone_id"]:
+                detail = "Meta WhatsApp Access Token or Phone Number ID is missing."
+            else:
+                try:
+                    async with httpx.AsyncClient(timeout=12.0) as client:
+                        resp = await client.get(
+                            f"https://graph.facebook.com/v21.0/{cfg['whatsapp_phone_id']}",
+                            params={"fields": "display_phone_number,verified_name"},
+                            headers={"Authorization": f"Bearer {cfg['whatsapp_token']}"},
+                        )
+                    if resp.status_code < 400:
+                        d = resp.json()
+                        ok = True
+                        detail = f"WhatsApp Business connected: {d.get('verified_name') or 'Verified'} ({d.get('display_phone_number') or cfg['whatsapp_phone_id']})"
+                    else:
+                        detail = f"Meta Graph API failed (HTTP {resp.status_code}): {resp.text[:160]}"
+                except Exception as exc:
+                    detail = f"WhatsApp Cloud check error: {exc}"
+        elif mode == "webhook":
+            if not is_safe_public_url(cfg["whatsapp_webhook_url"]):
+                detail = "WhatsApp Webhook URL must be a valid public http(s) URL."
+            else:
+                try:
+                    async with httpx.AsyncClient(timeout=12.0) as client:
+                        resp = await client.post(
+                            cfg["whatsapp_webhook_url"],
+                            json={"event": "reach_connection_test", "channel": "whatsapp", "dry_run": True, "tested_at": started},
+                        )
+                    ok = resp.status_code < 400
+                    detail = f"WhatsApp Webhook responded HTTP {resp.status_code}" if ok else f"WhatsApp Webhook error HTTP {resp.status_code}"
+                except Exception as exc:
+                    detail = f"WhatsApp Webhook error: {exc}"
+    else:
+        detail = f"Unknown outreach channel '{channel}'."
+
+    return {
+        "channel": channel,
+        "ok": ok,
+        "passed_count": 1 if ok else 0,
+        "total_count": 1,
+        "results": [
+            {
+                "channel": channel,
+                "action": "verify_connection",
+                "passed": ok,
+                "error": None if ok else detail,
+                "detail": detail,
+            }
+        ],
+        "error_message": None if ok else detail,
+        "detail": detail,
+        "tested_at": started,
+    }

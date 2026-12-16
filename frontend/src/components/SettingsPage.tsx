@@ -100,7 +100,7 @@ export function SettingsPage({
     setSavedNotice(false);
     try {
       setApiBaseUrl(apiBase);
-      saveOutreachConfig({
+      const outreachPatch: OutreachConfig = {
         email_mode: emailMode,
         resend_api_key: resendKey.trim() || undefined,
         from_email: fromEmail.trim() || undefined,
@@ -113,7 +113,8 @@ export function SettingsPage({
         whatsapp_token: waToken.trim() || undefined,
         whatsapp_phone_id: waPhoneId.trim() || undefined,
         whatsapp_webhook_url: waWebhook.trim() || undefined,
-      });
+      };
+      saveOutreachConfig(outreachPatch);
       const updated = await api.updateSettings({
         ai_provider: provider,
         gemini_api_key: geminiKey.trim() || undefined,
@@ -125,6 +126,7 @@ export function SettingsPage({
         openai_model: openaiModel.trim(),
         theme,
         default_max_results: defaultMax,
+        ...outreachPatch,
       });
       setSettings(updated);
       setSavedNotice(true);

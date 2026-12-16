@@ -447,7 +447,7 @@ async def execute_research_task(
                 # Deep/Standard enrichment on top Web or YouTube items
                 if depth in ("standard", "deep") and saved:
                     if ch == "web":
-                        top_urls = [it["url"] for it in saved[: (2 if depth == "deep" else 1)] if it.get("url")]
+                        top_urls = [it["url"] for it in saved[: (4 if depth == "deep" else 2)] if it.get("url")]
                         for u_idx, u in enumerate(top_urls):
                             read_cmd = build_channel_command("web", "read", target=u, timeout=45)
                             r_res = await run_agent_reach(read_cmd, timeout=55.0)

@@ -174,7 +174,9 @@ export default function App() {
             />
           )}
 
-          {nav === "lead-scraper" && <LeadScraperPage onOpenSettings={() => setNav("settings")} />}
+          {nav === "lead-scraper" && (
+            <LeadScraperPage onOpenSettings={() => setNav("settings")} onOpenChannels={() => setNav("channels")} />
+          )}
 
           {isResearchSection && (
             <ResearchWorkspace

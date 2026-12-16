@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Building2,
   Check,
+  CheckCircle2,
   CheckSquare,
   Copy,
   Download,
@@ -14,16 +15,28 @@ import {
   MapPin,
   MessageCircle,
   Phone,
+  Plug,
+  RefreshCw,
+  Rocket,
   Search,
   Send,
   Settings2,
+  ShieldCheck,
   Sparkles,
   Square,
   Target,
   Zap,
 } from "lucide-react";
 import { api, getOutreachConfig } from "../api";
-import type { LeadScrapeResponse, LeadSearchEngine, OutreachCampaignResponse, ScrapedLead } from "../types";
+import type {
+  LeadAccuracyMode,
+  LeadCompanyType,
+  LeadScrapeResponse,
+  LeadSearchEngine,
+  OutreachCampaignResponse,
+  OutreachStatusResponse,
+  ScrapedLead,
+} from "../types";
 
 const INDUSTRIES = [
   "SaaS & B2B Software",
@@ -51,11 +64,21 @@ const SERVICE_TYPES = [
   "B2B Lead Generation",
 ];
 
+const COMPANY_TYPE_OPTIONS: Array<{ id: LeadCompanyType; label: string }> = [
+  { id: "all", label: "All Real Businesses" },
+  { id: "no_website", label: "Does NOT Have Website (Needs Site)" },
+  { id: "has_website", label: "Has Verified Live Website" },
+  { id: "startup", label: "Startups & SaaS" },
+  { id: "ecommerce", label: "E-commerce & D2C Stores" },
+  { id: "local_smb", label: "Local Businesses & Clinics" },
+  { id: "agency", label: "Agencies & Consultancies" },
+];
+
 const SOURCE_OPTIONS = [
   { id: "web", label: "Company Websites (Google / Web)" },
   { id: "linkedin", label: "LinkedIn Companies" },
   { id: "instagram", label: "Instagram Businesses" },
-  { id: "directories", label: "Business Directories (Clutch / Yelp)" },
+  { id: "directories", label: "Business Directories (Clutch / Yelp / Justdial)" },
 ];
 
 const SAVED_LEADS_KEY = "reach_lead_runs_v1";
@@ -70,8 +93,12 @@ function downloadCsv(result: LeadScrapeResponse, leads: ScrapedLead[]) {
     "Company Name",
     "Heat Tier",
     "Fit Score",
+    "Website Status",
+    "Company Type",
+    "Verification Level",
+    "Verified Location",
     "Domain",
-    "Website",
+    "Website / Listing URL",
     "Emails",
     "Phones",
     "Buying Signals",
@@ -86,6 +113,10 @@ function downloadCsv(result: LeadScrapeResponse, leads: ScrapedLead[]) {
     csvCell(l.company_name),
     csvCell((l.heat_tier || "warm").toUpperCase()),
     csvCell(`${l.fit_score}%`),
+    csvCell(l.has_website === false ? "No Standalone Website" : "Verified Website"),
+    csvCell(l.company_type || "company"),
+    csvCell(l.verification_level || "snippet_verified"),
+    csvCell(l.verified_location || ""),
     csvCell(l.domain),
     csvCell(l.website),
     csvCell((l.emails || []).join("; ")),
@@ -147,11 +178,32 @@ function cleanPhoneDigits(raw: string): string {
   return d.length >= 7 && d.length <= 15 ? d : "";
 }
 
-export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void }) {
+function companyTypeLabel(t?: string): string {
+  return (
+    {
+      startup: "Startup / SaaS",
+      ecommerce: "E-commerce",
+      agency: "Agency",
+      local_smb: "Local / SMB",
+      enterprise: "Enterprise",
+      company: "Business",
+    }[t || "company"] || "Business"
+  );
+}
+
+export function LeadScraperPage({
+  onOpenSettings,
+  onOpenChannels,
+}: {
+  onOpenSettings: () => void;
+  onOpenChannels?: () => void;
+}) {
   const [industry, setIndustry] = useState("E-commerce & D2C");
   const [serviceType, setServiceType] = useState("Website Development");
   const [location, setLocation] = useState("Global");
   const [clientProfile, setClientProfile] = useState("");
+  const [companyType, setCompanyType] = useState<LeadCompanyType>("all");
+  const [accuracyMode, setAccuracyMode] = useState<LeadAccuracyMode>("deep");
   const [sources, setSources] = useState<string[]>(["web", "linkedin", "instagram"]);
   const [engine, setEngine] = useState<LeadSearchEngine>("auto");
   const [maxResults, setMaxResults] = useState(50);
@@ -168,11 +220,17 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
     }
   });
 
-  const [filterMode, setFilterMode] = useState<"all" | "hot" | "qualified" | "has_email" | "has_phone">("all");
+  const [filterMode, setFilterMode] = useState<
+    "all" | "hot" | "qualified" | "has_website" | "no_website" | "startup" | "ecommerce" | "local_smb" | "agency" | "has_email" | "has_phone"
+  >("all");
   const [searchFilter, setSearchFilter] = useState("");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [pitchByDomain, setPitchByDomain] = useState<Record<string, { pitch: string; provider: string }>>({});
   const [pitchLoading, setPitchLoading] = useState<Record<string, boolean>>({});
+
+  // Live Email & WhatsApp Campaign Readiness Check
+  const [outreachStatus, setOutreachStatus] = useState<OutreachStatusResponse | null>(null);
+  const [checkingOutreach, setCheckingOutreach] = useState(false);
 
   // Bulk Selection & 1-Click Outreach State
   const [selectedDomains, setSelectedDomains] = useState<Set<string>>(new Set());
@@ -187,6 +245,22 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
   const [triggeringOutreach, setTriggeringOutreach] = useState<string | null>(null);
   const [campaignReport, setCampaignReport] = useState<OutreachCampaignResponse | null>(null);
 
+  const checkCampaignConnections = async () => {
+    setCheckingOutreach(true);
+    try {
+      const st = await api.getOutreachStatus();
+      setOutreachStatus(st);
+    } catch {
+      // Ignore transient load error
+    } finally {
+      setCheckingOutreach(false);
+    }
+  };
+
+  useEffect(() => {
+    checkCampaignConnections();
+  }, []);
+
   useEffect(() => {
     if (result) {
       try {
@@ -200,6 +274,8 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
   const toggleSource = (id: string) => {
     setSources((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
+
+  const leadKey = (l: ScrapedLead) => `${l.domain}|${l.website}`;
 
   const handleScrape = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -216,6 +292,7 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
     setPitchByDomain({});
     setSelectedDomains(new Set());
     setCampaignReport(null);
+    setFilterMode("all");
     setProgressMsg(`Searching Google & internet sources for up to ${maxResults} high-intent leads...`);
 
     try {
@@ -224,6 +301,8 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
         service_type: serviceType.trim(),
         location: location.trim() || "Global",
         client_profile: clientProfile.trim(),
+        company_type: companyType,
+        accuracy_mode: accuracyMode,
         sources,
         engine,
         max_results: maxResults,
@@ -235,6 +314,8 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
           industry: disc.industry,
           service_type: disc.service_type,
           location: disc.location,
+          company_type: companyType,
+          accuracy_mode: accuracyMode,
           engine_used: disc.engine_used,
           queries_executed: disc.queries_executed,
           notes: disc.notes,
@@ -245,17 +326,17 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
         return;
       }
 
-      const chunkSize = 15;
+      const chunkSize = accuracyMode === "deep" ? 10 : 15;
       const totalChunks = Math.ceil(candidates.length / chunkSize);
       const accumulated: ScrapedLead[] = [];
 
       for (let i = 0; i < candidates.length; i += chunkSize) {
         const batchIdx = Math.floor(i / chunkSize) + 1;
         setProgressMsg(
-          `Found ${candidates.length} websites — scraping contacts & buying signals (batch ${batchIdx}/${totalChunks})...`
+          `Found ${candidates.length} candidates — running ${accuracyMode === "deep" ? "100% Deep Verification" : "Standard"} scrape (batch ${batchIdx}/${totalChunks})...`
         );
         const batch = candidates.slice(i, i + chunkSize);
-        const res = await api.enrichLeadBatch(batch, serviceType.trim());
+        const res = await api.enrichLeadBatch(batch, serviceType.trim(), accuracyMode);
         accumulated.push(...(res.leads || []));
         const sorted = [...accumulated].sort((a, b) => {
           const ah = a.heat_tier === "hot" ? 1 : 0;
@@ -270,6 +351,8 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
           industry: disc.industry,
           service_type: disc.service_type,
           location: disc.location,
+          company_type: companyType,
+          accuracy_mode: accuracyMode,
           engine_used: `${disc.engine_used} + Live Scraper`,
           queries_executed: disc.queries_executed,
           notes: disc.notes,
@@ -293,29 +376,38 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
   };
 
   const handleGeneratePitch = async (lead: ScrapedLead) => {
-    setPitchLoading((p) => ({ ...p, [lead.domain]: true }));
+    const k = leadKey(lead);
+    setPitchLoading((p) => ({ ...p, [k]: true }));
     try {
       const res = await api.generateLeadPitch(lead, result?.service_type || serviceType);
-      setPitchByDomain((p) => ({ ...p, [lead.domain]: res }));
+      setPitchByDomain((p) => ({ ...p, [k]: res }));
     } catch (err: any) {
       setPitchByDomain((p) => ({
         ...p,
-        [lead.domain]: { pitch: `Error: ${err.message}`, provider: "Error" },
+        [k]: { pitch: `Error: ${err.message}`, provider: "Error" },
       }));
     } finally {
-      setPitchLoading((p) => ({ ...p, [lead.domain]: false }));
+      setPitchLoading((p) => ({ ...p, [k]: false }));
     }
   };
 
   const leads = result?.leads || [];
+  const hasWebCheck = (l: ScrapedLead) => l.has_website !== false && l.website_status !== "no_website" && l.website_status !== "broken_or_parked";
+
   const filteredLeads = leads.filter((l) => {
     if (filterMode === "hot" && l.heat_tier !== "hot") return false;
     if (filterMode === "qualified" && l.fit_score < 58 && l.heat_tier === "cold") return false;
+    if (filterMode === "has_website" && !hasWebCheck(l)) return false;
+    if (filterMode === "no_website" && hasWebCheck(l)) return false;
+    if (filterMode === "startup" && l.company_type !== "startup") return false;
+    if (filterMode === "ecommerce" && l.company_type !== "ecommerce") return false;
+    if (filterMode === "local_smb" && l.company_type !== "local_smb") return false;
+    if (filterMode === "agency" && l.company_type !== "agency") return false;
     if (filterMode === "has_email" && (!l.emails || l.emails.length === 0)) return false;
     if (filterMode === "has_phone" && (!l.phones || l.phones.length === 0)) return false;
     if (searchFilter.trim()) {
       const q = searchFilter.toLowerCase();
-      const hay = `${l.company_name} ${l.domain} ${l.description} ${(l.emails || []).join(" ")} ${(l.gaps || []).join(" ")} ${(l.buying_signals || []).join(" ")}`.toLowerCase();
+      const hay = `${l.company_name} ${l.domain} ${l.company_type || ""} ${l.verified_location || ""} ${l.description} ${(l.emails || []).join(" ")} ${(l.gaps || []).join(" ")} ${(l.buying_signals || []).join(" ")}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -323,18 +415,25 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
 
   const hotCount = leads.filter((l) => l.heat_tier === "hot").length;
   const qualifiedCount = leads.filter((l) => l.fit_score >= 58).length;
+  const hasWebsiteCount = leads.filter(hasWebCheck).length;
+  const noWebsiteCount = leads.filter((l) => !hasWebCheck(l)).length;
+  const startupCount = leads.filter((l) => l.company_type === "startup").length;
+  const ecommerceCount = leads.filter((l) => l.company_type === "ecommerce").length;
+  const localCount = leads.filter((l) => l.company_type === "local_smb").length;
+  const agencyCount = leads.filter((l) => l.company_type === "agency").length;
   const emailCount = leads.filter((l) => l.emails?.length > 0).length;
   const phoneCount = leads.filter((l) => l.phones?.length > 0).length;
 
-  const selectedLeads = leads.filter((l) => selectedDomains.has(l.domain));
+  const selectedLeads = leads.filter((l) => selectedDomains.has(leadKey(l)));
   const selectedEmailCount = selectedLeads.filter((l) => l.emails?.length > 0).length;
   const selectedPhoneCount = selectedLeads.filter((l) => l.phones?.length > 0).length;
 
-  const toggleDomain = (domain: string) => {
+  const toggleDomain = (lead: ScrapedLead) => {
+    const k = leadKey(lead);
     setSelectedDomains((prev) => {
       const next = new Set(prev);
-      if (next.has(domain)) next.delete(domain);
-      else next.add(domain);
+      if (next.has(k)) next.delete(k);
+      else next.add(k);
       return next;
     });
   };
@@ -350,7 +449,7 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
     else if (mode === "qualified") subset = leads.filter((l) => l.fit_score >= 58);
     else if (mode === "email") subset = leads.filter((l) => l.emails?.length > 0);
     else if (mode === "phone") subset = leads.filter((l) => l.phones?.length > 0);
-    setSelectedDomains(new Set(subset.map((l) => l.domain)));
+    setSelectedDomains(new Set(subset.map(leadKey)));
   };
 
   const handleTriggerCampaign = async (channels: Array<"email" | "whatsapp">) => {
@@ -381,6 +480,65 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
 
   return (
     <div className="space-y-6">
+      {/* Campaign Readiness Check Banner */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/70 px-4 py-3 text-xs">
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="font-semibold text-zinc-400">Campaign Automation Status:</span>
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+              outreachStatus?.email.enabled
+                ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                : "border-amber-500/40 bg-amber-500/10 text-amber-300"
+            }`}
+          >
+            <Mail className="h-3 w-3" />
+            Email:{" "}
+            {outreachStatus
+              ? outreachStatus.email.enabled
+                ? `ENABLED (${outreachStatus.email.mode})`
+                : `NOT ENABLED (${outreachCfg.email_mode === "none" ? "Manual Queue Only" : outreachStatus.email.mode})`
+              : "Checking..."}
+          </span>
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+              outreachStatus?.whatsapp.enabled
+                ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                : "border-amber-500/40 bg-amber-500/10 text-amber-300"
+            }`}
+          >
+            <MessageCircle className="h-3 w-3" />
+            WhatsApp:{" "}
+            {outreachStatus
+              ? outreachStatus.whatsapp.enabled
+                ? `ENABLED (${outreachStatus.whatsapp.mode})`
+                : `NOT ENABLED (${outreachCfg.whatsapp_mode === "none" ? "wa.me Queue Only" : outreachStatus.whatsapp.mode})`
+              : "Checking..."}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={checkCampaignConnections}
+            disabled={checkingOutreach}
+            className="inline-flex items-center gap-1 rounded-lg border border-zinc-300 dark:border-zinc-700 px-2.5 py-1 text-[11px] hover:bg-zinc-100 dark:hover:bg-zinc-800"
+          >
+            {checkingOutreach ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
+            Check Status
+          </button>
+          {onOpenChannels && (
+            <button
+              type="button"
+              onClick={onOpenChannels}
+              className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-500"
+            >
+              <Plug className="h-3 w-3" />
+              Open Channel Connections
+            </button>
+          )}
+        </div>
+      </div>
+
       {/* Search Configuration Form */}
       <form
         onSubmit={handleScrape}
@@ -389,14 +547,14 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <div className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-400">
-              <Target className="h-3 w-3" />
-              Up to 100 Hot & Qualified Leads · Google Search (Gemini) + Buying-Intent Scraper
+              <ShieldCheck className="h-3 w-3" />
+              100% Grounded Lead Verification · Up to 100 Hot Leads + 1-Click Outreach
             </div>
             <h1 className="mt-2 text-xl font-semibold text-zinc-900 dark:text-zinc-50">
               High-Volume Lead Scraper & 1-Click Outreach
             </h1>
             <p className="mt-0.5 text-xs text-zinc-500">
-              Discover up to 100 businesses across the internet, qualify Hot leads using real buying-intent & service-gap signals, bulk-select, and trigger Email & WhatsApp marketing in 1 click.
+              Discover startups, e-commerce brands, local SMBs, or businesses without a website. Verified live via JSON-LD, page crawl, and buying-intent signals.
             </p>
           </div>
           <button
@@ -405,7 +563,7 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
             className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
           >
             <Settings2 className="h-3.5 w-3.5" />
-            Configure Gemini / Email / WhatsApp
+            Settings & AI Keys
           </button>
         </div>
 
@@ -469,50 +627,88 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
           />
         </div>
 
-        {/* Location, Keywords, Engine, 100-Lead Volume */}
-        <div className="grid gap-3 md:grid-cols-4">
+        {/* Target Company Stage / Website Filter */}
+        <div className="space-y-2">
+          <label className="flex items-center gap-1.5 text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+            <Rocket className="h-3.5 w-3.5 text-indigo-400" />
+            3. Business Type & Website Requirement Filter
+          </label>
+          <div className="flex flex-wrap gap-1.5">
+            {COMPANY_TYPE_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setCompanyType(opt.id)}
+                className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                  companyType === opt.id
+                    ? "bg-amber-600 text-white"
+                    : "border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/70 text-zinc-700 hover:border-amber-500/50 dark:text-zinc-300"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Location, Keywords, Engine, Accuracy, 100-Lead Volume */}
+        <div className="grid gap-3 md:grid-cols-5">
           <div>
             <label className="mb-1 flex items-center gap-1 text-[11px] font-medium text-zinc-500">
-              <MapPin className="h-3 w-3" /> Target Location / Market
+              <MapPin className="h-3 w-3" /> Target Location
             </label>
             <input
               value={location}
               onChange={(e) => setLocation(e.target.value)}
-              placeholder="Global, India, Mumbai, New York, UAE..."
+              placeholder="Global, India, Mumbai..."
               className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2 text-xs outline-none focus:border-indigo-500"
             />
           </div>
 
           <div>
             <label className="mb-1 block text-[11px] font-medium text-zinc-500">
-              Extra Client Keywords (Optional)
+              Extra Keywords (Optional)
             </label>
             <input
               value={clientProfile}
               onChange={(e) => setClientProfile(e.target.value)}
-              placeholder="e.g. B2B startup, D2C skincare, high ticket"
+              placeholder="e.g. D2C skincare, B2B"
               className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2 text-xs outline-none focus:border-indigo-500"
             />
           </div>
 
           <div>
             <label className="mb-1 block text-[11px] font-medium text-zinc-500">
-              Search Engine Backend
+              Search Backend
             </label>
             <select
               value={engine}
               onChange={(e) => setEngine(e.target.value as LeadSearchEngine)}
               className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-3 py-2 text-xs outline-none focus:border-indigo-500"
             >
-              <option value="auto">Auto (Google Search via Gemini + Multi-Web)</option>
-              <option value="google_gemini">Google Search Grounding (Gemini Key)</option>
-              <option value="live_web">Live Multi-Web Search (No API Key Needed)</option>
+              <option value="auto">Auto (Google Gemini + Multi-Web)</option>
+              <option value="google_gemini">Google Search Grounding (Gemini)</option>
+              <option value="live_web">Live Multi-Web (No Key Needed)</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-zinc-500">
+              Verification Accuracy
+            </label>
+            <select
+              value={accuracyMode}
+              onChange={(e) => setAccuracyMode(e.target.value as LeadAccuracyMode)}
+              className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-3 py-2 text-xs outline-none focus:border-indigo-500"
+            >
+              <option value="deep">100% Deep Verification (Thorough)</option>
+              <option value="standard">Standard Speed</option>
             </select>
           </div>
 
           <div>
             <div className="mb-1 flex items-center justify-between text-[11px] font-medium text-zinc-500">
-              <span>Leads Target ({maxResults})</span>
+              <span>Leads ({maxResults})</span>
               <div className="flex gap-1">
                 {[15, 30, 60, 100].map((v) => (
                   <button
@@ -572,7 +768,7 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
             className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
           >
             {scraping ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
-            {scraping ? "Scraping Up to " + maxResults + " Leads..." : `Scrape ${maxResults} Live Leads`}
+            {scraping ? `Verifying Up to ${maxResults} Leads...` : `Scrape & Verify ${maxResults} Leads`}
           </button>
         </div>
 
@@ -605,24 +801,24 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-4 text-xs">
                 <div>
-                  <span className="text-zinc-500">Scraped:</span>{" "}
+                  <span className="text-zinc-500">Verified:</span>{" "}
                   <span className="font-semibold text-zinc-900 dark:text-zinc-100">{leads.length} leads</span>
                 </div>
                 <div>
-                  <span className="text-zinc-500">Hot Leads:</span>{" "}
+                  <span className="text-zinc-500">Hot:</span>{" "}
                   <span className="font-semibold text-rose-400">{hotCount}</span>
                 </div>
                 <div>
-                  <span className="text-zinc-500">Qualified:</span>{" "}
-                  <span className="font-semibold text-amber-400">{qualifiedCount}</span>
+                  <span className="text-zinc-500">Has Website:</span>{" "}
+                  <span className="font-semibold text-emerald-400">{hasWebsiteCount}</span>
                 </div>
                 <div>
-                  <span className="text-zinc-500">With Email:</span>{" "}
-                  <span className="font-semibold text-emerald-400">{emailCount}</span>
+                  <span className="text-zinc-500">No Website:</span>{" "}
+                  <span className="font-semibold text-amber-400">{noWebsiteCount}</span>
                 </div>
                 <div>
-                  <span className="text-zinc-500">With Phone:</span>{" "}
-                  <span className="font-semibold text-indigo-400">{phoneCount}</span>
+                  <span className="text-zinc-500">Startups:</span>{" "}
+                  <span className="font-semibold text-indigo-400">{startupCount}</span>
                 </div>
                 <span className="rounded-full border border-zinc-700 px-2 py-0.5 text-[11px] text-zinc-400">
                   {result.engine_used}
@@ -654,9 +850,9 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
               <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                 <span className="font-semibold text-zinc-500">Bulk Select:</span>
                 {[
-                  { id: "visible", label: `Select All Visible (${filteredLeads.length})` },
-                  { id: "hot", label: `Select Hot (${hotCount})` },
-                  { id: "qualified", label: `Select Qualified (${qualifiedCount})` },
+                  { id: "visible", label: `All Visible (${filteredLeads.length})` },
+                  { id: "hot", label: `Hot (${hotCount})` },
+                  { id: "qualified", label: `Qualified (${qualifiedCount})` },
                   { id: "email", label: `With Email (${emailCount})` },
                   { id: "phone", label: `With Phone (${phoneCount})` },
                   { id: "clear", label: "Clear" },
@@ -686,8 +882,8 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
                     1-Click Outreach Automation · {selectedLeads.length} Leads Selected
                   </div>
                   <div className="text-zinc-400">
-                    Email: <span className="font-mono">{outreachCfg.email_mode}</span> ({selectedEmailCount} reachable) ·
-                    WhatsApp: <span className="font-mono">{outreachCfg.whatsapp_mode}</span> ({selectedPhoneCount} reachable)
+                    Email: <span className="font-mono">{outreachStatus?.email.enabled ? outreachStatus.email.mode : `${outreachCfg.email_mode} (browser queue fallback)`}</span> ({selectedEmailCount} reachable) ·
+                    WhatsApp: <span className="font-mono">{outreachStatus?.whatsapp.enabled ? outreachStatus.whatsapp.mode : `${outreachCfg.whatsapp_mode} (wa.me fallback)`}</span> ({selectedPhoneCount} reachable)
                   </div>
                 </div>
 
@@ -737,13 +933,12 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
                 </div>
               </div>
 
-              {/* Campaign Templates, Dispatch Report, and 1-Click Browser Queue */}
               {showCampaignDrawer && (
                 <div className="mt-4 space-y-4 border-t border-emerald-500/30 pt-4 text-xs">
                   <div className="grid gap-4 md:grid-cols-2">
                     <div className="space-y-2">
                       <div className="font-semibold text-zinc-200">
-                        Email Campaign Template (supports {"{{company_name}}, {{website}}, {{top_gap}}, {{service_type}}"})
+                        Email Campaign Template ({"{{company_name}}, {{website}}, {{top_gap}}, {{service_type}}"})
                       </div>
                       <input
                         value={emailSubject}
@@ -761,7 +956,7 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
 
                     <div className="space-y-2">
                       <div className="font-semibold text-zinc-200">
-                        WhatsApp Message Template (supports {"{{company_name}}, {{website}}, {{top_gap}}, {{service_type}}"})
+                        WhatsApp Message Template ({"{{company_name}}, {{website}}, {{top_gap}}, {{service_type}}"})
                       </div>
                       <textarea
                         rows={5}
@@ -772,7 +967,6 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
                     </div>
                   </div>
 
-                  {/* API Dispatch Results */}
                   {campaignReport && (
                     <div className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5">
                       <div className="font-semibold text-zinc-100">
@@ -791,10 +985,10 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
                               <div className="mt-1.5 flex flex-wrap gap-2">
                                 <button
                                   type="button"
-                                  onClick={onOpenSettings}
+                                  onClick={onOpenChannels || onOpenSettings}
                                   className="rounded border border-indigo-500/40 bg-indigo-500/10 px-2.5 py-1 text-[11px] text-indigo-300"
                                 >
-                                  Connect {ch === "email" ? "Resend / SMTP / Webhook" : "WhatsApp Cloud API / Webhook"} in Settings
+                                  Connect {ch === "email" ? "Email (Resend / SMTP / Webhook)" : "WhatsApp (Cloud API / Webhook)"} in Channel Connections
                                 </button>
                               </div>
                             )}
@@ -826,10 +1020,9 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
                     </div>
                   )}
 
-                  {/* Instant Browser Launch Queue (Zero API Needed) */}
                   <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-3.5">
                     <div className="mb-2 font-semibold text-zinc-200">
-                      Instant 1-Click Direct Queue (WhatsApp Web & Default Mail App — Works Without Any API Key)
+                      Instant 1-Click Direct Queue (WhatsApp Web & Mail App — Always Works Without API Key)
                     </div>
                     <div className="max-h-48 space-y-1.5 overflow-y-auto">
                       {selectedLeads.slice(0, 30).map((lead) => {
@@ -840,7 +1033,7 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
                         const renderedBody = encodeURIComponent(renderTemplate(emailBody, lead, activeSvc));
                         return (
                           <div
-                            key={lead.domain}
+                            key={leadKey(lead)}
                             className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800 px-3 py-1.5"
                           >
                             <span className="truncate font-medium text-zinc-200">{lead.company_name}</span>
@@ -850,7 +1043,7 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
                                   href={`mailto:${em}?subject=${renderedSubj}&body=${renderedBody}`}
                                   className="inline-flex items-center gap-1 rounded bg-indigo-600/20 px-2 py-0.5 text-[11px] text-indigo-300 hover:bg-indigo-600/35"
                                 >
-                                  <Mail className="h-3 w-3" /> Send Email ({em})
+                                  <Mail className="h-3 w-3" /> Email ({em})
                                 </a>
                               )}
                               {digits && (
@@ -860,7 +1053,7 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
                                   rel="noreferrer"
                                   className="inline-flex items-center gap-1 rounded bg-emerald-600/20 px-2 py-0.5 text-[11px] text-emerald-300 hover:bg-emerald-600/35"
                                 >
-                                  <MessageCircle className="h-3 w-3" /> Open WhatsApp (+{digits})
+                                  <MessageCircle className="h-3 w-3" /> WhatsApp (+{digits})
                                 </a>
                               )}
                               {!em && !digits && <span className="text-[11px] text-zinc-500">No direct email/phone scraped</span>}
@@ -875,14 +1068,20 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
             </div>
           )}
 
-          {/* Filter Toolbar */}
+          {/* Rich Entity, Website, and Intent Filters */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap gap-1.5">
               {(
                 [
                   { id: "all", label: `All (${leads.length})` },
-                  { id: "hot", label: `Hot Leads (${hotCount})` },
+                  { id: "hot", label: `Hot (${hotCount})` },
                   { id: "qualified", label: `Qualified (${qualifiedCount})` },
+                  { id: "has_website", label: `Has Website (${hasWebsiteCount})` },
+                  { id: "no_website", label: `No Website (${noWebsiteCount})` },
+                  { id: "startup", label: `Startups (${startupCount})` },
+                  { id: "ecommerce", label: `E-commerce (${ecommerceCount})` },
+                  { id: "local_smb", label: `Local / SMB (${localCount})` },
+                  { id: "agency", label: `Agency (${agencyCount})` },
                   { id: "has_email", label: `Has Email (${emailCount})` },
                   { id: "has_phone", label: `Has Phone (${phoneCount})` },
                 ] as const
@@ -904,7 +1103,7 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
             <input
               value={searchFilter}
               onChange={(e) => setSearchFilter(e.target.value)}
-              placeholder="Filter leads by domain, email, signal, or gap..."
+              placeholder="Search company, location, email, signal..."
               className="w-64 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-1.5 text-xs outline-none focus:border-indigo-500"
             />
           </div>
@@ -912,11 +1111,13 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
           {/* Lead Cards */}
           <div className="space-y-3">
             {filteredLeads.map((lead) => {
-              const pitchState = pitchByDomain[lead.domain];
-              const isSelected = selectedDomains.has(lead.domain);
+              const lk = leadKey(lead);
+              const pitchState = pitchByDomain[lk];
+              const isSelected = selectedDomains.has(lk);
+              const hasSite = hasWebCheck(lead);
               return (
                 <div
-                  key={`${lead.domain}-${lead.website}`}
+                  key={lk}
                   className={`rounded-xl border p-4 transition ${
                     isSelected
                       ? "border-indigo-500 bg-indigo-500/5"
@@ -927,7 +1128,7 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
                     <div className="flex min-w-0 flex-1 items-start gap-3">
                       <button
                         type="button"
-                        onClick={() => toggleDomain(lead.domain)}
+                        onClick={() => toggleDomain(lead)}
                         className="mt-0.5 text-indigo-400 hover:text-indigo-300"
                         title={isSelected ? "Deselect lead" : "Select lead for bulk outreach"}
                       >
@@ -944,23 +1145,44 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
                               <Flame className="h-3 w-3" /> HOT LEAD
                             </span>
                           )}
-                          {lead.heat_tier === "warm" && (
-                            <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase text-amber-400">
-                              WARM
-                            </span>
-                          )}
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                              hasSite
+                                ? "border border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
+                                : "border border-amber-500/40 bg-amber-500/15 text-amber-300"
+                            }`}
+                          >
+                            {lead.website_status === "broken_or_parked"
+                              ? "No Live Site (Parked/Broken)"
+                              : hasSite
+                                ? "Has Website"
+                                : "No Standalone Website"}
+                          </span>
+                          <span className="rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.5 text-[10px] font-medium text-indigo-300">
+                            {companyTypeLabel(lead.company_type)}
+                          </span>
                           <span
                             className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
                               lead.fit_score >= 70
                                 ? "bg-emerald-500/15 text-emerald-400"
-                                : "bg-indigo-500/15 text-indigo-400"
+                                : "bg-zinc-800 text-zinc-300"
                             }`}
                           >
-                            {lead.fit_score}% Service Fit
+                            {lead.fit_score}% Fit
                           </span>
-                          <span className="rounded bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 text-[10px] text-zinc-500">
-                            {lead.source_engine}
+                          <span className="inline-flex items-center gap-1 rounded bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 text-[10px] text-zinc-400">
+                            <CheckCircle2 className="h-2.5 w-2.5 text-emerald-400" />
+                            {lead.verification_level === "verified_live"
+                              ? "Live Site Verified"
+                              : lead.verification_level === "snippet_verified"
+                                ? "Listing Verified"
+                                : "Unreachable"}
                           </span>
+                          {lead.verified_location && (
+                            <span className="inline-flex items-center gap-1 text-[10px] text-zinc-400">
+                              <MapPin className="h-2.5 w-2.5" /> {lead.verified_location}
+                            </span>
+                          )}
                         </div>
 
                         <div className="flex items-center gap-2 text-xs text-indigo-400">
@@ -968,6 +1190,7 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
                           <a href={lead.website} target="_blank" rel="noreferrer" className="truncate hover:underline">
                             {lead.website}
                           </a>
+                          <span className="text-[10px] text-zinc-500">· {lead.source_engine}</span>
                         </div>
 
                         {lead.description && (
@@ -995,15 +1218,15 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
                       <button
                         type="button"
                         onClick={() => handleGeneratePitch(lead)}
-                        disabled={pitchLoading[lead.domain]}
+                        disabled={pitchLoading[lk]}
                         className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
                       >
-                        {pitchLoading[lead.domain] ? (
+                        {pitchLoading[lk] ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
                         ) : (
                           <Sparkles className="h-3.5 w-3.5" />
                         )}
-                        Generate Cold Pitch
+                        Generate Pitch
                       </button>
                       <a
                         href={lead.website}
@@ -1020,7 +1243,7 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
                   <div className="mt-3 grid gap-3 border-t border-zinc-200 dark:border-zinc-800 pt-3 md:grid-cols-2">
                     <div className="space-y-1.5 text-xs">
                       <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
-                        Scraped Direct Contacts
+                        Verified Direct Contacts
                       </div>
                       {lead.emails?.length > 0 ? (
                         <div className="flex flex-wrap gap-1.5">
@@ -1038,7 +1261,7 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
                           ))}
                         </div>
                       ) : (
-                        <div className="text-[11px] text-zinc-500">No public email exposed on homepage /contact.</div>
+                        <div className="text-[11px] text-zinc-500">No public email exposed on homepage /contact /about.</div>
                       )}
 
                       {lead.phones?.length > 0 && (
@@ -1125,10 +1348,10 @@ export function LeadScraperPage({ onOpenSettings }: { onOpenSettings: () => void
                         </span>
                         <button
                           type="button"
-                          onClick={() => copyValue(`pitch-${lead.domain}`, pitchState.pitch)}
+                          onClick={() => copyValue(`pitch-${lk}`, pitchState.pitch)}
                           className="inline-flex items-center gap-1 rounded border border-indigo-500/40 px-2 py-0.5 text-[11px] text-indigo-300 hover:bg-indigo-500/15"
                         >
-                          {copiedKey === `pitch-${lead.domain}` ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                          {copiedKey === `pitch-${lk}` ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
                           Copy Pitch
                         </button>
                       </div>

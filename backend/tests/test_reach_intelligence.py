@@ -220,3 +220,37 @@ def test_realtime_lead_scraper_and_ssrf_guard():
         assert oj["channels"]["email"]["configured"] is False
         assert "valid public http(s) URL" in oj["channels"]["email"]["message"]
         assert oj["channels"]["whatsapp"]["configured"] is False
+
+        # Verify Channel Connections includes email_outreach & whatsapp_outreach + /api/outreach/status
+        chs_res = client.get("/api/channels")
+        assert chs_res.status_code == 200
+        chs = {c["channel"]: c for c in chs_res.json()["channels"]}
+        assert "email_outreach" in chs
+        assert "whatsapp_outreach" in chs
+
+        st_res = client.get("/api/outreach/status")
+        assert st_res.status_code == 200
+        st_json = st_res.json()
+        assert st_json["email"]["enabled"] is False
+        assert st_json["whatsapp"]["enabled"] is False
+
+        st_enabled = client.get(
+            "/api/outreach/status",
+            headers={"X-Outreach-Config": '{"email_mode":"resend","resend_api_key":"re_test_123","whatsapp_mode":"whatsapp_cloud","whatsapp_token":"tok","whatsapp_phone_id":"123"}'},
+        )
+        assert st_enabled.status_code == 200
+        assert st_enabled.json()["email"]["enabled"] is True
+        assert st_enabled.json()["whatsapp"]["enabled"] is True
+
+        em_test = client.post("/api/channels/email_outreach/test")
+        assert em_test.status_code == 200
+        assert em_test.json()["test"]["ok"] is False
+
+        wa_test = client.post("/api/channels/whatsapp_outreach/test")
+        assert wa_test.status_code == 200
+        assert wa_test.json()["test"]["ok"] is False
+
+        assert "has_website" in first_lead
+        assert "website_status" in first_lead
+        assert "company_type" in first_lead
+        assert "verification_level" in first_lead

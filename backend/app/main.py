@@ -21,7 +21,12 @@ from .config import APP_HOST, APP_PORT, FRONTEND_DIST_DIR, resolve_agent_reach_b
 from .db import get_conn, get_setting, init_db, json_dumps, set_setting, utc_now
 from .exporter import export_json, export_markdown, export_pdf
 from .lead_scraper import discover_lead_candidates, enrich_lead_batch, generate_lead_pitch, run_realtime_lead_scrape
-from .outreach import trigger_outreach_campaign
+from .outreach import (
+    build_outreach_channel_cards,
+    get_public_outreach_status,
+    test_outreach_connection,
+    trigger_outreach_campaign,
+)
 from .reach_runner import ALLOWED_CHANNELS, build_channel_command, run_agent_reach
 from .research_engine import execute_research_task, subscribe_task, unsubscribe_task
 
@@ -90,6 +95,18 @@ class SettingsUpdateRequest(BaseModel):
     openai_model: str | None = None
     theme: Literal["dark", "light"] | None = None
     default_max_results: int | None = Field(default=None, ge=1, le=15)
+    email_mode: Literal["none", "resend", "smtp", "webhook"] | None = None
+    resend_api_key: str | None = None
+    from_email: str | None = None
+    smtp_host: str | None = None
+    smtp_port: int | None = Field(default=None, ge=1, le=65535)
+    smtp_user: str | None = None
+    smtp_password: str | None = None
+    email_webhook_url: str | None = None
+    whatsapp_mode: Literal["none", "whatsapp_cloud", "webhook"] | None = None
+    whatsapp_token: str | None = None
+    whatsapp_phone_id: str | None = None
+    whatsapp_webhook_url: str | None = None
 
 
 class DirectToolRequest(BaseModel):
@@ -102,6 +119,8 @@ class LeadScrapeRequest(BaseModel):
     service_type: str = Field(..., min_length=2, max_length=200)
     location: str = Field(default="Global", max_length=120)
     client_profile: str = Field(default="", max_length=300)
+    company_type: Literal["all", "no_website", "has_website", "startup", "ecommerce", "local_smb", "agency"] = "all"
+    accuracy_mode: Literal["standard", "deep"] = "deep"
     sources: list[str] = Field(default_factory=lambda: ["web"])
     engine: Literal["auto", "google_gemini", "live_web"] = "auto"
     max_results: int = Field(default=25, ge=3, le=100)
@@ -110,6 +129,7 @@ class LeadScrapeRequest(BaseModel):
 class LeadEnrichBatchRequest(BaseModel):
     candidates: list[dict[str, Any]]
     service_type: str = Field(..., min_length=2, max_length=200)
+    accuracy_mode: Literal["standard", "deep"] = "deep"
 
 
 class OutreachTriggerRequest(BaseModel):
@@ -253,7 +273,18 @@ def _load_task_bundle(task_id: str) -> dict[str, Any]:
     }
 
 
-async def _refresh_diagnostics() -> dict[str, Any]:
+def _parse_outreach_header(request: Request) -> dict[str, Any] | None:
+    raw_hdr = request.headers.get("x-outreach-config")
+    if not raw_hdr:
+        return None
+    try:
+        parsed = json.loads(raw_hdr)
+        return parsed if isinstance(parsed, dict) else None
+    except Exception:
+        return None
+
+
+async def _refresh_diagnostics(override_outreach: dict[str, Any] | None = None) -> dict[str, Any]:
     doc_res, ch_res, br_res, ver_res = await asyncio.gather(
         run_agent_reach(["doctor"], timeout=25.0),
         run_agent_reach(["channels"], timeout=20.0),
@@ -308,6 +339,7 @@ async def _refresh_diagnostics() -> dict[str, Any]:
             {
                 "channel": ch,
                 "label": ALLOWED_CHANNELS.get(ch, {}).get("label", ch.title()),
+                "category": "research",
                 "description": spec.get("description") or "",
                 "level": c.get("level", "optional"),
                 "raw_status": raw_status,
@@ -322,6 +354,9 @@ async def _refresh_diagnostics() -> dict[str, Any]:
                 "setup_guide": CHANNEL_SETUP_GUIDES.get(ch),
             }
         )
+
+    outreach_cards = build_outreach_channel_cards(override_outreach, cached_tests)
+    merged.extend(outreach_cards)
 
     return {
         "agent_reach_bin": resolve_agent_reach_bin(),
@@ -346,8 +381,8 @@ async def health() -> dict[str, Any]:
 
 
 @app.get("/api/overview")
-async def overview() -> dict[str, Any]:
-    diag = await _refresh_diagnostics()
+async def overview(request: Request) -> dict[str, Any]:
+    diag = await _refresh_diagnostics(_parse_outreach_header(request))
     channels = diag["channels"]
     with get_conn() as conn:
         totals = conn.execute(
@@ -400,13 +435,13 @@ async def overview() -> dict[str, Any]:
 
 
 @app.get("/api/channels")
-async def list_channels() -> dict[str, Any]:
-    return await _refresh_diagnostics()
+async def list_channels(request: Request) -> dict[str, Any]:
+    return await _refresh_diagnostics(_parse_outreach_header(request))
 
 
 @app.post("/api/channels/diagnostics")
-async def run_full_diagnostics() -> dict[str, Any]:
-    diag = await _refresh_diagnostics()
+async def run_full_diagnostics(request: Request) -> dict[str, Any]:
+    diag = await _refresh_diagnostics(_parse_outreach_header(request))
     text_res = await run_agent_reach(["doctor"], timeout=20.0)
     return {
         **diag,
@@ -415,7 +450,23 @@ async def run_full_diagnostics() -> dict[str, Any]:
 
 
 @app.post("/api/channels/{channel}/test")
-async def test_channel(channel: str) -> dict[str, Any]:
+async def test_channel(channel: str, request: Request) -> dict[str, Any]:
+    hdr_outreach = _parse_outreach_header(request)
+    if channel in ("email_outreach", "whatsapp_outreach"):
+        summary = await test_outreach_connection(channel, hdr_outreach)
+        now = utc_now()
+        with get_conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO channel_diagnostics (channel, status, level, problems_json, verified_actions_json, last_live_test_json, checked_at, updated_at)
+                VALUES (?, ?, 'outreach', '[]', '[]', ?, ?, ?)
+                ON CONFLICT(channel) DO UPDATE SET last_live_test_json = excluded.last_live_test_json, updated_at = excluded.updated_at
+                """,
+                (channel, "ready" if summary["ok"] else "needs_setup", json_dumps(summary), now, now),
+            )
+        diag = await _refresh_diagnostics(hdr_outreach)
+        return {"test": summary, "diagnostics": diag}
+
     if channel not in ALLOWED_CHANNELS:
         raise HTTPException(status_code=400, detail=f"Unsupported channel '{channel}'.")
     res = await run_agent_reach(["check", channel], timeout=75.0)
@@ -435,8 +486,13 @@ async def test_channel(channel: str) -> dict[str, Any]:
             "UPDATE channel_diagnostics SET last_live_test_json = ?, updated_at = ? WHERE channel = ?",
             (json_dumps(summary), utc_now(), channel),
         )
-    diag = await _refresh_diagnostics()
+    diag = await _refresh_diagnostics(hdr_outreach)
     return {"test": summary, "diagnostics": diag}
+
+
+@app.get("/api/outreach/status")
+async def outreach_status_route(request: Request) -> dict[str, Any]:
+    return get_public_outreach_status(_parse_outreach_header(request))
 
 
 @app.post("/api/research")
@@ -679,6 +735,7 @@ async def discover_leads_route(req: LeadScrapeRequest) -> dict[str, Any]:
         service_type=req.service_type.strip(),
         location=req.location.strip() or "Global",
         client_profile=req.client_profile.strip(),
+        company_type=req.company_type,
         sources=req.sources,
         engine=req.engine,
         max_results=req.max_results,
@@ -687,7 +744,7 @@ async def discover_leads_route(req: LeadScrapeRequest) -> dict[str, Any]:
 
 @app.post("/api/leads/enrich-batch")
 async def enrich_leads_batch_route(req: LeadEnrichBatchRequest) -> dict[str, Any]:
-    leads = await enrich_lead_batch(req.candidates, req.service_type.strip())
+    leads = await enrich_lead_batch(req.candidates, req.service_type.strip(), accuracy_mode=req.accuracy_mode)
     return {"leads": leads, "count": len(leads)}
 
 
@@ -698,6 +755,8 @@ async def scrape_leads_route(req: LeadScrapeRequest) -> dict[str, Any]:
         service_type=req.service_type.strip(),
         location=req.location.strip() or "Global",
         client_profile=req.client_profile.strip(),
+        company_type=req.company_type,
+        accuracy_mode=req.accuracy_mode,
         sources=req.sources,
         engine=req.engine,
         max_results=req.max_results,
@@ -731,9 +790,10 @@ async def lead_pitch_route(req: LeadPitchRequest) -> dict[str, str]:
 
 
 @app.get("/api/settings")
-async def get_settings() -> dict[str, Any]:
+async def get_settings(request: Request) -> dict[str, Any]:
     return {
         "ai": get_public_ai_status(),
+        "outreach": get_public_outreach_status(_parse_outreach_header(request)),
         "theme": get_setting("theme", "dark"),
         "default_max_results": int(get_setting("default_max_results", "5") or "5"),
         "agent_reach_bin": resolve_agent_reach_bin(),
@@ -743,7 +803,7 @@ async def get_settings() -> dict[str, Any]:
 
 
 @app.put("/api/settings")
-async def update_settings(req: SettingsUpdateRequest) -> dict[str, Any]:
+async def update_settings(req: SettingsUpdateRequest, request: Request) -> dict[str, Any]:
     if req.ai_provider is not None:
         set_setting("ai_provider", req.ai_provider)
     if req.gemini_api_key is not None and req.gemini_api_key.strip() and "•" not in req.gemini_api_key:
@@ -764,7 +824,31 @@ async def update_settings(req: SettingsUpdateRequest) -> dict[str, Any]:
         set_setting("theme", req.theme)
     if req.default_max_results is not None:
         set_setting("default_max_results", str(req.default_max_results))
-    return await get_settings()
+    if req.email_mode is not None:
+        set_setting("outreach_email_mode", req.email_mode)
+    if req.resend_api_key is not None and req.resend_api_key.strip() and "•" not in req.resend_api_key:
+        set_setting("resend_api_key", req.resend_api_key.strip())
+    if req.from_email is not None:
+        set_setting("outreach_from_email", req.from_email.strip())
+    if req.smtp_host is not None:
+        set_setting("smtp_host", req.smtp_host.strip())
+    if req.smtp_port is not None:
+        set_setting("smtp_port", str(req.smtp_port))
+    if req.smtp_user is not None:
+        set_setting("smtp_user", req.smtp_user.strip())
+    if req.smtp_password is not None and req.smtp_password.strip() and "•" not in req.smtp_password:
+        set_setting("smtp_password", req.smtp_password.strip())
+    if req.email_webhook_url is not None:
+        set_setting("email_webhook_url", req.email_webhook_url.strip())
+    if req.whatsapp_mode is not None:
+        set_setting("outreach_whatsapp_mode", req.whatsapp_mode)
+    if req.whatsapp_token is not None and req.whatsapp_token.strip() and "•" not in req.whatsapp_token:
+        set_setting("whatsapp_token", req.whatsapp_token.strip())
+    if req.whatsapp_phone_id is not None:
+        set_setting("whatsapp_phone_id", req.whatsapp_phone_id.strip())
+    if req.whatsapp_webhook_url is not None:
+        set_setting("whatsapp_webhook_url", req.whatsapp_webhook_url.strip())
+    return await get_settings(request)
 
 
 @app.post("/api/settings/test-ai")

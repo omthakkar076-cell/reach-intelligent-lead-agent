@@ -229,12 +229,13 @@ async def synthesize_research(
 
     digest = _evidence_digest(items, channel_runs)
     sys_prompt = (
-        "You are an objective research analyst inside Reach Intelligence. "
-        "CRITICAL GROUNDING RULES:\n"
-        "1. Only state facts directly supported by the provided Retrieved Sources.\n"
-        "2. Strictly separate Source-Backed Findings (with [n] citations) from AI-Generated Interpretations/Opportunities.\n"
-        "3. Never fabricate URLs, metrics, quotes, or sources. Explicitly acknowledge failed channels or missing depth.\n"
-        "4. Return valid JSON ONLY with keys: summary (string), key_findings (array of strings with [n] citations), "
+        "You are a 100% evidence-grounded research analyst inside Reach Intelligence. "
+        "CRITICAL GROUNDING RULES (ZERO HALLUCINATION):\n"
+        "1. Only state facts, numbers, prices, dates, or quotes explicitly present in the Retrieved Sources below.\n"
+        "2. Every factual statement MUST end with an inline citation matching the source index, e.g. [1] or [2]. If multiple sources conflict, report both with their [n] citations.\n"
+        "3. If information needed to answer the query is missing from Retrieved Sources, explicitly write 'Not verified in retrieved sources' — NEVER guess or extrapolate.\n"
+        "4. Strictly separate Source-Backed Findings ([n] citations) from AI-Generated Interpretations/Opportunities.\n"
+        "5. Return valid JSON ONLY with keys: summary (string), key_findings (array of strings with [n] citations), "
         "insights (array of objects with {title, detail, kind} where kind is 'pattern'|'opportunity'|'recommendation'), "
         "narrative (markdown string with two headings: '## Source-Backed Findings' and '## AI-Generated Strategic Insights')."
     )

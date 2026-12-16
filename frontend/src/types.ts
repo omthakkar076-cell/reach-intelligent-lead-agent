@@ -41,6 +41,7 @@ export interface ChannelLiveTest {
     passed: boolean;
     elapsed_ms?: number;
     error?: string | null;
+    detail?: string | null;
     item_count?: number;
   }>;
   error_message?: string | null;
@@ -50,6 +51,7 @@ export interface ChannelLiveTest {
 export interface ChannelInfo {
   channel: string;
   label: string;
+  category?: "research" | "outreach";
   description: string;
   level: string;
   raw_status: string;
@@ -207,11 +209,19 @@ export interface AppSettings {
 }
 
 export type LeadSearchEngine = "auto" | "google_gemini" | "live_web";
+export type LeadCompanyType = "all" | "no_website" | "has_website" | "startup" | "ecommerce" | "local_smb" | "agency";
+export type LeadAccuracyMode = "standard" | "deep";
 
 export interface ScrapedLead {
   company_name: string;
   domain: string;
   website: string;
+  listing_url?: string | null;
+  has_website?: boolean;
+  website_status?: "has_website" | "no_website" | "broken_or_parked";
+  company_type?: "startup" | "ecommerce" | "agency" | "local_smb" | "enterprise" | "company";
+  verification_level?: "verified_live" | "snippet_verified" | "unverified";
+  verified_location?: string | null;
   description: string;
   emails: string[];
   phones: string[];
@@ -237,6 +247,7 @@ export interface LeadDiscoverResponse {
   industry: string;
   service_type: string;
   location: string;
+  company_type?: string;
   engine_used: string;
   queries_executed: string[];
   notes: string[];
@@ -248,6 +259,8 @@ export interface LeadScrapeResponse {
   industry: string;
   service_type: string;
   location: string;
+  company_type?: string;
+  accuracy_mode?: string;
   engine_used: string;
   queries_executed: string[];
   notes: string[];
@@ -294,4 +307,20 @@ export interface OutreachCampaignResponse {
     email?: OutreachChannelResult;
     whatsapp?: OutreachChannelResult;
   };
+}
+
+export interface OutreachChannelStatus {
+  channel: "email_outreach" | "whatsapp_outreach";
+  label: string;
+  mode: string;
+  enabled: boolean;
+  raw_status: string;
+  status_label: string;
+  detail: string;
+  problems: string[];
+}
+
+export interface OutreachStatusResponse {
+  email: OutreachChannelStatus;
+  whatsapp: OutreachChannelStatus;
 }

@@ -1,12 +1,15 @@
 import type {
   AppSettings,
   ChannelInfo,
+  LeadAccuracyMode,
   LeadCandidate,
+  LeadCompanyType,
   LeadDiscoverResponse,
   LeadScrapeResponse,
   LeadSearchEngine,
   OutreachCampaignResponse,
   OutreachConfig,
+  OutreachStatusResponse,
   OverviewResponse,
   ReportData,
   ResearchDepth,
@@ -397,6 +400,8 @@ export const api = {
     service_type: string;
     location: string;
     client_profile: string;
+    company_type?: LeadCompanyType;
+    accuracy_mode?: LeadAccuracyMode;
     sources: string[];
     engine: LeadSearchEngine;
     max_results: number;
@@ -406,10 +411,10 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  enrichLeadBatch: (candidates: LeadCandidate[], service_type: string) =>
+  enrichLeadBatch: (candidates: LeadCandidate[], service_type: string, accuracy_mode: LeadAccuracyMode = "deep") =>
     request<{ leads: ScrapedLead[]; count: number }>("/api/leads/enrich-batch", {
       method: "POST",
-      body: JSON.stringify({ candidates, service_type }),
+      body: JSON.stringify({ candidates, service_type, accuracy_mode }),
     }),
 
   scrapeLeads: (payload: {
@@ -417,6 +422,8 @@ export const api = {
     service_type: string;
     location: string;
     client_profile: string;
+    company_type?: LeadCompanyType;
+    accuracy_mode?: LeadAccuracyMode;
     sources: string[];
     engine: LeadSearchEngine;
     max_results: number;
@@ -431,6 +438,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ lead, service_type }),
     }),
+
+  getOutreachStatus: () => request<OutreachStatusResponse>("/api/outreach/status"),
 
   triggerOutreachCampaign: (payload: {
     leads: ScrapedLead[];

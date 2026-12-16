@@ -97,9 +97,143 @@ const LEAD_AGGREGATORS = [
   "sortlist.com",
   "upcity.com",
   "designrush.com",
+  "trustpilot.com",
+  "glassdoor.com",
+  "foursquare.com",
+];
+const LEAD_SOCIAL_ONLY_HOSTS = [
+  "linkedin.com",
+  "instagram.com",
+  "facebook.com",
+  "fb.com",
+  "linktr.ee",
+  "bio.site",
+  "beacons.ai",
+  "carrd.co",
+  "taplink.cc",
+];
+const LEAD_EDITORIAL_SKIP = [
   "wikipedia.org",
   "reddit.com",
+  "quora.com",
+  "medium.com",
+  "forbes.com",
+  "youtube.com",
+  "youtu.be",
+  "pinterest.com",
+  "tiktok.com",
+  "github.com",
 ];
+const PARKED_PHRASES = [
+  "this domain is for sale",
+  "domain is available for purchase",
+  "buy this domain",
+  "parked free",
+  "courtesy of godaddy",
+  "account suspended",
+  "site is under construction",
+  "coming soon",
+  "website coming soon",
+];
+
+function extractJsonLdFacts(rawHtml) {
+  const emails = [];
+  const phones = [];
+  const types = [];
+  let location = "";
+  let officialUrl = "";
+
+  const walk = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      node.forEach(walk);
+      return;
+    }
+    const t = node["@type"];
+    if (typeof t === "string" && !types.includes(t)) types.push(t);
+    else if (Array.isArray(t)) {
+      for (const x of t) if (typeof x === "string" && !types.includes(x)) types.push(x);
+    }
+    if (typeof node.email === "string" && node.email.includes("@")) {
+      const em = node.email.replace(/^mailto:/i, "").trim();
+      if (!emails.includes(em)) emails.push(em);
+    }
+    if (typeof node.telephone === "string" && node.telephone.replace(/\D/g, "").length >= 7) {
+      const tel = node.telephone.trim();
+      if (!phones.includes(tel)) phones.push(tel);
+    }
+    if (typeof node.url === "string" && /^https?:\/\//i.test(node.url) && !officialUrl) {
+      officialUrl = node.url.trim();
+    }
+    if (!location && node.address && typeof node.address === "object") {
+      const loc = [node.address.addressLocality || node.address.addressRegion, node.address.addressCountry]
+        .filter(Boolean)
+        .join(", ");
+      if (loc) location = loc;
+    }
+    for (const v of Object.values(node)) {
+      if (v && typeof v === "object") walk(v);
+    }
+  };
+
+  for (const m of rawHtml.matchAll(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
+    try {
+      walk(JSON.parse(m[1].trim()));
+    } catch {}
+  }
+  return { emails: emails.slice(0, 4), phones: phones.slice(0, 3), types: types.slice(0, 6), location, officialUrl };
+}
+
+function classifyCompanyType(host, visibleText, snippet, tech, schemaTypes, isListingOnly) {
+  const hay = `${String(visibleText || "").slice(0, 8000)} ${snippet || ""}`.toLowerCase();
+  const stLow = (schemaTypes || []).join(" ").toLowerCase();
+  if (tech.includes("Shopify") || /(add to cart|shop now|free shipping|checkout|our collection)/.test(hay)) {
+    return "ecommerce";
+  }
+  if (
+    /(y combinator|seed round|series a|series b|product hunt|venture-backed|early access|join waitlist|saas platform|startup|founded in 202)/.test(hay) ||
+    ((host.endsWith(".ai") || host.endsWith(".io")) && /(pricing|book a demo|get started|api)/.test(hay))
+  ) {
+    return "startup";
+  }
+  if (/(digital agency|marketing agency|web agency|design studio|creative agency|software agency|development studio|case studies|our clients)/.test(hay)) {
+    return "agency";
+  }
+  if (/(fortune 500|investor relations|annual report|global offices|soc 2|iso 27001|enterprise)/.test(hay)) {
+    return "enterprise";
+  }
+  if (
+    isListingOnly ||
+    /(localbusiness|dentist|restaurant|clinic|store|legalservice)/.test(stLow) ||
+    /(opening hours|visit us|book an appointment|walk-ins|clinic|near me|call us today)/.test(hay)
+  ) {
+    return "local_smb";
+  }
+  return "company";
+}
+
+function candidateDedupeKey(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    const host = u.hostname.toLowerCase().replace(/^www\./, "");
+    if (!host) return "";
+    if (LEAD_SOCIAL_ONLY_HOSTS.some((h) => host.includes(h)) || LEAD_AGGREGATORS.some((h) => host.includes(h))) {
+      const p = u.pathname.replace(/^\/+|\/+$/g, "").slice(0, 80).toLowerCase();
+      return p ? `${host}/${p}` : host;
+    }
+    return host;
+  } catch {
+    return "";
+  }
+}
+
+function isEditorialListicle(rawUrl, title) {
+  const lu = String(rawUrl || "").toLowerCase();
+  const lt = String(title || "").toLowerCase().trim();
+  if (LEAD_EDITORIAL_SKIP.some((h) => lu.includes(h))) return true;
+  if (/\/(?:top|best)-\d+-/.test(lu) || /^(?:top|best)\s+\d+\b|\d+\s+best\b/.test(lt)) return true;
+  return false;
+}
 
 function extractEmailsFromHtml(rawHtml, visible) {
   const found = [];
@@ -287,6 +421,151 @@ function resolveOutreachConfig(req, body = {}) {
   };
 }
 
+function buildOutreachPublicStatus(oCfg) {
+  const emMode = oCfg.email_mode || "none";
+  const waMode = oCfg.whatsapp_mode || "none";
+  const emEnabled = Boolean(
+    (emMode === "resend" && oCfg.resend_api_key) ||
+      (emMode === "webhook" && isSafePublicHttpUrl(oCfg.email_webhook_url))
+  );
+  let emStatusLabel = "Not Configured";
+  let emRaw = "needs_setup";
+  let emProblems = ["Email marketing API automation is NOT enabled yet (Manual Mailto Queue still works)."];
+  let emDetail = emProblems[0];
+  if (emEnabled) {
+    emStatusLabel = "Connected";
+    emRaw = "ready";
+    emProblems = [];
+    emDetail =
+      emMode === "resend"
+        ? `Resend API enabled (from: ${oCfg.from_email || "onboarding@resend.dev"})`
+        : "Email Automation Webhook enabled";
+  } else if (emMode === "smtp") {
+    emStatusLabel = "Partially Working";
+    emRaw = "broken";
+    emProblems = ["Direct SMTP runs on Local PC (start.bat). For Vercel Cloud, connect Resend API or a Webhook."];
+    emDetail = emProblems[0];
+  } else if (emMode !== "none") {
+    emStatusLabel = "Partially Working";
+    emRaw = "broken";
+    emProblems = [`Email mode '${emMode}' is missing required API key or valid public webhook URL.`];
+    emDetail = emProblems[0];
+  }
+
+  const waEnabled = Boolean(
+    (waMode === "whatsapp_cloud" && oCfg.whatsapp_token && oCfg.whatsapp_phone_id) ||
+      (waMode === "webhook" && isSafePublicHttpUrl(oCfg.whatsapp_webhook_url))
+  );
+  let waStatusLabel = "Not Configured";
+  let waRaw = "needs_setup";
+  let waProblems = ["WhatsApp marketing API automation is NOT enabled yet (1-Click wa.me Web Queue still works)."];
+  let waDetail = waProblems[0];
+  if (waEnabled) {
+    waStatusLabel = "Connected";
+    waRaw = "ready";
+    waProblems = [];
+    waDetail =
+      waMode === "whatsapp_cloud"
+        ? `Meta WhatsApp Cloud API enabled (Phone ID ${oCfg.whatsapp_phone_id})`
+        : "WhatsApp Automation Webhook enabled";
+  } else if (waMode !== "none") {
+    waStatusLabel = "Partially Working";
+    waRaw = "broken";
+    waProblems = [`WhatsApp mode '${waMode}' is missing Token, Phone Number ID, or valid public webhook URL.`];
+    waDetail = waProblems[0];
+  }
+
+  return {
+    email: {
+      channel: "email_outreach",
+      label: "Email Marketing",
+      mode: emMode,
+      enabled: emEnabled,
+      raw_status: emRaw,
+      status_label: emStatusLabel,
+      detail: emDetail,
+      problems: emProblems,
+      from_email: oCfg.from_email,
+      resend_configured: Boolean(oCfg.resend_api_key),
+      email_webhook_url: oCfg.email_webhook_url,
+    },
+    whatsapp: {
+      channel: "whatsapp_outreach",
+      label: "WhatsApp Marketing",
+      mode: waMode,
+      enabled: waEnabled,
+      raw_status: waRaw,
+      status_label: waStatusLabel,
+      detail: waDetail,
+      problems: waProblems,
+      whatsapp_phone_id: oCfg.whatsapp_phone_id,
+      whatsapp_configured: Boolean(oCfg.whatsapp_token && oCfg.whatsapp_phone_id),
+      whatsapp_webhook_url: oCfg.whatsapp_webhook_url,
+    },
+  };
+}
+
+function buildOutreachCloudCards(oCfg) {
+  const st = buildOutreachPublicStatus(oCfg);
+  const ts = nowIso();
+  return [
+    {
+      channel: "email_outreach",
+      label: "Email Marketing",
+      category: "outreach",
+      description: `1-click bulk cold email campaigns via Resend API, SMTP, or Webhook (${st.email.detail}).`,
+      level: "outreach",
+      raw_status: st.email.raw_status,
+      status_label: st.email.status_label,
+      problems: st.email.problems,
+      verified_actions: st.email.enabled ? ["bulk_send", "template_merge"] : ["mailto_queue"],
+      actions: [
+        { name: "resend", help: "Automated API send via Resend (3,000 free/mo)", usage: "Resend API Key" },
+        { name: "webhook", help: "Trigger n8n, Zapier, or Make workflow", usage: "Webhook URL" },
+        { name: "smtp", help: "SMTP on Local PC (start.bat)", usage: "Local PC Mode" },
+      ],
+      hint: st.email.detail,
+      checked_at: ts,
+      supported_in_app: true,
+      setup_guide: {
+        login_command: "Click 'Configure Connection' -> Choose Resend API or Webhook",
+        verify_command: "Click 'Test Connection' to verify Resend API live",
+        notes: [
+          "Resend offers 3,000 free automated emails/month and works directly on Vercel Cloud.",
+          "1-Click Mailto Queue also works immediately without an API key.",
+        ],
+      },
+    },
+    {
+      channel: "whatsapp_outreach",
+      label: "WhatsApp Marketing",
+      category: "outreach",
+      description: `1-click bulk WhatsApp campaigns via Meta Cloud API or Webhook (${st.whatsapp.detail}).`,
+      level: "outreach",
+      raw_status: st.whatsapp.raw_status,
+      status_label: st.whatsapp.status_label,
+      problems: st.whatsapp.problems,
+      verified_actions: st.whatsapp.enabled ? ["cloud_api_send", "template_merge"] : ["wa_me_queue"],
+      actions: [
+        { name: "whatsapp_cloud", help: "Official Meta WhatsApp Business Cloud API v21.0", usage: "Phone ID + Token" },
+        { name: "webhook", help: "Trigger WATI, Interakt, Twilio, n8n, or Make", usage: "Webhook URL" },
+        { name: "wa_me_queue", help: "Instant 1-click WhatsApp Web launch queue", usage: "Always Ready" },
+      ],
+      hint: st.whatsapp.detail,
+      checked_at: ts,
+      supported_in_app: true,
+      setup_guide: {
+        login_command: "Click 'Configure Connection' -> Enter Meta Phone Number ID & Access Token (or Webhook)",
+        verify_command: "Click 'Test Connection' to verify Meta Graph API live",
+        notes: [
+          "Meta WhatsApp Cloud API provides 1,000 free service conversations/month via developers.facebook.com.",
+          "Instant 1-Click wa.me WhatsApp links work immediately from scraped phones.",
+        ],
+      },
+    },
+  ];
+}
+
 function renderCampaignTemplate(template, lead, serviceType) {
   const gaps = Array.isArray(lead?.gaps) ? lead.gaps : [];
   const signals = Array.isArray(lead?.buying_signals) ? lead.buying_signals : [];
@@ -445,7 +724,7 @@ async function searchGoogleViaGemini(cfg, { industry, serviceType, location, cli
   return { candidates: out.slice(0, maxResults), queries, error: null };
 }
 
-async function enrichLeadCandidate(cand, serviceType) {
+async function enrichLeadCandidate(cand, serviceType, accuracyMode = "deep") {
   if (!isSafePublicHttpUrl(cand.url)) return null;
   let host = "";
   try {
@@ -454,18 +733,36 @@ async function enrichLeadCandidate(cand, serviceType) {
     return null;
   }
   const isAgg = LEAD_AGGREGATORS.some((a) => host.includes(a));
+  const isSoc = LEAD_SOCIAL_ONLY_HOSTS.some((s) => host.includes(s));
+  let isListingOnly = isAgg || isSoc;
+  const snippetText = cand.snippet || "";
+
   let finalUrl = cand.url;
+  const listingUrl = isListingOnly ? cand.url : null;
   let companyName = cand.title || host;
-  let description = cand.snippet || "";
-  let emails = [];
-  let phones = [];
+  let description = snippetText;
+  let emails = extractEmailsFromHtml("", snippetText);
+  let phones = extractPhonesFromHtml("", snippetText);
   let socials = {};
+  if (isSoc) {
+    for (const k of ["linkedin", "instagram", "facebook"]) {
+      if (host.includes(k)) socials[k] = cand.url;
+    }
+  }
   let gaps = [];
   let tech = [];
   let buyingSignals = [];
   let fitScore = 45;
   let heatTier = "warm";
   let scrapeStatus = "snippet_only";
+  let hasWebsite = !isListingOnly;
+  let websiteStatus = isListingOnly ? "no_website" : "has_website";
+  let verificationLevel = isListingOnly ? "snippet_verified" : "unverified";
+  let schemaTypes = [];
+  let verifiedLocation = "";
+
+  const primaryMs = accuracyMode === "deep" ? 7200 : 4200;
+  const subMs = accuracyMode === "deep" ? 4000 : 2800;
 
   try {
     const res = await fetch(cand.url, {
@@ -474,13 +771,28 @@ async function enrichLeadCandidate(cand, serviceType) {
         Accept: "text/html,application/xhtml+xml",
       },
       redirect: "follow",
-      signal: AbortSignal.timeout(4500),
+      signal: AbortSignal.timeout(primaryMs),
     });
     finalUrl = res.url || cand.url;
+    try {
+      const fHost = new URL(finalUrl).hostname.toLowerCase().replace(/^www\./, "");
+      isListingOnly = LEAD_AGGREGATORS.some((a) => fHost.includes(a)) || LEAD_SOCIAL_ONLY_HOSTS.some((s) => fHost.includes(s));
+    } catch {}
     const ctype = (res.headers.get("content-type") || "").toLowerCase();
-    if (res.ok && ctype.includes("text/html")) {
-      const rawHtml = (await res.text()).slice(0, 260000);
+
+    if (res.status >= 400) {
+      if (!isListingOnly) {
+        hasWebsite = false;
+        websiteStatus = "broken_or_parked";
+        gaps = [`Website returned HTTP ${res.status} (inaccessible site — high Web Dev opportunity)`];
+      }
+      scrapeStatus = `http_${res.status}`;
+    } else if (ctype.includes("text/html")) {
+      const rawHtml = (await res.text()).slice(0, 280000);
       const visible = stripHtmlTags(rawHtml);
+      const visLow = visible.toLowerCase();
+      const isParked = visible.length < 1200 && PARKED_PHRASES.some((p) => visLow.includes(p));
+
       const siteName = extractMetaTag(rawHtml, "og:site_name");
       const titleM = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(rawHtml);
       if (siteName && siteName.length < 60) companyName = siteName;
@@ -489,53 +801,121 @@ async function enrichLeadCandidate(cand, serviceType) {
       }
       const metaDesc = extractMetaTag(rawHtml, "description");
       if (metaDesc) description = metaDesc;
-      emails = extractEmailsFromHtml(rawHtml, visible);
-      phones = extractPhonesFromHtml(rawHtml, visible);
-      socials = extractSocialsFromHtml(rawHtml);
 
-      if (!emails.length && !isAgg && host !== "linkedin.com" && host !== "instagram.com") {
-        const origin = new URL(finalUrl).origin;
-        for (const suffix of ["/contact", "/contact-us"]) {
-          try {
-            const cr = await fetch(`${origin}${suffix}`, {
-              headers: { "User-Agent": UA },
-              redirect: "follow",
-              signal: AbortSignal.timeout(3000),
-            });
-            if (cr.ok && (cr.headers.get("content-type") || "").toLowerCase().includes("text/html")) {
-              const ch = (await cr.text()).slice(0, 150000);
-              const cv = stripHtmlTags(ch);
-              for (const em of extractEmailsFromHtml(ch, cv)) if (!emails.includes(em)) emails.push(em);
-              for (const ph of extractPhonesFromHtml(ch, cv)) if (!phones.includes(ph)) phones.push(ph);
-              if (emails.length) break;
-            }
-          } catch {}
-        }
+      const jld = extractJsonLdFacts(rawHtml);
+      schemaTypes = jld.types;
+      verifiedLocation = jld.location;
+
+      for (const em of [...jld.emails, ...extractEmailsFromHtml(rawHtml, visible)]) {
+        if (!emails.some((x) => x.toLowerCase() === em.toLowerCase())) emails.push(em);
       }
+      for (const ph of [...jld.phones, ...extractPhonesFromHtml(rawHtml, visible)]) {
+        const d = ph.replace(/\D/g, "");
+        if (d && !phones.some((x) => x.replace(/\D/g, "") === d)) phones.push(ph);
+      }
+      socials = { ...socials, ...extractSocialsFromHtml(rawHtml) };
 
-      if (!isAgg && host !== "linkedin.com" && host !== "instagram.com") {
+      if (isListingOnly) {
+        if (
+          jld.officialUrl &&
+          !LEAD_AGGREGATORS.some((a) => jld.officialUrl.toLowerCase().includes(a)) &&
+          !LEAD_SOCIAL_ONLY_HOSTS.some((s) => jld.officialUrl.toLowerCase().includes(s))
+        ) {
+          hasWebsite = true;
+          websiteStatus = "has_website";
+          finalUrl = jld.officialUrl;
+        } else {
+          hasWebsite = false;
+          websiteStatus = "no_website";
+        }
+        verificationLevel = "snippet_verified";
+        gaps = ["No standalone business website verified — operating via social/directory listing"];
+        fitScore = /web|website/i.test(serviceType) ? (emails.length || phones.length ? 88 : 72) : emails.length || phones.length ? 62 : 50;
+        heatTier = /web|website/i.test(serviceType) && (emails.length || phones.length) ? "hot" : "warm";
+        if (emails.length) buyingSignals.push("Direct Email Available");
+        if (phones.length) buyingSignals.push("Direct Phone / WhatsApp Available");
+        buyingSignals.push("No Standalone Website");
+      } else if (isParked) {
+        hasWebsite = false;
+        websiteStatus = "broken_or_parked";
+        verificationLevel = "verified_live";
+        gaps = ["Domain is parked or 'Coming Soon / Under Construction' — ready for website launch"];
+        buyingSignals.push("Domain Registered · Site Not Built Yet");
+        fitScore = emails.length || phones.length ? 82 : 65;
+        heatTier = emails.length || phones.length ? "hot" : "warm";
+      } else {
+        hasWebsite = true;
+        websiteStatus = "has_website";
+        verificationLevel = "verified_live";
+        if (accuracyMode === "deep" || !emails.length || !phones.length) {
+          const origin = new URL(finalUrl).origin;
+          const suffixes = accuracyMode === "deep" ? ["/contact", "/contact-us", "/about"] : ["/contact", "/contact-us"];
+          for (const suffix of suffixes) {
+            try {
+              const cr = await fetch(`${origin}${suffix}`, {
+                headers: { "User-Agent": UA },
+                redirect: "follow",
+                signal: AbortSignal.timeout(subMs),
+              });
+              if (cr.ok && (cr.headers.get("content-type") || "").toLowerCase().includes("text/html")) {
+                const ch = (await cr.text()).slice(0, 160000);
+                const cv = stripHtmlTags(ch);
+                const cj = extractJsonLdFacts(ch);
+                if (!verifiedLocation && cj.location) verifiedLocation = cj.location;
+                for (const em of [...cj.emails, ...extractEmailsFromHtml(ch, cv)]) {
+                  if (!emails.some((x) => x.toLowerCase() === em.toLowerCase())) emails.push(em);
+                }
+                for (const ph of [...cj.phones, ...extractPhonesFromHtml(ch, cv)]) {
+                  const d = ph.replace(/\D/g, "");
+                  if (d && !phones.some((x) => x.replace(/\D/g, "") === d)) phones.push(ph);
+                }
+                if (emails.length && phones.length) break;
+              }
+            } catch {}
+          }
+        }
         const audit = auditWebsiteSignals(finalUrl, rawHtml, visible, serviceType, socials, emails, phones);
         gaps = audit.gaps;
         tech = audit.tech;
         buyingSignals = audit.buyingSignals;
         fitScore = audit.score;
         heatTier = audit.heatTier;
-      } else {
-        fitScore = 52;
-        heatTier = "cold";
-        gaps = ["Directory / Social listing — verify company domain directly"];
       }
       scrapeStatus = "scraped";
     }
   } catch (e) {
-    heatTier = "cold";
+    if (isListingOnly) {
+      hasWebsite = false;
+      websiteStatus = "no_website";
+      verificationLevel = "snippet_verified";
+      gaps = ["No standalone business website verified — social/directory presence only"];
+      if (emails.length) buyingSignals.push("Direct Email in Listing");
+      if (phones.length) buyingSignals.push("Direct Phone / WhatsApp in Listing");
+      fitScore = emails.length || phones.length ? 78 : 56;
+      heatTier = /web/i.test(serviceType) && (emails.length || phones.length) ? "hot" : "warm";
+    } else {
+      hasWebsite = false;
+      websiteStatus = "broken_or_parked";
+      verificationLevel = "unverified";
+      heatTier = "cold";
+      fitScore = 40;
+      gaps = [`Website unreachable (${e?.name || "error"}) — may need hosting/website rebuild`];
+    }
     scrapeStatus = `unreachable (${e?.name || "error"})`;
   }
+
+  const companyStage = classifyCompanyType(host, `${companyName} ${description}`, snippetText, tech, schemaTypes, isListingOnly);
 
   return {
     company_name: String(companyName || host).slice(0, 90),
     domain: host,
     website: finalUrl,
+    listing_url: listingUrl,
+    has_website: hasWebsite,
+    website_status: websiteStatus,
+    company_type: companyStage,
+    verification_level: verificationLevel,
+    verified_location: verifiedLocation || null,
     description: String(description || "").slice(0, 320),
     emails: emails.slice(0, 5),
     phones: phones.slice(0, 3),
@@ -1054,9 +1434,10 @@ async function synthesizeCloud(cfg, query, mode, items, channelRuns, limitations
     .join("\n\n");
 
   const sysPrompt =
-    "You are an objective research analyst inside Reach Intelligence. " +
-    "Only state facts supported by the Retrieved Sources below. Separate Source-Backed Findings ([n] citations) from AI-Generated Insights. " +
-    "Return valid JSON ONLY with keys: summary (string), key_findings (array of strings), insights (array of {title, detail, kind}), narrative (markdown string).";
+    "You are a 100% evidence-grounded research analyst inside Reach Intelligence. " +
+    "CRITICAL GROUNDING RULES: Only state facts explicitly present in the Retrieved Sources below; end every factual sentence with [n] citation; " +
+    "if data is missing write 'Not verified in retrieved sources' (never extrapolate); separate Source-Backed Findings ([n]) from AI-Generated Insights. " +
+    "Return valid JSON ONLY with keys: summary (string), key_findings (array of strings with [n]), insights (array of {title, detail, kind}), narrative (markdown string).";
 
   const userPrompt = `Query: ${query}\nMode: ${mode}\nLimitations: ${JSON.stringify(limitations)}\n\nSources:\n${digest}`;
   const ai = await generateAiText(cfg, userPrompt, sysPrompt);
@@ -1111,6 +1492,7 @@ async function synthesizeCloud(cfg, query, mode, items, channelRuns, limitations
 export async function GET(request) {
   const { url, path } = resolvePath(request);
   const cfg = resolveAiConfig(request);
+  const oCfg = resolveOutreachConfig(request);
 
   if (path === "/api/health") {
     return json({
@@ -1122,8 +1504,12 @@ export async function GET(request) {
     });
   }
 
+  if (path === "/api/outreach/status") {
+    return json(buildOutreachPublicStatus(oCfg));
+  }
+
   if (path === "/api/overview") {
-    const channels = buildCloudChannelsSnapshot();
+    const channels = [...buildCloudChannelsSnapshot(), ...buildOutreachCloudCards(oCfg)];
     return json({
       runtime: "vercel-cloud",
       metrics: {
@@ -1155,7 +1541,7 @@ export async function GET(request) {
         { tool: "v2ex-api", version: "v1" },
       ],
       browser: { backend: "cloud-public-web", running: false, extension_version: "N/A", idle_close_after_s: 0 },
-      channels: buildCloudChannelsSnapshot(),
+      channels: [...buildCloudChannelsSnapshot(), ...buildOutreachCloudCards(oCfg)],
     });
   }
 
@@ -1163,6 +1549,7 @@ export async function GET(request) {
     return json({
       runtime: "vercel-cloud",
       ai: publicAiStatus(cfg),
+      outreach: buildOutreachPublicStatus(oCfg),
       theme: "dark",
       default_max_results: 5,
       agent_reach_bin: "Vercel Cloud Serverless (No local CLI)",
@@ -1183,7 +1570,8 @@ export async function POST(request) {
   const cfg = resolveAiConfig(request, body);
 
   if (path === "/api/channels/diagnostics") {
-    const channels = buildCloudChannelsSnapshot();
+    const oCfg = resolveOutreachConfig(request, body);
+    const channels = [...buildCloudChannelsSnapshot(), ...buildOutreachCloudCards(oCfg)];
     return json({
       runtime: "vercel-cloud",
       version: "Cloud Serverless",
@@ -1201,10 +1589,129 @@ export async function POST(request) {
   const testMatch = /^\/api\/channels\/([^/]+)\/test$/.exec(path);
   if (testMatch) {
     const ch = decodeURIComponent(testMatch[1]);
+    const oCfg = resolveOutreachConfig(request, body);
     const started = Date.now();
     let passed = false;
     let errMsg = null;
+    let detailMsg = "";
     let itemCount = 0;
+
+    if (ch === "email_outreach") {
+      const m = oCfg.email_mode || "none";
+      if (m === "none") {
+        errMsg = "Email marketing API is NOT enabled yet (mode: none). Configure Resend API or Webhook in Channel Connections.";
+      } else if (m === "smtp") {
+        errMsg = "Direct SMTP runs in Local PC mode (start.bat). For Vercel Cloud, choose Resend API or Webhook.";
+      } else if (m === "resend") {
+        if (!oCfg.resend_api_key) errMsg = "Resend API key is missing.";
+        else {
+          try {
+            const r = await fetch("https://api.resend.com/domains", {
+              headers: { Authorization: `Bearer ${oCfg.resend_api_key}` },
+              signal: AbortSignal.timeout(10000),
+            });
+            if (r.ok) {
+              const d = await r.json();
+              passed = true;
+              itemCount = (d?.data || []).length;
+              detailMsg = `Resend API connected (${itemCount} domain(s) on account).`;
+            } else {
+              errMsg = `Resend auth failed HTTP ${r.status}: ${(await r.text()).slice(0, 140)}`;
+            }
+          } catch (e) {
+            errMsg = e.message;
+          }
+        }
+      } else if (m === "webhook") {
+        if (!isSafePublicHttpUrl(oCfg.email_webhook_url)) errMsg = "Email Webhook URL must be a valid public http(s) URL.";
+        else {
+          try {
+            const r = await fetch(oCfg.email_webhook_url, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ event: "reach_connection_test", channel: "email", dry_run: true, tested_at: nowIso() }),
+              signal: AbortSignal.timeout(10000),
+            });
+            passed = r.ok;
+            detailMsg = passed ? `Email Webhook responded HTTP ${r.status}` : "";
+            if (!passed) errMsg = `Email Webhook HTTP ${r.status}`;
+          } catch (e) {
+            errMsg = e.message;
+          }
+        }
+      }
+      return json({
+        test: {
+          channel: ch,
+          ok: passed,
+          passed_count: passed ? 1 : 0,
+          total_count: 1,
+          results: [{ channel: ch, action: "verify_connection", passed, elapsed_ms: Date.now() - started, error: errMsg, detail: detailMsg || errMsg, item_count: itemCount }],
+          error_message: errMsg,
+          detail: detailMsg || errMsg,
+          tested_at: nowIso(),
+        },
+        diagnostics: { channels: [...buildCloudChannelsSnapshot(), ...buildOutreachCloudCards(oCfg)] },
+      });
+    }
+
+    if (ch === "whatsapp_outreach") {
+      const m = oCfg.whatsapp_mode || "none";
+      if (m === "none") {
+        errMsg = "WhatsApp marketing API is NOT enabled yet (mode: none). Configure Meta Cloud API or Webhook in Channel Connections.";
+      } else if (m === "whatsapp_cloud") {
+        if (!oCfg.whatsapp_token || !oCfg.whatsapp_phone_id) errMsg = "Meta WhatsApp Access Token or Phone Number ID is missing.";
+        else {
+          try {
+            const r = await fetch(
+              `https://graph.facebook.com/v21.0/${encodeURIComponent(oCfg.whatsapp_phone_id)}?fields=display_phone_number,verified_name`,
+              { headers: { Authorization: `Bearer ${oCfg.whatsapp_token}` }, signal: AbortSignal.timeout(10000) }
+            );
+            if (r.ok) {
+              const d = await r.json();
+              passed = true;
+              itemCount = 1;
+              detailMsg = `WhatsApp Business connected: ${d.verified_name || "Verified"} (${d.display_phone_number || oCfg.whatsapp_phone_id})`;
+            } else {
+              errMsg = `Meta Graph API HTTP ${r.status}: ${(await r.text()).slice(0, 140)}`;
+            }
+          } catch (e) {
+            errMsg = e.message;
+          }
+        }
+      } else if (m === "webhook") {
+        if (!isSafePublicHttpUrl(oCfg.whatsapp_webhook_url)) errMsg = "WhatsApp Webhook URL must be a valid public http(s) URL.";
+        else {
+          try {
+            const r = await fetch(oCfg.whatsapp_webhook_url, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ event: "reach_connection_test", channel: "whatsapp", dry_run: true, tested_at: nowIso() }),
+              signal: AbortSignal.timeout(10000),
+            });
+            passed = r.ok;
+            detailMsg = passed ? `WhatsApp Webhook responded HTTP ${r.status}` : "";
+            if (!passed) errMsg = `WhatsApp Webhook HTTP ${r.status}`;
+          } catch (e) {
+            errMsg = e.message;
+          }
+        }
+      }
+      return json({
+        test: {
+          channel: ch,
+          ok: passed,
+          passed_count: passed ? 1 : 0,
+          total_count: 1,
+          results: [{ channel: ch, action: "verify_connection", passed, elapsed_ms: Date.now() - started, error: errMsg, detail: detailMsg || errMsg, item_count: itemCount }],
+          error_message: errMsg,
+          detail: detailMsg || errMsg,
+          tested_at: nowIso(),
+        },
+        diagnostics: { channels: [...buildCloudChannelsSnapshot(), ...buildOutreachCloudCards(oCfg)] },
+      });
+    }
+
     try {
       if (ch === "web") {
         const items = await exaSearch("AI marketing", 1);
@@ -1238,7 +1745,7 @@ export async function POST(request) {
         error_message: errMsg,
         tested_at: nowIso(),
       },
-      diagnostics: { channels: buildCloudChannelsSnapshot() },
+      diagnostics: { channels: [...buildCloudChannelsSnapshot(), ...buildOutreachCloudCards(oCfg)] },
     });
   }
 
@@ -1326,12 +1833,13 @@ export async function POST(request) {
 
         if (ch === "web") {
           items = await exaSearch(query, maxResults);
-          if (depth !== "quick" && items[0]?.url) {
-            try {
-              const full = await jinaRead(items[0].url);
-              for (const f of full) allItems.push({ id: itemId++, channel: "web", action: "read", backend: "jina", ...f, source_kind: "retrieved" });
-            } catch {
-              // Keep search results even if full page read is blocked
+          if (depth !== "quick" && items.length) {
+            const readTargets = items.filter((it) => it?.url).slice(0, depth === "deep" ? 4 : 2);
+            const reads = await Promise.allSettled(readTargets.map((it) => jinaRead(it.url)));
+            for (const r of reads) {
+              if (r.status === "fulfilled") {
+                for (const f of r.value) allItems.push({ id: itemId++, channel: "web", action: "read", backend: "jina", ...f, source_kind: "retrieved" });
+              }
             }
           }
         } else if (ch === "github") {
@@ -1460,7 +1968,12 @@ export async function POST(request) {
     if (!industry || !serviceType) return json({ detail: "Both industry and service_type are required." }, 400);
     const location = String(body.location || "Global").trim() || "Global";
     const clientProfile = String(body.client_profile || "").trim();
-    const sources = Array.isArray(body.sources) && body.sources.length ? body.sources : ["web"];
+    const companyType = String(body.company_type || "all").trim() || "all";
+    const accuracyMode = String(body.accuracy_mode || "deep").trim() || "deep";
+    const sources = Array.isArray(body.sources) && body.sources.length ? [...body.sources] : ["web"];
+    if (companyType === "no_website") {
+      for (const s of ["instagram", "directories"]) if (!sources.includes(s)) sources.push(s);
+    }
     const engine = body.engine || "auto";
     const maxResults = Math.max(3, Math.min(100, Number(body.max_results || 25)));
 
@@ -1468,7 +1981,15 @@ export async function POST(request) {
     const notes = [];
     const rawCandidates = [];
     const locPart = /^(|global|worldwide|all)$/i.test(location) ? "" : ` ${location}`;
-    const profPart = clientProfile ? ` ${clientProfile}` : "";
+    const typeHintMap = {
+      startup: " startup OR SaaS OR seed",
+      ecommerce: " shop OR ecommerce OR online store",
+      local_smb: " local business contact",
+      agency: " agency OR consulting",
+      no_website: " instagram OR linktree OR whatsapp",
+    };
+    const typeHint = typeHintMap[companyType] || "";
+    const profPart = clientProfile || typeHint ? ` ${clientProfile}${typeHint}`.trimEnd() : "";
     const intentTerms = buildServiceIntentTerms(serviceType);
 
     const useGemini = (engine === "auto" || engine === "google_gemini") && Boolean(cfg.gemini_api_key);
@@ -1481,7 +2002,7 @@ export async function POST(request) {
         industry,
         serviceType,
         location,
-        clientProfile,
+        clientProfile: companyType !== "all" ? `${clientProfile} (${companyType})`.trim() : clientProfile,
         maxResults: Math.min(35, maxResults),
       });
       rawCandidates.push(...g.candidates);
@@ -1492,12 +2013,31 @@ export async function POST(request) {
     if (engine !== "google_gemini" || rawCandidates.length < maxResults) {
       const jobs = [];
       const perQ = maxResults >= 40 ? 25 : 15;
-      if (sources.includes("web")) {
+      if (companyType === "no_website") {
+        const nwQueries = [
+          { q: `site:instagram.com ${industry}${locPart} whatsapp OR contact OR dm`, lbl: "Exa (IG No-Website)" },
+          { q: `site:facebook.com ${industry}${locPart} contact OR whatsapp OR hours`, lbl: "Exa (FB No-Website)" },
+          { q: `site:linktr.ee ${industry}${locPart}`, lbl: "Exa (Linktree)" },
+        ];
+        for (const item of nwQueries) {
+          queriesExecuted.push(item.q);
+          jobs.push(
+            exaSearch(item.q, perQ)
+              .then((arr) => arr.map((x) => ({ ...x, snippet: x.text?.slice(0, 300) || "", source_engine: item.lbl })))
+              .catch(() => [])
+          );
+        }
+        const qSoon = `${industry}${locPart} "coming soon" OR "under construction" contact`;
+        queriesExecuted.push(qSoon);
+        jobs.push(duckDuckGoSearch(qSoon, perQ));
+      } else if (sources.includes("web")) {
         const variants = [
           `${industry}${locPart}${profPart} official website contact`,
           `${industry}${locPart}${profPart} ${intentTerms}`,
-          `${industry}${locPart} pricing OR book demo OR get quote`,
-          `best ${industry} companies brands${locPart}${profPart}`,
+          `${industry}${locPart}${profPart} pricing OR book demo OR get quote`,
+          companyType === "startup"
+            ? `site:ycombinator.com/companies OR producthunt ${industry}${locPart}`
+            : `${industry} companies brands${locPart}${profPart}`,
         ];
         variants.forEach((q, idx) => {
           queriesExecuted.push(q);
@@ -1518,7 +2058,7 @@ export async function POST(request) {
             .catch(() => [])
         );
       }
-      if (sources.includes("instagram")) {
+      if (sources.includes("instagram") && companyType !== "no_website") {
         const qIg = `site:instagram.com ${industry}${locPart}${profPart} shop OR services`;
         queriesExecuted.push(qIg);
         jobs.push(
@@ -1528,7 +2068,7 @@ export async function POST(request) {
         );
       }
       if (sources.includes("directories")) {
-        const qDir = `${industry}${locPart} directory clutch OR goodfirms OR yelp OR g2`;
+        const qDir = `${industry}${locPart} directory clutch OR goodfirms OR yelp OR justdial`;
         queriesExecuted.push(qDir);
         jobs.push(duckDuckGoSearch(qDir, perQ));
       }
@@ -1540,13 +2080,12 @@ export async function POST(request) {
     const deduped = [];
     for (const c of rawCandidates) {
       if (!c?.url || !isSafePublicHttpUrl(c.url)) continue;
-      try {
-        const dom = new URL(c.url).hostname.toLowerCase().replace(/^www\./, "");
-        if (!dom || seen.has(dom)) continue;
-        seen.add(dom);
-        deduped.push(c);
-        if (deduped.length >= maxResults) break;
-      } catch {}
+      if (isEditorialListicle(c.url, c.title)) continue;
+      const key = candidateDedupeKey(c.url);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      deduped.push(c);
+      if (deduped.length >= maxResults) break;
     }
 
     if (isDiscoverOnly) {
@@ -1554,6 +2093,7 @@ export async function POST(request) {
         industry,
         service_type: serviceType,
         location,
+        company_type: companyType,
         engine_used: useGemini ? "Google Search (Gemini) + Multi-Query Intent Search" : "Multi-Query Intent Search (Exa + DuckDuckGo)",
         queries_executed: [...new Set(queriesExecuted)],
         notes,
@@ -1562,7 +2102,7 @@ export async function POST(request) {
       });
     }
 
-    const enriched = await Promise.all(deduped.slice(0, 25).map((c) => enrichLeadCandidate(c, serviceType)));
+    const enriched = await Promise.all(deduped.slice(0, 25).map((c) => enrichLeadCandidate(c, serviceType, accuracyMode)));
     const leads = enriched.filter(Boolean).sort((a, b) => {
       const ah = a.heat_tier === "hot" ? 1 : 0;
       const bh = b.heat_tier === "hot" ? 1 : 0;
@@ -1577,6 +2117,8 @@ export async function POST(request) {
       industry,
       service_type: serviceType,
       location,
+      company_type: companyType,
+      accuracy_mode: accuracyMode,
       engine_used: useGemini ? "Google Search (Gemini) + Live Scraper" : "Live Web Search (DuckDuckGo + Exa) + Live Scraper",
       queries_executed: [...new Set(queriesExecuted)],
       notes,
@@ -1589,7 +2131,8 @@ export async function POST(request) {
   if (path === "/api/leads/enrich-batch") {
     const candidates = Array.isArray(body.candidates) ? body.candidates.slice(0, 20) : [];
     const serviceType = String(body.service_type || "Digital Marketing").trim();
-    const rows = await Promise.all(candidates.map((c) => enrichLeadCandidate(c, serviceType)));
+    const accuracyMode = String(body.accuracy_mode || "deep").trim() || "deep";
+    const rows = await Promise.all(candidates.map((c) => enrichLeadCandidate(c, serviceType, accuracyMode)));
     const leads = rows.filter(Boolean);
     return json({ leads, count: leads.length });
   }
