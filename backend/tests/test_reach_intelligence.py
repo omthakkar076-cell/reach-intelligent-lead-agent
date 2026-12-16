@@ -174,3 +174,49 @@ def test_realtime_lead_scraper_and_ssrf_guard():
         )
         assert pitch.status_code == 200
         assert len(pitch.json()["pitch"]) > 20
+
+        # Test chunked discovery + enrichment (100-lead architecture) & 1-click outreach guardrails
+        disc = client.post(
+            "/api/leads/discover",
+            json={
+                "industry": "E-commerce",
+                "service_type": "Performance Marketing",
+                "location": "Global",
+                "sources": ["web"],
+                "engine": "live_web",
+                "max_results": 30,
+            },
+        )
+        assert disc.status_code == 200
+        disc_json = disc.json()
+        assert len(disc_json["candidates"]) >= 1
+
+        batch = client.post(
+            "/api/leads/enrich-batch",
+            json={"candidates": disc_json["candidates"][:3], "service_type": "Performance Marketing"},
+        )
+        assert batch.status_code == 200
+        assert len(batch.json()["leads"]) >= 1
+        assert "heat_tier" in batch.json()["leads"][0]
+
+        outreach = client.post(
+            "/api/outreach/trigger",
+            json={
+                "leads": batch.json()["leads"],
+                "channels": ["email", "whatsapp"],
+                "service_type": "Performance Marketing",
+                "email_subject": "Audit for {{company_name}}",
+                "email_body": "Hi {{company_name}}, noticed {{top_gap}}",
+                "whatsapp_message": "Hi {{company_name}}!",
+                "outreach_config": {
+                    "email_mode": "webhook",
+                    "email_webhook_url": "http://127.0.0.1:9999/hook",
+                    "whatsapp_mode": "none",
+                },
+            },
+        )
+        assert outreach.status_code == 200
+        oj = outreach.json()
+        assert oj["channels"]["email"]["configured"] is False
+        assert "valid public http(s) URL" in oj["channels"]["email"]["message"]
+        assert oj["channels"]["whatsapp"]["configured"] is False

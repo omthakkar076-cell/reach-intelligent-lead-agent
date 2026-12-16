@@ -125,12 +125,18 @@ function extractEmailsFromHtml(rawHtml, visible) {
 function extractPhonesFromHtml(rawHtml, visible) {
   const found = [];
   const seen = new Set();
-  for (const m of rawHtml.matchAll(/href=["']tel:([^"']+)["']/gi)) {
+    for (const m of rawHtml.matchAll(/href=["']tel:([^"']+)["']/gi)) {
     const cleaned = decodeURIComponent(m[1]).replace(/[^\d+\-() ]/g, "").trim();
     const digits = cleaned.replace(/\D/g, "");
     if (digits.length >= 7 && digits.length <= 15 && !seen.has(digits)) {
       seen.add(digits);
       found.push(cleaned);
+    }
+  }
+  for (const m of rawHtml.matchAll(/(?:wa\.me|api\.whatsapp\.com\/send\?phone=)\/?(\d{7,15})/gi)) {
+    if (!seen.has(m[1])) {
+      seen.add(m[1]);
+      found.push(`+${m[1]}`);
     }
   }
   for (const m of visible.slice(0, 20000).matchAll(/(?:\+\d{1,3}[\s.-]?)?(?:\(?\d{2,4}\)?[\s.-]?){2,4}\d{3,4}/g)) {
@@ -164,10 +170,12 @@ function extractSocialsFromHtml(rawHtml) {
   return socials;
 }
 
-function auditWebsiteSignals(finalUrl, rawHtml, serviceType, socials) {
+function auditWebsiteSignals(finalUrl, rawHtml, visibleText, serviceType, socials, emails, phones) {
   const low = rawHtml.toLowerCase();
+  const visLow = String(visibleText || "").toLowerCase();
   const gaps = [];
   const tech = [];
+  const buyingSignals = [];
 
   const isHttps = finalUrl.startsWith("https://");
   if (!isHttps) gaps.push("Site is not using HTTPS");
@@ -201,29 +209,104 @@ function auditWebsiteSignals(finalUrl, rawHtml, serviceType, socials) {
 
   if (hasGtm) tech.push("GTM");
   if (hasMetaPixel) tech.push("Meta Pixel");
-  if (!socials.instagram && !socials.linkedin) gaps.push("No LinkedIn or Instagram links found on homepage");
+
+  if (/(pricing|plans|packages|get started)/.test(visLow)) buyingSignals.push("Active Pricing / Plans");
+  if (/(book a demo|get a quote|free consultation|request a quote|schedule a call)/.test(visLow)) {
+    buyingSignals.push("Lead-Capture CTA (Quote / Demo)");
+  }
+  if (/(add to cart|shop now|checkout|free shipping)/.test(visLow)) buyingSignals.push("Active E-commerce Revenue");
+  if (/(careers|we are hiring|join our team|open positions)/.test(visLow)) buyingSignals.push("Hiring / Expanding Team");
+  if (emails?.length) buyingSignals.push("Direct Email Available");
+  if (phones?.length) buyingSignals.push("Direct Phone / WhatsApp Available");
 
   const svc = String(serviceType || "").toLowerCase();
-  let score = 50;
+  let score = 40;
+  if (emails?.length) score += 15;
+  if (phones?.length) score += 10;
+  score += Math.min(16, buyingSignals.length * 4);
+
   if (/(web|design|ui|app)/.test(svc)) {
-    if (!isHttps) score += 20;
-    if (!hasViewport) score += 20;
-    if (tech.some((t) => ["Wix", "WordPress", "Squarespace"].includes(t))) score += 10;
+    if (!isHttps) score += 16;
+    if (!hasViewport) score += 16;
+    if (tech.some((t) => ["Wix", "WordPress", "Squarespace"].includes(t))) score += 8;
   } else if (svc.includes("seo")) {
-    if (!metaDesc) score += 20;
-    if (!hasH1) score += 15;
-    if (!hasSchema) score += 15;
+    if (!metaDesc) score += 14;
+    if (!hasH1) score += 10;
+    if (!hasSchema) score += 12;
   } else if (/(perf|ads|ppc|marketing|growth|lead)/.test(svc)) {
-    if (!hasMetaPixel) score += 20;
-    if (!hasGtm && !hasGa) score += 20;
+    if (!hasMetaPixel) score += 14;
+    if (!hasGtm && !hasGa) score += 14;
   } else if (svc.includes("social")) {
-    if (!socials.instagram) score += 15;
-    if (!hasOg) score += 15;
+    if (!socials.instagram) score += 12;
+    if (!hasOg) score += 10;
     if (!hasMetaPixel) score += 10;
   } else {
-    score += Math.min(35, gaps.length * 6);
+    score += Math.min(25, gaps.length * 5);
   }
-  return { gaps: gaps.slice(0, 6), tech: tech.slice(0, 5), score: Math.min(98, Math.max(25, score)) };
+  const finalScore = Math.min(99, Math.max(25, score));
+  let heatTier = "cold";
+  if (finalScore >= 76 && (emails?.length || phones?.length) && gaps.length >= 2) heatTier = "hot";
+  else if (finalScore >= 58) heatTier = "warm";
+
+  return {
+    gaps: gaps.slice(0, 6),
+    tech: tech.slice(0, 5),
+    buyingSignals: buyingSignals.slice(0, 5),
+    score: finalScore,
+    heatTier,
+  };
+}
+
+function buildServiceIntentTerms(serviceType) {
+  const svc = String(serviceType || "").toLowerCase();
+  if (/(web|design|ui|app)/.test(svc)) return "pricing services get a quote contact";
+  if (svc.includes("seo")) return "services blog locations contact";
+  if (/(perf|ads|ppc|marketing|growth|lead)/.test(svc)) return "shop pricing book demo consultation";
+  if (svc.includes("social")) return "brand store instagram about contact";
+  return "pricing services book demo contact";
+}
+
+function resolveOutreachConfig(req, body = {}) {
+  let headerCfg = {};
+  const raw = req.headers.get("x-outreach-config");
+  if (raw) {
+    try {
+      headerCfg = JSON.parse(raw);
+    } catch {}
+  }
+  const m = { ...headerCfg, ...(body?.outreach_config || {}) };
+  return {
+    email_mode: String(m.email_mode || process.env.OUTREACH_EMAIL_MODE || "none").trim(),
+    resend_api_key: String(m.resend_api_key || process.env.RESEND_API_KEY || "").trim(),
+    from_email: String(m.from_email || process.env.OUTREACH_FROM_EMAIL || "").trim(),
+    email_webhook_url: String(m.email_webhook_url || process.env.EMAIL_WEBHOOK_URL || "").trim(),
+    whatsapp_mode: String(m.whatsapp_mode || process.env.OUTREACH_WHATSAPP_MODE || "none").trim(),
+    whatsapp_token: String(m.whatsapp_token || process.env.WHATSAPP_ACCESS_TOKEN || "").trim(),
+    whatsapp_phone_id: String(m.whatsapp_phone_id || process.env.WHATSAPP_PHONE_ID || "").trim(),
+    whatsapp_webhook_url: String(m.whatsapp_webhook_url || process.env.WHATSAPP_WEBHOOK_URL || "").trim(),
+  };
+}
+
+function renderCampaignTemplate(template, lead, serviceType) {
+  const gaps = Array.isArray(lead?.gaps) ? lead.gaps : [];
+  const signals = Array.isArray(lead?.buying_signals) ? lead.buying_signals : [];
+  const map = {
+    "{{company_name}}": String(lead?.company_name || lead?.domain || "there"),
+    "{{domain}}": String(lead?.domain || ""),
+    "{{website}}": String(lead?.website || ""),
+    "{{top_gap}}": String(gaps[0] || `unlocking higher ${serviceType.toLowerCase()} ROI`),
+    "{{gaps}}": gaps.length ? gaps.slice(0, 3).join("; ") : `Tailored ${serviceType} opportunities`,
+    "{{buying_signals}}": signals.length ? signals.slice(0, 3).join(", ") : "Online growth signals",
+    "{{service_type}}": serviceType,
+  };
+  let out = String(template || "");
+  for (const [k, v] of Object.entries(map)) out = out.split(k).join(v);
+  return out;
+}
+
+function normalizePhoneDigits(raw) {
+  const d = String(raw || "").replace(/\D/g, "");
+  return d.length >= 7 && d.length <= 15 ? d : "";
 }
 
 async function duckDuckGoSearch(query, limit = 6) {
@@ -379,7 +462,9 @@ async function enrichLeadCandidate(cand, serviceType) {
   let socials = {};
   let gaps = [];
   let tech = [];
+  let buyingSignals = [];
   let fitScore = 45;
+  let heatTier = "warm";
   let scrapeStatus = "snippet_only";
 
   try {
@@ -389,12 +474,12 @@ async function enrichLeadCandidate(cand, serviceType) {
         Accept: "text/html,application/xhtml+xml",
       },
       redirect: "follow",
-      signal: AbortSignal.timeout(7000),
+      signal: AbortSignal.timeout(4500),
     });
     finalUrl = res.url || cand.url;
     const ctype = (res.headers.get("content-type") || "").toLowerCase();
     if (res.ok && ctype.includes("text/html")) {
-      const rawHtml = (await res.text()).slice(0, 300000);
+      const rawHtml = (await res.text()).slice(0, 260000);
       const visible = stripHtmlTags(rawHtml);
       const siteName = extractMetaTag(rawHtml, "og:site_name");
       const titleM = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(rawHtml);
@@ -415,10 +500,10 @@ async function enrichLeadCandidate(cand, serviceType) {
             const cr = await fetch(`${origin}${suffix}`, {
               headers: { "User-Agent": UA },
               redirect: "follow",
-              signal: AbortSignal.timeout(4500),
+              signal: AbortSignal.timeout(3000),
             });
             if (cr.ok && (cr.headers.get("content-type") || "").toLowerCase().includes("text/html")) {
-              const ch = (await cr.text()).slice(0, 180000);
+              const ch = (await cr.text()).slice(0, 150000);
               const cv = stripHtmlTags(ch);
               for (const em of extractEmailsFromHtml(ch, cv)) if (!emails.includes(em)) emails.push(em);
               for (const ph of extractPhonesFromHtml(ch, cv)) if (!phones.includes(ph)) phones.push(ph);
@@ -429,17 +514,21 @@ async function enrichLeadCandidate(cand, serviceType) {
       }
 
       if (!isAgg && host !== "linkedin.com" && host !== "instagram.com") {
-        const audit = auditWebsiteSignals(finalUrl, rawHtml, serviceType, socials);
+        const audit = auditWebsiteSignals(finalUrl, rawHtml, visible, serviceType, socials, emails, phones);
         gaps = audit.gaps;
         tech = audit.tech;
+        buyingSignals = audit.buyingSignals;
         fitScore = audit.score;
+        heatTier = audit.heatTier;
       } else {
-        fitScore = 60;
+        fitScore = 52;
+        heatTier = "cold";
         gaps = ["Directory / Social listing — verify company domain directly"];
       }
       scrapeStatus = "scraped";
     }
   } catch (e) {
+    heatTier = "cold";
     scrapeStatus = `unreachable (${e?.name || "error"})`;
   }
 
@@ -453,7 +542,9 @@ async function enrichLeadCandidate(cand, serviceType) {
     socials,
     gaps,
     tech_stack: tech,
+    buying_signals: buyingSignals,
     fit_score: fitScore,
+    heat_tier: heatTier,
     source_engine: cand.source_engine || "Web Search",
     scrape_status: scrapeStatus,
     scraped_at: nowIso(),
@@ -1362,7 +1453,8 @@ export async function POST(request) {
     return json({ role: "assistant", content, provider: res.label, created_at: nowIso() });
   }
 
-  if (path === "/api/leads/scrape") {
+  if (path === "/api/leads/discover" || path === "/api/leads/scrape") {
+    const isDiscoverOnly = path === "/api/leads/discover";
     const industry = String(body.industry || "").trim();
     const serviceType = String(body.service_type || "").trim();
     if (!industry || !serviceType) return json({ detail: "Both industry and service_type are required." }, 400);
@@ -1370,17 +1462,18 @@ export async function POST(request) {
     const clientProfile = String(body.client_profile || "").trim();
     const sources = Array.isArray(body.sources) && body.sources.length ? body.sources : ["web"];
     const engine = body.engine || "auto";
-    const maxResults = Math.max(3, Math.min(20, Number(body.max_results || 10)));
+    const maxResults = Math.max(3, Math.min(100, Number(body.max_results || 25)));
 
     const queriesExecuted = [];
     const notes = [];
     const rawCandidates = [];
     const locPart = /^(|global|worldwide|all)$/i.test(location) ? "" : ` ${location}`;
     const profPart = clientProfile ? ` ${clientProfile}` : "";
+    const intentTerms = buildServiceIntentTerms(serviceType);
 
     const useGemini = (engine === "auto" || engine === "google_gemini") && Boolean(cfg.gemini_api_key);
     if (engine === "google_gemini" && !cfg.gemini_api_key) {
-      notes.push("Gemini API key is not configured in Settings — switched to Live Web Search (DuckDuckGo + Exa).");
+      notes.push("Gemini API key is not configured in Settings — switched to Multi-Query Live Web Search.");
     }
 
     if (useGemini) {
@@ -1389,7 +1482,7 @@ export async function POST(request) {
         serviceType,
         location,
         clientProfile,
-        maxResults,
+        maxResults: Math.min(35, maxResults),
       });
       rawCandidates.push(...g.candidates);
       queriesExecuted.push(...g.queries);
@@ -1398,39 +1491,46 @@ export async function POST(request) {
 
     if (engine !== "google_gemini" || rawCandidates.length < maxResults) {
       const jobs = [];
-      const perSource = Math.max(4, Math.ceil(maxResults / Math.max(1, sources.length)) + 2);
+      const perQ = maxResults >= 40 ? 25 : 15;
       if (sources.includes("web")) {
-        const qWeb = `${industry}${locPart}${profPart} official website contact`;
-        queriesExecuted.push(qWeb);
-        jobs.push(duckDuckGoSearch(qWeb, perSource));
-        jobs.push(
-          exaSearch(`${industry}${locPart}${profPart} company services`, perSource)
-            .then((arr) => arr.map((x) => ({ ...x, snippet: x.text?.slice(0, 300) || "", source_engine: "Exa Semantic Search" })))
-            .catch(() => [])
-        );
+        const variants = [
+          `${industry}${locPart}${profPart} official website contact`,
+          `${industry}${locPart}${profPart} ${intentTerms}`,
+          `${industry}${locPart} pricing OR book demo OR get quote`,
+          `best ${industry} companies brands${locPart}${profPart}`,
+        ];
+        variants.forEach((q, idx) => {
+          queriesExecuted.push(q);
+          jobs.push(
+            exaSearch(q, perQ)
+              .then((arr) => arr.map((x) => ({ ...x, snippet: x.text?.slice(0, 300) || "", source_engine: "Exa Intent Search" })))
+              .catch(() => [])
+          );
+          if (idx < 2) jobs.push(duckDuckGoSearch(q, perQ));
+        });
       }
       if (sources.includes("linkedin")) {
         const qLi = `site:linkedin.com/company ${industry}${locPart}${profPart}`;
         queriesExecuted.push(qLi);
         jobs.push(
-          exaSearch(qLi, perSource)
+          exaSearch(qLi, perQ)
             .then((arr) => arr.map((x) => ({ ...x, snippet: x.text?.slice(0, 300) || "", source_engine: "Exa (LinkedIn)" })))
             .catch(() => [])
         );
       }
       if (sources.includes("instagram")) {
-        const qIg = `site:instagram.com ${industry}${locPart}${profPart}`;
+        const qIg = `site:instagram.com ${industry}${locPart}${profPart} shop OR services`;
         queriesExecuted.push(qIg);
         jobs.push(
-          exaSearch(qIg, perSource)
+          exaSearch(qIg, perQ)
             .then((arr) => arr.map((x) => ({ ...x, snippet: x.text?.slice(0, 300) || "", source_engine: "Exa (Instagram)" })))
             .catch(() => [])
         );
       }
       if (sources.includes("directories")) {
-        const qDir = `${industry}${locPart} directory clutch OR goodfirms OR yelp`;
+        const qDir = `${industry}${locPart} directory clutch OR goodfirms OR yelp OR g2`;
         queriesExecuted.push(qDir);
-        jobs.push(duckDuckGoSearch(qDir, perSource));
+        jobs.push(duckDuckGoSearch(qDir, perQ));
       }
       const batches = await Promise.all(jobs);
       for (const b of batches) if (Array.isArray(b)) rawCandidates.push(...b);
@@ -1439,7 +1539,7 @@ export async function POST(request) {
     const seen = new Set();
     const deduped = [];
     for (const c of rawCandidates) {
-      if (!c?.url) continue;
+      if (!c?.url || !isSafePublicHttpUrl(c.url)) continue;
       try {
         const dom = new URL(c.url).hostname.toLowerCase().replace(/^www\./, "");
         if (!dom || seen.has(dom)) continue;
@@ -1449,8 +1549,24 @@ export async function POST(request) {
       } catch {}
     }
 
-    const enriched = await Promise.all(deduped.map((c) => enrichLeadCandidate(c, serviceType)));
+    if (isDiscoverOnly) {
+      return json({
+        industry,
+        service_type: serviceType,
+        location,
+        engine_used: useGemini ? "Google Search (Gemini) + Multi-Query Intent Search" : "Multi-Query Intent Search (Exa + DuckDuckGo)",
+        queries_executed: [...new Set(queriesExecuted)],
+        notes,
+        candidates: deduped,
+        total_discovered: deduped.length,
+      });
+    }
+
+    const enriched = await Promise.all(deduped.slice(0, 25).map((c) => enrichLeadCandidate(c, serviceType)));
     const leads = enriched.filter(Boolean).sort((a, b) => {
+      const ah = a.heat_tier === "hot" ? 1 : 0;
+      const bh = b.heat_tier === "hot" ? 1 : 0;
+      if (ah !== bh) return bh - ah;
       const ae = a.emails?.length ? 1 : 0;
       const be = b.emails?.length ? 1 : 0;
       if (ae !== be) return be - ae;
@@ -1468,6 +1584,192 @@ export async function POST(request) {
       leads,
       scraped_at: nowIso(),
     });
+  }
+
+  if (path === "/api/leads/enrich-batch") {
+    const candidates = Array.isArray(body.candidates) ? body.candidates.slice(0, 20) : [];
+    const serviceType = String(body.service_type || "Digital Marketing").trim();
+    const rows = await Promise.all(candidates.map((c) => enrichLeadCandidate(c, serviceType)));
+    const leads = rows.filter(Boolean);
+    return json({ leads, count: leads.length });
+  }
+
+  if (path === "/api/outreach/trigger") {
+    const leads = Array.isArray(body.leads) ? body.leads.slice(0, 100) : [];
+    const channels = Array.isArray(body.channels) ? body.channels : [];
+    const serviceType = String(body.service_type || "Digital Marketing").trim();
+    const subjectTpl = String(body.email_subject || "Quick {{service_type}} audit for {{company_name}}");
+    const bodyTpl = String(body.email_body || "");
+    const waTpl = String(body.whatsapp_message || "");
+    const oCfg = resolveOutreachConfig(request, body);
+
+    const out = { triggered_at: nowIso(), total_selected: leads.length, channels: {} };
+
+    if (channels.includes("email")) {
+      const emMode = oCfg.email_mode;
+      if (
+        emMode === "none" ||
+        (emMode === "resend" && !oCfg.resend_api_key) ||
+        (emMode === "webhook" && !oCfg.email_webhook_url)
+      ) {
+        out.channels.email = {
+          channel: "email",
+          configured: false,
+          mode: emMode,
+          sent_count: 0,
+          failed_count: 0,
+          skipped_count: leads.length,
+          message:
+            emMode === "smtp"
+              ? "Direct SMTP runs in Local PC mode (start.bat). In Cloud mode, connect Resend API or an n8n/Zapier Webhook in Settings."
+              : "Email automation is not configured in Settings (connect Resend API or Webhook, or use the Email Queue).",
+          results: [],
+        };
+      } else if (emMode === "webhook" && !isSafePublicHttpUrl(oCfg.email_webhook_url)) {
+        out.channels.email = {
+          channel: "email",
+          configured: false,
+          mode: emMode,
+          sent_count: 0,
+          failed_count: leads.length,
+          skipped_count: 0,
+          message: "Email Webhook URL must be a valid public http(s) URL.",
+          results: [],
+        };
+      } else {
+        const resList = await Promise.all(
+          leads.map(async (lead) => {
+            const toEmail = lead?.emails?.[0];
+            const company = lead?.company_name || lead?.domain || "Lead";
+            if (!toEmail) return { company_name: company, target: null, status: "skipped", detail: "No scraped email" };
+            const subj = renderCampaignTemplate(subjectTpl, lead, serviceType);
+            const msg = renderCampaignTemplate(bodyTpl, lead, serviceType);
+            try {
+              if (emMode === "resend") {
+                const r = await fetch("https://api.resend.com/emails", {
+                  method: "POST",
+                  headers: { Authorization: `Bearer ${oCfg.resend_api_key}`, "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    from: oCfg.from_email || "Reach Intelligence <onboarding@resend.dev>",
+                    to: [toEmail],
+                    subject: subj,
+                    text: msg,
+                  }),
+                  signal: AbortSignal.timeout(10000),
+                });
+                if (!r.ok) return { company_name: company, target: toEmail, status: "failed", detail: `Resend HTTP ${r.status}: ${(await r.text()).slice(0, 120)}` };
+                return { company_name: company, target: toEmail, status: "sent", detail: "Dispatched via Resend" };
+              }
+              const r = await fetch(oCfg.email_webhook_url, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ channel: "email", to_email: toEmail, subject: subj, body: msg, service_type: serviceType, lead, triggered_at: nowIso() }),
+                signal: AbortSignal.timeout(10000),
+              });
+              if (!r.ok) return { company_name: company, target: toEmail, status: "failed", detail: `Webhook HTTP ${r.status}` };
+              return { company_name: company, target: toEmail, status: "sent", detail: `Webhook HTTP ${r.status}` };
+            } catch (e) {
+              return { company_name: company, target: toEmail, status: "failed", detail: e.message };
+            }
+          })
+        );
+        const sent = resList.filter((x) => x.status === "sent").length;
+        const failed = resList.filter((x) => x.status === "failed").length;
+        const skipped = resList.filter((x) => x.status === "skipped").length;
+        out.channels.email = {
+          channel: "email",
+          configured: true,
+          mode: emMode,
+          sent_count: sent,
+          failed_count: failed,
+          skipped_count: skipped,
+          message: `Email campaign finished via ${emMode}: ${sent} sent, ${failed} failed, ${skipped} skipped.`,
+          results: resList,
+        };
+      }
+    }
+
+    if (channels.includes("whatsapp")) {
+      const waMode = oCfg.whatsapp_mode;
+      if (
+        waMode === "none" ||
+        (waMode === "whatsapp_cloud" && (!oCfg.whatsapp_token || !oCfg.whatsapp_phone_id)) ||
+        (waMode === "webhook" && !oCfg.whatsapp_webhook_url)
+      ) {
+        out.channels.whatsapp = {
+          channel: "whatsapp",
+          configured: false,
+          mode: waMode,
+          sent_count: 0,
+          failed_count: 0,
+          skipped_count: leads.length,
+          message: "WhatsApp API/Webhook is not configured in Settings (connect Meta Cloud API or Webhook, or use 1-Click WhatsApp Web Queue).",
+          results: [],
+        };
+      } else if (waMode === "webhook" && !isSafePublicHttpUrl(oCfg.whatsapp_webhook_url)) {
+        out.channels.whatsapp = {
+          channel: "whatsapp",
+          configured: false,
+          mode: waMode,
+          sent_count: 0,
+          failed_count: leads.length,
+          skipped_count: 0,
+          message: "WhatsApp Webhook URL must be a valid public http(s) URL.",
+          results: [],
+        };
+      } else {
+        const resList = await Promise.all(
+          leads.map(async (lead) => {
+            const digits = normalizePhoneDigits(lead?.phones?.[0]);
+            const company = lead?.company_name || lead?.domain || "Lead";
+            if (!digits) return { company_name: company, target: null, status: "skipped", detail: "No scraped phone/WhatsApp number" };
+            const msg = renderCampaignTemplate(waTpl, lead, serviceType);
+            try {
+              if (waMode === "whatsapp_cloud") {
+                const r = await fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(oCfg.whatsapp_phone_id)}/messages`, {
+                  method: "POST",
+                  headers: { Authorization: `Bearer ${oCfg.whatsapp_token}`, "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    messaging_product: "whatsapp",
+                    to: digits,
+                    type: "text",
+                    text: { preview_url: false, body: msg.slice(0, 4096) },
+                  }),
+                  signal: AbortSignal.timeout(10000),
+                });
+                if (!r.ok) return { company_name: company, target: digits, status: "failed", detail: `Meta API HTTP ${r.status}: ${(await r.text()).slice(0, 120)}` };
+                return { company_name: company, target: digits, status: "sent", detail: "Dispatched via WhatsApp Cloud API" };
+              }
+              const r = await fetch(oCfg.whatsapp_webhook_url, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ channel: "whatsapp", to_phone: digits, message: msg, service_type: serviceType, lead, triggered_at: nowIso() }),
+                signal: AbortSignal.timeout(10000),
+              });
+              if (!r.ok) return { company_name: company, target: digits, status: "failed", detail: `Webhook HTTP ${r.status}` };
+              return { company_name: company, target: digits, status: "sent", detail: `Webhook HTTP ${r.status}` };
+            } catch (e) {
+              return { company_name: company, target: digits, status: "failed", detail: e.message };
+            }
+          })
+        );
+        const sent = resList.filter((x) => x.status === "sent").length;
+        const failed = resList.filter((x) => x.status === "failed").length;
+        const skipped = resList.filter((x) => x.status === "skipped").length;
+        out.channels.whatsapp = {
+          channel: "whatsapp",
+          configured: true,
+          mode: waMode,
+          sent_count: sent,
+          failed_count: failed,
+          skipped_count: skipped,
+          message: `WhatsApp campaign finished via ${waMode}: ${sent} sent, ${failed} failed, ${skipped} skipped.`,
+          results: resList,
+        };
+      }
+    }
+
+    return json(out);
   }
 
   if (path === "/api/leads/pitch") {

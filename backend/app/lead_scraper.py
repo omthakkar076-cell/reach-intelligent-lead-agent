@@ -1,4 +1,4 @@
-"""Real-time internet lead discovery, Google Search grounding, and live website contact/audit scraper."""
+"""Real-time internet lead discovery (up to 100 leads), Google Search grounding, buying-intent scoring, and website contact/audit scraper."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import json
 import re
 import socket
 from typing import Any
-from urllib.parse import parse_qs, quote_plus, unquote, urljoin, urlparse
+from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
 import httpx
 
@@ -35,6 +35,7 @@ IGNORE_EMAIL_DOMAINS = (
     "cloudflare.com",
     "yourdomain.com",
     "domain.com",
+    "email.com",
 )
 IGNORE_EMAIL_EXT = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".css", ".js")
 
@@ -53,6 +54,8 @@ AGGREGATOR_HOSTS = (
     "designrush.com",
     "wikipedia.org",
     "reddit.com",
+    "trustpilot.com",
+    "glassdoor.com",
 )
 
 
@@ -108,24 +111,14 @@ def _extract_emails(raw_html: str, visible_text: str) -> list[str]:
     found: list[str] = []
     seen: set[str] = set()
     for mailto in re.findall(r'(?i)mailto:([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,12})', raw_html):
-        candidates = [mailto]
-        for em in candidates:
-            low = em.lower()
-            if low in seen:
-                continue
-            if any(low.endswith(ext) for ext in IGNORE_EMAIL_EXT):
-                continue
-            if any(dom in low for dom in IGNORE_EMAIL_DOMAINS):
-                continue
-            seen.add(low)
-            found.append(em)
+        low = mailto.lower()
+        if low in seen or any(low.endswith(ext) for ext in IGNORE_EMAIL_EXT) or any(dom in low for dom in IGNORE_EMAIL_DOMAINS):
+            continue
+        seen.add(low)
+        found.append(mailto)
     for em in EMAIL_RE.findall(visible_text):
         low = em.lower()
-        if low in seen:
-            continue
-        if any(low.endswith(ext) for ext in IGNORE_EMAIL_EXT):
-            continue
-        if any(dom in low for dom in IGNORE_EMAIL_DOMAINS):
+        if low in seen or any(low.endswith(ext) for ext in IGNORE_EMAIL_EXT) or any(dom in low for dom in IGNORE_EMAIL_DOMAINS):
             continue
         seen.add(low)
         found.append(em)
@@ -143,6 +136,10 @@ def _extract_phones(raw_html: str, visible_text: str) -> list[str]:
         if 7 <= len(digits) <= 15 and digits not in seen:
             seen.add(digits)
             found.append(cleaned)
+    for wa in re.findall(r'(?i)(?:wa\.me|api\.whatsapp\.com/send\?phone=)/?(\d{7,15})', raw_html):
+        if wa not in seen:
+            seen.add(wa)
+            found.append(f"+{wa}")
     for match in PHONE_RE.findall(visible_text[:20000]):
         cleaned = match.strip()
         digits = re.sub(r"\D", "", cleaned)
@@ -162,21 +159,32 @@ def _extract_socials(raw_html: str) -> dict[str, str]:
         "facebook": r'https?://(?:www\.)?facebook\.com/[A-Za-z0-9_.]+',
         "x": r'https?://(?:www\.)?(?:twitter\.com|x\.com)/[A-Za-z0-9_]+',
         "youtube": r'https?://(?:www\.)?youtube\.com/(?:@|channel/|c/)[A-Za-z0-9_.-]+',
+        "whatsapp": r'https?://(?:wa\.me|api\.whatsapp\.com)/\S+',
     }
     for key, pat in patterns.items():
         m = re.search(pat, raw_html, flags=re.I)
         if m:
-            url = m.group(0).rstrip("/")
+            url = m.group(0).rstrip("/\"'>)")
             if not url.endswith(("/share", "/sharer", "/intent")):
                 socials[key] = url
     return socials
 
 
-def _audit_website_signals(final_url: str, raw_html: str, service_type: str, socials: dict[str, str]) -> tuple[list[str], list[str], int]:
-    """Compute real observed website/SEO/marketing signals and qualification gaps."""
+def _audit_website_signals(
+    final_url: str,
+    raw_html: str,
+    visible_text: str,
+    service_type: str,
+    socials: dict[str, str],
+    emails: list[str],
+    phones: list[str],
+) -> tuple[list[str], list[str], list[str], int, str]:
+    """Compute observed gaps, tech stack, buying-intent signals, score (0-99), and heat tier (hot/warm/cold)."""
     low = raw_html.lower()
+    vis_low = visible_text.lower()
     gaps: list[str] = []
     tech: list[str] = []
+    buying_signals: list[str] = []
 
     is_https = final_url.startswith("https://")
     if not is_https:
@@ -186,8 +194,6 @@ def _audit_website_signals(final_url: str, raw_html: str, service_type: str, soc
     if not has_viewport:
         gaps.append("Missing mobile viewport meta tag")
 
-    title_m = re.search(r"(?is)<title[^>]*>(.*?)</title>", raw_html)
-    title_txt = html.unescape(title_m.group(1)).strip() if title_m else ""
     meta_desc = _extract_meta(raw_html, "description") or ""
     has_h1 = bool(re.search(r"<h1[\s>]", low))
     has_schema = "application/ld+json" in low
@@ -230,134 +236,174 @@ def _audit_website_signals(final_url: str, raw_html: str, service_type: str, soc
     if has_meta_pixel:
         tech.append("Meta Pixel")
 
-    if not socials.get("instagram") and not socials.get("linkedin"):
-        gaps.append("No LinkedIn or Instagram links found on homepage")
+    # Buying Intent / Commercial Activity Signals observed directly on page
+    if any(k in vis_low for k in ("pricing", "plans", "packages", "get started")):
+        buying_signals.append("Active Pricing / Plans")
+    if any(k in vis_low for k in ("book a demo", "get a quote", "free consultation", "request a quote", "schedule a call")):
+        buying_signals.append("Lead-Capture CTA (Quote / Demo)")
+    if any(k in vis_low for k in ("add to cart", "shop now", "checkout", "free shipping")):
+        buying_signals.append("Active E-commerce Revenue")
+    if any(k in vis_low for k in ("careers", "we are hiring", "join our team", "open positions")):
+        buying_signals.append("Hiring / Expanding Team")
+    if emails:
+        buying_signals.append("Direct Email Available")
+    if phones:
+        buying_signals.append("Direct Phone / WhatsApp Available")
 
     svc_low = service_type.lower()
-    score = 50
+    score = 40
+    if emails:
+        score += 15
+    if phones:
+        score += 10
+    score += min(16, len(buying_signals) * 4)
+
     if any(k in svc_low for k in ("web", "design", "ui", "app")):
         if not is_https:
-            score += 20
+            score += 16
         if not has_viewport:
-            score += 20
+            score += 16
         if any(c in tech for c in ("Wix", "WordPress", "Squarespace")):
-            score += 10
+            score += 8
     elif "seo" in svc_low:
         if not meta_desc:
-            score += 20
+            score += 14
         if not has_h1:
-            score += 15
+            score += 10
         if not has_schema:
-            score += 15
+            score += 12
     elif any(k in svc_low for k in ("perf", "ads", "ppc", "marketing", "growth", "lead")):
         if not has_meta_pixel:
-            score += 20
+            score += 14
         if not has_gtm and not has_ga:
-            score += 20
-        if meta_desc:
-            score += 5
+            score += 14
     elif "social" in svc_low:
         if not socials.get("instagram"):
-            score += 15
+            score += 12
         if not has_og:
-            score += 15
+            score += 10
         if not has_meta_pixel:
             score += 10
     else:
-        score += min(35, len(gaps) * 6)
+        score += min(25, len(gaps) * 5)
 
-    if len(title_txt) > 0:
-        score = min(98, score)
-    return gaps[:6], tech[:5], min(98, max(25, score))
+    final_score = min(99, max(25, score))
+    if final_score >= 76 and (emails or phones) and len(gaps) >= 2:
+        heat_tier = "hot"
+    elif final_score >= 58:
+        heat_tier = "warm"
+    else:
+        heat_tier = "cold"
+
+    return gaps[:6], tech[:5], buying_signals[:5], final_score, heat_tier
+
+
+def _build_service_intent_terms(service_type: str) -> str:
+    svc = service_type.lower()
+    if any(k in svc for k in ("web", "design", "ui", "app")):
+        return "pricing services get a quote contact"
+    if "seo" in svc:
+        return "services blog locations contact"
+    if any(k in svc for k in ("perf", "ads", "ppc", "marketing", "growth", "lead")):
+        return "shop pricing book demo consultation"
+    if "social" in svc:
+        return "brand store instagram about contact"
+    return "pricing services book demo contact"
 
 
 async def _search_duckduckgo(client: httpx.AsyncClient, query: str, limit: int) -> list[dict[str, Any]]:
-    resp = await client.post(
-        "https://html.duckduckgo.com/html/",
-        data={"q": query},
-        headers={
-            "User-Agent": USER_AGENT,
-            "Content-Type": "application/x-www-form-urlencoded",
-        },
-    )
-    if resp.status_code >= 400:
-        return []
-    raw = resp.text
-    results: list[dict[str, Any]] = []
-    links = re.findall(
-        r'(?is)<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>(.*?)</a>',
-        raw,
-    )
-    snippets = re.findall(
-        r'(?is)<a[^>]+class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</a>|<div[^>]+class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</div>',
-        raw,
-    )
-    for idx, (href, raw_title) in enumerate(links):
-        url = html.unescape(href)
-        if "duckduckgo.com/l/?" in url:
-            qs = parse_qs(urlparse(url).query)
-            if "uddg" in qs:
-                url = unquote(qs["uddg"][0])
-        if not url.startswith("http"):
-            continue
-        snip_raw = ""
-        if idx < len(snippets):
-            snip_raw = snippets[idx][0] or snippets[idx][1] or ""
-        results.append(
-            {
-                "title": _clean_text(raw_title),
-                "url": url,
-                "snippet": _clean_text(snip_raw),
-                "source_engine": "DuckDuckGo Web Search",
-            }
+    try:
+        resp = await client.post(
+            "https://html.duckduckgo.com/html/",
+            data={"q": query},
+            headers={
+                "User-Agent": USER_AGENT,
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
         )
-        if len(results) >= limit:
-            break
-    return results
+        if resp.status_code >= 400:
+            return []
+        raw = resp.text
+        results: list[dict[str, Any]] = []
+        links = re.findall(
+            r'(?is)<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>(.*?)</a>',
+            raw,
+        )
+        snippets = re.findall(
+            r'(?is)<a[^>]+class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</a>|<div[^>]+class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</div>',
+            raw,
+        )
+        for idx, (href, raw_title) in enumerate(links):
+            url = html.unescape(href)
+            if "duckduckgo.com/l/?" in url:
+                qs = parse_qs(urlparse(url).query)
+                if "uddg" in qs:
+                    url = unquote(qs["uddg"][0])
+            if not url.startswith("http"):
+                continue
+            snip_raw = ""
+            if idx < len(snippets):
+                snip_raw = snippets[idx][0] or snippets[idx][1] or ""
+            results.append(
+                {
+                    "title": _clean_text(raw_title),
+                    "url": url,
+                    "snippet": _clean_text(snip_raw),
+                    "source_engine": "DuckDuckGo Web Search",
+                }
+            )
+            if len(results) >= limit:
+                break
+        return results
+    except Exception:
+        return []
 
 
-async def _search_exa(client: httpx.AsyncClient, query: str, limit: int) -> list[dict[str, Any]]:
-    resp = await client.post(
-        EXA_MCP_URL,
-        headers={
-            "Content-Type": "application/json",
-            "Accept": "application/json, text/event-stream",
-            "User-Agent": USER_AGENT,
-        },
-        json={
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {"name": "web_search_exa", "arguments": {"query": query, "numResults": limit}},
-        },
-    )
-    if resp.status_code >= 400:
-        return []
-    raw = resp.text
-    data_lines = [ln[5:].strip() for ln in raw.splitlines() if ln.startswith("data:")]
-    payload = json.loads(data_lines[-1] if data_lines else raw)
-    text_chunks = [c.get("text", "") for c in (payload.get("result") or {}).get("content", []) if c.get("type") == "text"]
-    joined = "\n".join(text_chunks)
-    items: list[dict[str, Any]] = []
-    for block in re.split(r"\n(?=Title: )", "\n" + joined.strip()):
-        block = block.strip()
-        if not block.startswith("Title:"):
-            continue
-        title_m = re.search(r"(?m)^Title:\s*(.+)$", block)
-        url_m = re.search(r"(?m)^URL:\s*(https?://\S+)", block)
-        if not url_m:
-            continue
-        items.append(
-            {
-                "title": title_m.group(1).strip() if title_m else url_m.group(1),
-                "url": url_m.group(1).strip(),
-                "snippet": block[:400],
-                "source_engine": "Exa Semantic Search",
-            }
+async def _search_exa(client: httpx.AsyncClient, query: str, limit: int, label: str = "Exa Semantic Search") -> list[dict[str, Any]]:
+    try:
+        resp = await client.post(
+            EXA_MCP_URL,
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+                "User-Agent": USER_AGENT,
+            },
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "web_search_exa", "arguments": {"query": query, "numResults": min(25, limit)}},
+            },
         )
-        if len(items) >= limit:
-            break
-    return items
+        if resp.status_code >= 400:
+            return []
+        raw = resp.text
+        data_lines = [ln[5:].strip() for ln in raw.splitlines() if ln.startswith("data:")]
+        payload = json.loads(data_lines[-1] if data_lines else raw)
+        text_chunks = [c.get("text", "") for c in (payload.get("result") or {}).get("content", []) if c.get("type") == "text"]
+        joined = "\n".join(text_chunks)
+        items: list[dict[str, Any]] = []
+        for block in re.split(r"\n(?=Title: )", "\n" + joined.strip()):
+            block = block.strip()
+            if not block.startswith("Title:"):
+                continue
+            title_m = re.search(r"(?m)^Title:\s*(.+)$", block)
+            url_m = re.search(r"(?m)^URL:\s*(https?://\S+)", block)
+            if not url_m:
+                continue
+            items.append(
+                {
+                    "title": title_m.group(1).strip() if title_m else url_m.group(1),
+                    "url": url_m.group(1).strip(),
+                    "snippet": block[:400],
+                    "source_engine": label,
+                }
+            )
+            if len(items) >= limit:
+                break
+        return items
+    except Exception:
+        return []
 
 
 async def _search_google_via_gemini(
@@ -375,20 +421,21 @@ async def _search_google_via_gemini(
     if not gemini_key:
         return [], [], "Gemini API key not configured for Google Search Grounding."
 
+    target_ask = min(35, max_results)
     prompt = (
-        f"Use Google Search to find {max_results} REAL businesses / potential B2B or B2C clients matching:\n"
+        f"Use Google Search to find {target_ask} REAL high-intent commercial businesses / potential clients matching:\n"
         f"- Industry: {industry}\n"
-        f"- Service we want to sell them: {service_type}\n"
+        f"- Service we want to pitch them: {service_type}\n"
         f"- Location / Market: {location}\n"
-        f"- Ideal client profile / keywords: {client_profile or 'active growing businesses with an online presence'}\n\n"
-        "IMPORTANT: Search for actual end businesses/brands in that industry (NOT agencies selling that service, and NOT listicle blog posts if direct company sites are available).\n"
-        "Return a concise JSON array ONLY with fields: name, website, reason_for_fit, location."
+        f"- Ideal client profile / keywords: {client_profile or 'active growing companies selling products/services with commercial intent'}\n\n"
+        "IMPORTANT: Return REAL direct company websites (NOT digital marketing agencies, NOT generic blog listicles).\n"
+        "Return a concise JSON array ONLY with keys: name, website, reason_for_fit, location."
     )
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model}:generateContent"
     body_payload = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "tools": [{"google_search": {}}],
-        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 2048},
+        "generationConfig": {"temperature": 0.25, "maxOutputTokens": 4096},
     }
     resp = await client.post(url, params={"key": gemini_key}, json=body_payload)
     if resp.status_code >= 400:
@@ -429,7 +476,7 @@ async def _search_google_via_gemini(
         resolved_url = uri
         if "grounding-api-redirect" in uri:
             try:
-                head_r = await client.get(uri, follow_redirects=True, timeout=8.0)
+                head_r = await client.get(uri, follow_redirects=True, timeout=6.0)
                 resolved_url = str(head_r.url)
             except Exception:
                 return None
@@ -442,11 +489,10 @@ async def _search_google_via_gemini(
             "source_engine": "Google Search (Gemini Grounding)",
         }
 
-    resolved_list = await asyncio.gather(*(resolve_chunk(c) for c in chunks[: max_results * 2]))
+    resolved_list = await asyncio.gather(*(resolve_chunk(c) for c in chunks[: target_ask * 2]))
     out = [r for r in resolved_list if r]
-    # Also include any structured websites returned if chunks had fewer
     for dom, (nm, rsn) in reason_by_domain.items():
-        if len(out) >= max_results:
+        if len(out) >= target_ask:
             break
         if all(dom not in r["url"] for r in out):
             out.append(
@@ -457,105 +503,10 @@ async def _search_google_via_gemini(
                     "source_engine": "Google Search (Gemini Grounding)",
                 }
             )
-    return out[:max_results], search_queries, None
+    return out[:target_ask], search_queries, None
 
 
-async def _enrich_lead_candidate(client: httpx.AsyncClient, cand: dict[str, Any], service_type: str) -> dict[str, Any] | None:
-    url = cand["url"]
-    if not is_safe_public_url(url):
-        return None
-    parsed = urlparse(url)
-    host = (parsed.hostname or "").lower().lstrip("www.")
-    is_aggregator = any(agg in host for agg in AGGREGATOR_HOSTS)
-
-    emails: list[str] = []
-    phones: list[str] = []
-    socials: dict[str, str] = {}
-    description = cand.get("snippet") or ""
-    company_name = cand.get("title") or host
-    gaps: list[str] = []
-    tech: list[str] = []
-    fit_score = 45
-    scrape_status = "snippet_only"
-    final_url = url
-
-    # Normalize deep blog links on company domains to keep contact scraping accurate on root + landing page
-    try:
-        resp = await client.get(
-            url,
-            headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml"},
-            follow_redirects=True,
-            timeout=9.0,
-        )
-        final_url = str(resp.url)
-        if resp.status_code < 400 and "text/html" in (resp.headers.get("content-type") or "").lower():
-            raw_html = resp.text[:350000]
-            visible = _clean_text(raw_html)
-            page_title_m = re.search(r"(?is)<title[^>]*>(.*?)</title>", raw_html)
-            site_name = _extract_meta(raw_html, "og:site_name")
-            if site_name and len(site_name) < 60:
-                company_name = site_name
-            elif page_title_m and (not company_name or len(company_name) < 3):
-                company_name = _clean_text(page_title_m.group(1)).split("|")[0].split("—")[0].strip()[:70]
-
-            meta_desc = _extract_meta(raw_html, "description")
-            if meta_desc:
-                description = meta_desc
-            emails = _extract_emails(raw_html, visible)
-            phones = _extract_phones(raw_html, visible)
-            socials = _extract_socials(raw_html)
-
-            # Check /contact page if homepage has no email and it's a direct company domain
-            if not emails and not is_aggregator and host not in ("linkedin.com", "instagram.com", "facebook.com"):
-                base_root = f"{urlparse(final_url).scheme}://{urlparse(final_url).netloc}"
-                for path_suffix in ("/contact", "/contact-us"):
-                    contact_url = urljoin(base_root, path_suffix)
-                    if contact_url == final_url:
-                        continue
-                    try:
-                        c_resp = await client.get(
-                            contact_url,
-                            headers={"User-Agent": USER_AGENT},
-                            follow_redirects=True,
-                            timeout=6.0,
-                        )
-                        if c_resp.status_code < 400 and "text/html" in (c_resp.headers.get("content-type") or "").lower():
-                            c_html = c_resp.text[:200000]
-                            c_vis = _clean_text(c_html)
-                            emails.extend(e for e in _extract_emails(c_html, c_vis) if e not in emails)
-                            phones.extend(p for p in _extract_phones(c_html, c_vis) if p not in phones)
-                            if emails:
-                                break
-                    except Exception:
-                        pass
-
-            if not is_aggregator and host not in ("linkedin.com", "instagram.com"):
-                gaps, tech, fit_score = _audit_website_signals(final_url, raw_html, service_type, socials)
-            else:
-                fit_score = 60
-                gaps = ["Directory / Social listing — verify company domain directly"]
-            scrape_status = "scraped"
-    except Exception as exc:
-        scrape_status = f"unreachable ({type(exc).__name__})"
-
-    return {
-        "company_name": company_name[:90] if company_name else host,
-        "domain": host,
-        "website": final_url,
-        "description": description[:320],
-        "emails": emails[:5],
-        "phones": phones[:3],
-        "socials": socials,
-        "gaps": gaps,
-        "tech_stack": tech,
-        "fit_score": fit_score,
-        "source_engine": cand.get("source_engine", "Web Search"),
-        "scrape_status": scrape_status,
-        "scraped_at": utc_now(),
-    }
-
-
-async def run_realtime_lead_scrape(
+async def discover_lead_candidates(
     *,
     industry: str,
     service_type: str,
@@ -563,10 +514,11 @@ async def run_realtime_lead_scrape(
     client_profile: str = "",
     sources: list[str] | None = None,
     engine: str = "auto",
-    max_results: int = 12,
+    max_results: int = 25,
 ) -> dict[str, Any]:
-    """Discover real-time leads via Google Search (Gemini Grounding) + Live Web Search, then scrape contacts & audit gaps."""
+    """Discover up to 100 unique domain candidates across Google Search (Gemini), Exa, and DuckDuckGo using buying-intent queries."""
     sources = sources or ["web"]
+    max_results = max(3, min(100, int(max_results)))
     cfg = get_ai_config()
     gemini_key = cfg.get("gemini_api_key", "")
     gemini_model = cfg.get("gemini_model", "gemini-2.5-flash")
@@ -577,6 +529,7 @@ async def run_realtime_lead_scrape(
 
     loc_part = "" if location.strip().lower() in ("", "global", "worldwide", "all") else f" {location.strip()}"
     profile_part = f" {client_profile.strip()}" if client_profile.strip() else ""
+    intent_terms = _build_service_intent_terms(service_type)
 
     async with httpx.AsyncClient(timeout=25.0, follow_redirects=True) as client:
         use_gemini = engine in ("auto", "google_gemini") and bool(gemini_key)
@@ -599,62 +552,215 @@ async def run_realtime_lead_scrape(
             if g_err:
                 notes.append(g_err)
 
-        # Build live Google-style web queries across requested internet surfaces
         if engine != "google_gemini" or len(raw_candidates) < max_results:
             search_jobs = []
-            per_source = max(4, (max_results // max(1, len(sources))) + 2)
+            per_q = 25 if max_results >= 40 else 15
             if "web" in sources:
-                q_web = f"{industry}{loc_part}{profile_part} official website contact"
-                queries_used.append(q_web)
-                search_jobs.append(_search_duckduckgo(client, q_web, per_source))
-                search_jobs.append(_search_exa(client, f"{industry}{loc_part}{profile_part} company services", per_source))
+                q_variants = [
+                    f"{industry}{loc_part}{profile_part} official website contact",
+                    f"{industry}{loc_part}{profile_part} {intent_terms}",
+                    f"{industry}{loc_part} pricing OR book demo OR get quote",
+                    f"best {industry} companies brands{loc_part}{profile_part}",
+                ]
+                for idx, q in enumerate(q_variants):
+                    queries_used.append(q)
+                    search_jobs.append(_search_exa(client, q, per_q))
+                    if idx < 2:
+                        search_jobs.append(_search_duckduckgo(client, q, per_q))
+
             if "linkedin" in sources:
                 q_li = f"site:linkedin.com/company {industry}{loc_part}{profile_part}"
                 queries_used.append(q_li)
-                search_jobs.append(_search_exa(client, q_li, per_source))
+                search_jobs.append(_search_exa(client, q_li, per_q, label="Exa (LinkedIn)"))
+
             if "instagram" in sources:
-                q_ig = f"site:instagram.com {industry}{loc_part}{profile_part}"
+                q_ig = f"site:instagram.com {industry}{loc_part}{profile_part} shop OR services"
                 queries_used.append(q_ig)
-                search_jobs.append(_search_exa(client, q_ig, per_source))
+                search_jobs.append(_search_exa(client, q_ig, per_q, label="Exa (Instagram)"))
+
             if "directories" in sources:
-                q_dir = f"{industry}{loc_part} directory clutch OR goodfirms OR yelp"
+                q_dir = f"{industry}{loc_part} directory clutch OR goodfirms OR yelp OR g2"
                 queries_used.append(q_dir)
-                search_jobs.append(_search_duckduckgo(client, q_dir, per_source))
+                search_jobs.append(_search_duckduckgo(client, q_dir, per_q))
 
             batches = await asyncio.gather(*search_jobs, return_exceptions=True)
             for batch in batches:
                 if isinstance(batch, list):
                     raw_candidates.extend(batch)
 
-        # Deduplicate by domain
-        deduped: list[dict[str, Any]] = []
-        seen_domains: set[str] = set()
-        for c in raw_candidates:
-            dom = (urlparse(c["url"]).hostname or "").lower().lstrip("www.")
-            if not dom or dom in seen_domains:
-                continue
-            seen_domains.add(dom)
-            deduped.append(c)
-            if len(deduped) >= max_results:
-                break
-
-        sem = asyncio.Semaphore(5)
-
-        async def _guarded_enrich(cand: dict[str, Any]):
-            async with sem:
-                return await _enrich_lead_candidate(client, cand, service_type)
-
-        enriched_raw = await asyncio.gather(*(_guarded_enrich(c) for c in deduped))
-        leads = [item for item in enriched_raw if item is not None]
-        leads.sort(key=lambda x: (1 if x["emails"] else 0, x["fit_score"]), reverse=True)
+    deduped: list[dict[str, Any]] = []
+    seen_domains: set[str] = set()
+    for c in raw_candidates:
+        url = str(c.get("url") or "")
+        if not is_safe_public_url(url):
+            continue
+        dom = (urlparse(url).hostname or "").lower().lstrip("www.")
+        if not dom or dom in seen_domains:
+            continue
+        seen_domains.add(dom)
+        deduped.append(c)
+        if len(deduped) >= max_results:
+            break
 
     return {
         "industry": industry,
         "service_type": service_type,
         "location": location,
-        "engine_used": "Google Search (Gemini) + Live Scraper" if use_gemini else "Live Web Search (DuckDuckGo + Exa) + Live Scraper",
+        "engine_used": "Google Search (Gemini) + Multi-Query Intent Search" if use_gemini else "Multi-Query Intent Search (Exa + DuckDuckGo)",
         "queries_executed": list(dict.fromkeys(queries_used)),
         "notes": notes,
+        "candidates": deduped,
+        "total_discovered": len(deduped),
+    }
+
+
+async def _enrich_lead_candidate(client: httpx.AsyncClient, cand: dict[str, Any], service_type: str) -> dict[str, Any] | None:
+    url = cand["url"]
+    if not is_safe_public_url(url):
+        return None
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower().lstrip("www.")
+    is_aggregator = any(agg in host for agg in AGGREGATOR_HOSTS)
+
+    emails: list[str] = []
+    phones: list[str] = []
+    socials: dict[str, str] = {}
+    description = cand.get("snippet") or ""
+    company_name = cand.get("title") or host
+    gaps: list[str] = []
+    tech: list[str] = []
+    buying_signals: list[str] = []
+    fit_score = 45
+    heat_tier = "warm"
+    scrape_status = "snippet_only"
+    final_url = url
+
+    try:
+        resp = await client.get(
+            url,
+            headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml"},
+            follow_redirects=True,
+            timeout=6.5,
+        )
+        final_url = str(resp.url)
+        if resp.status_code < 400 and "text/html" in (resp.headers.get("content-type") or "").lower():
+            raw_html = resp.text[:280000]
+            visible = _clean_text(raw_html)
+            page_title_m = re.search(r"(?is)<title[^>]*>(.*?)</title>", raw_html)
+            site_name = _extract_meta(raw_html, "og:site_name")
+            if site_name and len(site_name) < 60:
+                company_name = site_name
+            elif page_title_m and (not company_name or len(company_name) < 3):
+                company_name = _clean_text(page_title_m.group(1)).split("|")[0].split("—")[0].strip()[:70]
+
+            meta_desc = _extract_meta(raw_html, "description")
+            if meta_desc:
+                description = meta_desc
+            emails = _extract_emails(raw_html, visible)
+            phones = _extract_phones(raw_html, visible)
+            socials = _extract_socials(raw_html)
+
+            if not emails and not is_aggregator and host not in ("linkedin.com", "instagram.com", "facebook.com"):
+                base_root = f"{urlparse(final_url).scheme}://{urlparse(final_url).netloc}"
+                for path_suffix in ("/contact", "/contact-us"):
+                    contact_url = urljoin(base_root, path_suffix)
+                    if contact_url == final_url:
+                        continue
+                    try:
+                        c_resp = await client.get(
+                            contact_url,
+                            headers={"User-Agent": USER_AGENT},
+                            follow_redirects=True,
+                            timeout=4.5,
+                        )
+                        if c_resp.status_code < 400 and "text/html" in (c_resp.headers.get("content-type") or "").lower():
+                            c_html = c_resp.text[:180000]
+                            c_vis = _clean_text(c_html)
+                            emails.extend(e for e in _extract_emails(c_html, c_vis) if e not in emails)
+                            phones.extend(p for p in _extract_phones(c_html, c_vis) if p not in phones)
+                            if emails:
+                                break
+                    except Exception:
+                        pass
+
+            if not is_aggregator and host not in ("linkedin.com", "instagram.com"):
+                gaps, tech, buying_signals, fit_score, heat_tier = _audit_website_signals(
+                    final_url, raw_html, visible, service_type, socials, emails, phones
+                )
+            else:
+                fit_score = 52
+                heat_tier = "cold"
+                gaps = ["Directory / Social listing — verify company domain directly"]
+            scrape_status = "scraped"
+    except Exception as exc:
+        heat_tier = "cold"
+        scrape_status = f"unreachable ({type(exc).__name__})"
+
+    return {
+        "company_name": company_name[:90] if company_name else host,
+        "domain": host,
+        "website": final_url,
+        "description": description[:320],
+        "emails": emails[:5],
+        "phones": phones[:3],
+        "socials": socials,
+        "gaps": gaps,
+        "tech_stack": tech,
+        "buying_signals": buying_signals,
+        "fit_score": fit_score,
+        "heat_tier": heat_tier,
+        "source_engine": cand.get("source_engine", "Web Search"),
+        "scrape_status": scrape_status,
+        "scraped_at": utc_now(),
+    }
+
+
+async def enrich_lead_batch(candidates: list[dict[str, Any]], service_type: str) -> list[dict[str, Any]]:
+    """Scrape contact info, buying-intent signals, and gaps for a batch of candidate URLs concurrently."""
+    if not candidates:
+        return []
+    sem = asyncio.Semaphore(10)
+    async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
+
+        async def _guarded(c: dict[str, Any]):
+            async with sem:
+                return await _enrich_lead_candidate(client, c, service_type)
+
+        rows = await asyncio.gather(*(_guarded(c) for c in candidates[:100]))
+    leads = [r for r in rows if r is not None]
+    leads.sort(key=lambda x: (1 if x["emails"] else 0, x["fit_score"]), reverse=True)
+    return leads
+
+
+async def run_realtime_lead_scrape(
+    *,
+    industry: str,
+    service_type: str,
+    location: str = "Global",
+    client_profile: str = "",
+    sources: list[str] | None = None,
+    engine: str = "auto",
+    max_results: int = 25,
+) -> dict[str, Any]:
+    """Single-call discovery + enrichment up to 100 leads."""
+    disc = await discover_lead_candidates(
+        industry=industry,
+        service_type=service_type,
+        location=location,
+        client_profile=client_profile,
+        sources=sources,
+        engine=engine,
+        max_results=max_results,
+    )
+    leads = await enrich_lead_batch(disc["candidates"], service_type)
+    leads.sort(key=lambda x: (1 if x["heat_tier"] == "hot" else 0, 1 if x["emails"] else 0, x["fit_score"]), reverse=True)
+    return {
+        "industry": industry,
+        "service_type": service_type,
+        "location": location,
+        "engine_used": f"{disc['engine_used']} + Live Scraper",
+        "queries_executed": disc["queries_executed"],
+        "notes": disc["notes"],
         "total_leads": len(leads),
         "leads": leads,
         "scraped_at": utc_now(),

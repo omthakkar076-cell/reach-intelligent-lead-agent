@@ -218,10 +218,30 @@ export interface ScrapedLead {
   socials: Record<string, string>;
   gaps: string[];
   tech_stack: string[];
+  buying_signals?: string[];
   fit_score: number;
+  heat_tier?: "hot" | "warm" | "cold";
   source_engine: string;
   scrape_status: string;
   scraped_at: string;
+}
+
+export interface LeadCandidate {
+  title: string;
+  url: string;
+  snippet: string;
+  source_engine: string;
+}
+
+export interface LeadDiscoverResponse {
+  industry: string;
+  service_type: string;
+  location: string;
+  engine_used: string;
+  queries_executed: string[];
+  notes: string[];
+  candidates: LeadCandidate[];
+  total_discovered: number;
 }
 
 export interface LeadScrapeResponse {
@@ -234,4 +254,44 @@ export interface LeadScrapeResponse {
   total_leads: number;
   leads: ScrapedLead[];
   scraped_at: string;
+}
+
+export interface OutreachConfig {
+  email_mode: "none" | "resend" | "smtp" | "webhook";
+  resend_api_key?: string;
+  from_email?: string;
+  smtp_host?: string;
+  smtp_port?: number;
+  smtp_user?: string;
+  smtp_password?: string;
+  email_webhook_url?: string;
+  whatsapp_mode: "none" | "whatsapp_cloud" | "webhook";
+  whatsapp_token?: string;
+  whatsapp_phone_id?: string;
+  whatsapp_webhook_url?: string;
+}
+
+export interface OutreachChannelResult {
+  channel: "email" | "whatsapp";
+  configured: boolean;
+  mode: string;
+  sent_count: number;
+  failed_count: number;
+  skipped_count: number;
+  message: string;
+  results: Array<{
+    company_name: string;
+    target: string | null;
+    status: "sent" | "failed" | "skipped";
+    detail: string;
+  }>;
+}
+
+export interface OutreachCampaignResponse {
+  triggered_at: string;
+  total_selected: number;
+  channels: {
+    email?: OutreachChannelResult;
+    whatsapp?: OutreachChannelResult;
+  };
 }

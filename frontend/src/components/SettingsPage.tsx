@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { CheckCircle2, ExternalLink, Globe, KeyRound, Loader2, Moon, Save, Sparkles, Sun } from "lucide-react";
-import { api, getApiBaseUrl, getLocalAiConfig, setApiBaseUrl } from "../api";
-import type { AppSettings } from "../types";
+import { CheckCircle2, ExternalLink, Globe, KeyRound, Loader2, Mail, MessageCircle, Moon, Save, Sparkles, Sun } from "lucide-react";
+import { api, getApiBaseUrl, getLocalAiConfig, getOutreachConfig, saveOutreachConfig, setApiBaseUrl } from "../api";
+import type { AppSettings, OutreachConfig } from "../types";
 
 export function SettingsPage({
   theme,
@@ -23,6 +23,19 @@ export function SettingsPage({
   const [openaiKey, setOpenaiKey] = useState(savedLocal.openai_api_key || "");
   const [openaiBaseUrl, setOpenaiBaseUrl] = useState(savedLocal.openai_base_url || "https://api.openai.com/v1");
   const [openaiModel, setOpenaiModel] = useState(savedLocal.openai_model || "gpt-4o-mini");
+  const savedOutreach = getOutreachConfig();
+  const [emailMode, setEmailMode] = useState<OutreachConfig["email_mode"]>(savedOutreach.email_mode || "none");
+  const [resendKey, setResendKey] = useState(savedOutreach.resend_api_key || "");
+  const [fromEmail, setFromEmail] = useState(savedOutreach.from_email || "");
+  const [smtpHost, setSmtpHost] = useState(savedOutreach.smtp_host || "");
+  const [smtpPort, setSmtpPort] = useState(String(savedOutreach.smtp_port || 587));
+  const [smtpUser, setSmtpUser] = useState(savedOutreach.smtp_user || "");
+  const [smtpPass, setSmtpPass] = useState(savedOutreach.smtp_password || "");
+  const [emailWebhook, setEmailWebhook] = useState(savedOutreach.email_webhook_url || "");
+  const [waMode, setWaMode] = useState<OutreachConfig["whatsapp_mode"]>(savedOutreach.whatsapp_mode || "none");
+  const [waToken, setWaToken] = useState(savedOutreach.whatsapp_token || "");
+  const [waPhoneId, setWaPhoneId] = useState(savedOutreach.whatsapp_phone_id || "");
+  const [waWebhook, setWaWebhook] = useState(savedOutreach.whatsapp_webhook_url || "");
   const [defaultMax, setDefaultMax] = useState(5);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -87,6 +100,20 @@ export function SettingsPage({
     setSavedNotice(false);
     try {
       setApiBaseUrl(apiBase);
+      saveOutreachConfig({
+        email_mode: emailMode,
+        resend_api_key: resendKey.trim() || undefined,
+        from_email: fromEmail.trim() || undefined,
+        smtp_host: smtpHost.trim() || undefined,
+        smtp_port: Number(smtpPort) || 587,
+        smtp_user: smtpUser.trim() || undefined,
+        smtp_password: smtpPass.trim() || undefined,
+        email_webhook_url: emailWebhook.trim() || undefined,
+        whatsapp_mode: waMode,
+        whatsapp_token: waToken.trim() || undefined,
+        whatsapp_phone_id: waPhoneId.trim() || undefined,
+        whatsapp_webhook_url: waWebhook.trim() || undefined,
+      });
       const updated = await api.updateSettings({
         ai_provider: provider,
         gemini_api_key: geminiKey.trim() || undefined,
@@ -322,6 +349,133 @@ export function SettingsPage({
               </div>
             </div>
           )}
+        </div>
+
+        <hr className="border-zinc-200 dark:border-zinc-800" />
+
+        {/* Email & WhatsApp Automation */}
+        <div className="space-y-4">
+          <div className="flex items-center gap-2 text-sm font-semibold">
+            <Mail className="h-4 w-4 text-emerald-400" />
+            Outreach Automation (1-Click Bulk Email & WhatsApp Marketing)
+          </div>
+
+          <div className="grid gap-4 md:grid-cols-2">
+            {/* Email Provider */}
+            <div className="space-y-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/50 dark:bg-zinc-950/50 p-3.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold">Email Marketing Channel</span>
+                <select
+                  value={emailMode}
+                  onChange={(e) => setEmailMode(e.target.value as OutreachConfig["email_mode"])}
+                  className="rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1 text-xs outline-none"
+                >
+                  <option value="none">Manual Mailto / CSV Export</option>
+                  <option value="resend">Resend API (Free 3k/mo)</option>
+                  <option value="webhook">Webhook (n8n / Zapier / Make)</option>
+                  <option value="smtp">SMTP Server (Local PC Mode)</option>
+                </select>
+              </div>
+              {emailMode === "resend" && (
+                <div className="space-y-2 pt-1">
+                  <input
+                    type="password"
+                    value={resendKey}
+                    onChange={(e) => setResendKey(e.target.value)}
+                    placeholder="Resend API Key (re_...)"
+                    className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-1.5 text-xs outline-none"
+                  />
+                  <input
+                    value={fromEmail}
+                    onChange={(e) => setFromEmail(e.target.value)}
+                    placeholder="From Email (e.g. Alex <alex@yourdomain.com>)"
+                    className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-1.5 text-xs outline-none"
+                  />
+                </div>
+              )}
+              {emailMode === "webhook" && (
+                <input
+                  value={emailWebhook}
+                  onChange={(e) => setEmailWebhook(e.target.value)}
+                  placeholder="https://hooks.zapier.com/... or n8n webhook URL"
+                  className="mt-1 w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-1.5 text-xs outline-none"
+                />
+              )}
+              {emailMode === "smtp" && (
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <input
+                    value={smtpHost}
+                    onChange={(e) => setSmtpHost(e.target.value)}
+                    placeholder="smtp.gmail.com"
+                    className="rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-2.5 py-1.5 text-xs"
+                  />
+                  <input
+                    value={smtpPort}
+                    onChange={(e) => setSmtpPort(e.target.value)}
+                    placeholder="587"
+                    className="rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-2.5 py-1.5 text-xs"
+                  />
+                  <input
+                    value={smtpUser}
+                    onChange={(e) => setSmtpUser(e.target.value)}
+                    placeholder="SMTP username"
+                    className="rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-2.5 py-1.5 text-xs"
+                  />
+                  <input
+                    type="password"
+                    value={smtpPass}
+                    onChange={(e) => setSmtpPass(e.target.value)}
+                    placeholder="SMTP app password"
+                    className="rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* WhatsApp Provider */}
+            <div className="space-y-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/50 dark:bg-zinc-950/50 p-3.5">
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold">
+                  <MessageCircle className="h-3.5 w-3.5 text-emerald-400" />
+                  WhatsApp Marketing Channel
+                </span>
+                <select
+                  value={waMode}
+                  onChange={(e) => setWaMode(e.target.value as OutreachConfig["whatsapp_mode"])}
+                  className="rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1 text-xs outline-none"
+                >
+                  <option value="none">WhatsApp Web 1-Click Queue</option>
+                  <option value="whatsapp_cloud">Meta WhatsApp Cloud API</option>
+                  <option value="webhook">Webhook (n8n / Make / WATI)</option>
+                </select>
+              </div>
+              {waMode === "whatsapp_cloud" && (
+                <div className="space-y-2 pt-1">
+                  <input
+                    value={waPhoneId}
+                    onChange={(e) => setWaPhoneId(e.target.value)}
+                    placeholder="WhatsApp Phone Number ID"
+                    className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-1.5 text-xs outline-none"
+                  />
+                  <input
+                    type="password"
+                    value={waToken}
+                    onChange={(e) => setWaToken(e.target.value)}
+                    placeholder="Meta Graph API Access Token"
+                    className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-1.5 text-xs outline-none"
+                  />
+                </div>
+              )}
+              {waMode === "webhook" && (
+                <input
+                  value={waWebhook}
+                  onChange={(e) => setWaWebhook(e.target.value)}
+                  placeholder="https://... (n8n / Make / WATI / Twilio webhook)"
+                  className="mt-1 w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-1.5 text-xs outline-none"
+                />
+              )}
+            </div>
+          </div>
         </div>
 
         <hr className="border-zinc-200 dark:border-zinc-800" />

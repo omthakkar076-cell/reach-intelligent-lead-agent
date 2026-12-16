@@ -20,7 +20,8 @@ from .ai_provider import chat_with_research_context, get_public_ai_status, test_
 from .config import APP_HOST, APP_PORT, FRONTEND_DIST_DIR, resolve_agent_reach_bin
 from .db import get_conn, get_setting, init_db, json_dumps, set_setting, utc_now
 from .exporter import export_json, export_markdown, export_pdf
-from .lead_scraper import generate_lead_pitch, run_realtime_lead_scrape
+from .lead_scraper import discover_lead_candidates, enrich_lead_batch, generate_lead_pitch, run_realtime_lead_scrape
+from .outreach import trigger_outreach_campaign
 from .reach_runner import ALLOWED_CHANNELS, build_channel_command, run_agent_reach
 from .research_engine import execute_research_task, subscribe_task, unsubscribe_task
 
@@ -103,7 +104,22 @@ class LeadScrapeRequest(BaseModel):
     client_profile: str = Field(default="", max_length=300)
     sources: list[str] = Field(default_factory=lambda: ["web"])
     engine: Literal["auto", "google_gemini", "live_web"] = "auto"
-    max_results: int = Field(default=12, ge=3, le=25)
+    max_results: int = Field(default=25, ge=3, le=100)
+
+
+class LeadEnrichBatchRequest(BaseModel):
+    candidates: list[dict[str, Any]]
+    service_type: str = Field(..., min_length=2, max_length=200)
+
+
+class OutreachTriggerRequest(BaseModel):
+    leads: list[dict[str, Any]] = Field(..., min_length=1, max_length=100)
+    channels: list[Literal["email", "whatsapp"]] = Field(..., min_length=1)
+    service_type: str = Field(..., min_length=2, max_length=200)
+    email_subject: str = Field(default="Quick {{service_type}} audit for {{company_name}}")
+    email_body: str = Field(default="")
+    whatsapp_message: str = Field(default="")
+    outreach_config: dict[str, Any] | None = None
 
 
 class LeadPitchRequest(BaseModel):
@@ -656,6 +672,25 @@ async def fetch_web_page(req: DirectToolRequest) -> dict[str, Any]:
     return res.data
 
 
+@app.post("/api/leads/discover")
+async def discover_leads_route(req: LeadScrapeRequest) -> dict[str, Any]:
+    return await discover_lead_candidates(
+        industry=req.industry.strip(),
+        service_type=req.service_type.strip(),
+        location=req.location.strip() or "Global",
+        client_profile=req.client_profile.strip(),
+        sources=req.sources,
+        engine=req.engine,
+        max_results=req.max_results,
+    )
+
+
+@app.post("/api/leads/enrich-batch")
+async def enrich_leads_batch_route(req: LeadEnrichBatchRequest) -> dict[str, Any]:
+    leads = await enrich_lead_batch(req.candidates, req.service_type.strip())
+    return {"leads": leads, "count": len(leads)}
+
+
 @app.post("/api/leads/scrape")
 async def scrape_leads_route(req: LeadScrapeRequest) -> dict[str, Any]:
     return await run_realtime_lead_scrape(
@@ -666,6 +701,27 @@ async def scrape_leads_route(req: LeadScrapeRequest) -> dict[str, Any]:
         sources=req.sources,
         engine=req.engine,
         max_results=req.max_results,
+    )
+
+
+@app.post("/api/outreach/trigger")
+async def outreach_trigger_route(req: OutreachTriggerRequest, request: Request) -> dict[str, Any]:
+    header_cfg = None
+    raw_hdr = request.headers.get("x-outreach-config")
+    if raw_hdr:
+        try:
+            header_cfg = json.loads(raw_hdr)
+        except Exception:
+            header_cfg = None
+    merged_cfg = {**(header_cfg or {}), **(req.outreach_config or {})} or None
+    return await trigger_outreach_campaign(
+        leads=req.leads,
+        channels=list(req.channels),
+        service_type=req.service_type.strip(),
+        email_subject=req.email_subject,
+        email_body=req.email_body,
+        whatsapp_message=req.whatsapp_message,
+        override_cfg=merged_cfg,
     )
 
 

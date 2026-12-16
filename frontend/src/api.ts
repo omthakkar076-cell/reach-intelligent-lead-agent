@@ -1,8 +1,12 @@
 import type {
   AppSettings,
   ChannelInfo,
+  LeadCandidate,
+  LeadDiscoverResponse,
   LeadScrapeResponse,
   LeadSearchEngine,
+  OutreachCampaignResponse,
+  OutreachConfig,
   OverviewResponse,
   ReportData,
   ResearchDepth,
@@ -13,7 +17,27 @@ import type {
 
 const CLOUD_BUNDLES_KEY = "reach_cloud_bundles_v1";
 const AI_CONFIG_KEY = "reach_ai_config_v1";
+const OUTREACH_CONFIG_KEY = "reach_outreach_config_v1";
 let runtimeMode: "local" | "vercel-cloud" = "local";
+
+export function getOutreachConfig(): OutreachConfig {
+  if (typeof window === "undefined") return { email_mode: "none", whatsapp_mode: "none" };
+  try {
+    const raw = localStorage.getItem(OUTREACH_CONFIG_KEY);
+    return raw ? JSON.parse(raw) : { email_mode: "none", whatsapp_mode: "none" };
+  } catch {
+    return { email_mode: "none", whatsapp_mode: "none" };
+  }
+}
+
+export function saveOutreachConfig(patch: Partial<OutreachConfig>): OutreachConfig {
+  const cur = getOutreachConfig();
+  const next: OutreachConfig = { ...cur, ...patch };
+  if (typeof window !== "undefined") {
+    localStorage.setItem(OUTREACH_CONFIG_KEY, JSON.stringify(next));
+  }
+  return next;
+}
 
 export interface LocalAiConfig {
   provider: "gemini" | "anthropic" | "openai_compatible";
@@ -93,12 +117,14 @@ export function apiUrl(path: string): string {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const aiCfg = getLocalAiConfig();
+  const outreachCfg = getOutreachConfig();
   let res: Response;
   try {
     res = await fetch(apiUrl(path), {
       headers: {
         "Content-Type": "application/json",
         "X-Ai-Config": JSON.stringify(aiCfg),
+        "X-Outreach-Config": JSON.stringify(outreachCfg),
         ...(init?.headers || {}),
       },
       ...init,
@@ -366,6 +392,26 @@ export const api = {
   },
   testAI: () => request<{ ok: boolean; provider: string; message: string }>("/api/settings/test-ai", { method: "POST" }),
 
+  discoverLeads: (payload: {
+    industry: string;
+    service_type: string;
+    location: string;
+    client_profile: string;
+    sources: string[];
+    engine: LeadSearchEngine;
+    max_results: number;
+  }) =>
+    request<LeadDiscoverResponse>("/api/leads/discover", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  enrichLeadBatch: (candidates: LeadCandidate[], service_type: string) =>
+    request<{ leads: ScrapedLead[]; count: number }>("/api/leads/enrich-batch", {
+      method: "POST",
+      body: JSON.stringify({ candidates, service_type }),
+    }),
+
   scrapeLeads: (payload: {
     industry: string;
     service_type: string;
@@ -384,5 +430,18 @@ export const api = {
     request<{ pitch: string; provider: string }>("/api/leads/pitch", {
       method: "POST",
       body: JSON.stringify({ lead, service_type }),
+    }),
+
+  triggerOutreachCampaign: (payload: {
+    leads: ScrapedLead[];
+    channels: Array<"email" | "whatsapp">;
+    service_type: string;
+    email_subject: string;
+    email_body: string;
+    whatsapp_message: string;
+  }) =>
+    request<OutreachCampaignResponse>("/api/outreach/trigger", {
+      method: "POST",
+      body: JSON.stringify({ ...payload, outreach_config: getOutreachConfig() }),
     }),
 };
