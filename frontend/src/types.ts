@@ -329,6 +329,9 @@ export interface OutreachStatusResponse {
 export interface SocialGoals {
   brand_name: string;
   niche: string;
+  brand_stage?: string;
+  what_we_do?: string;
+  real_proof_points?: string;
   target_audience: string;
   voice_persona: string;
   brand_primary_hex: string;
@@ -415,6 +418,32 @@ export interface SocialCreative {
     footer?: string;
   };
   gemini_image_prompt: string;
+  production_kit?: {
+    design_theme?: "dark_editorial" | "glass_indigo" | "warm_editorial";
+    generated_at?: string;
+    ai_provider?: string;
+    carousel_slides?: Array<{
+      slide_no: number;
+      role: string;
+      kicker: string;
+      headline: string;
+      body: string;
+      highlight_chip?: string;
+    }>;
+    video_script?: {
+      duration_seconds?: number;
+      music_vibe?: string;
+      cover_title?: string;
+      scenes?: Array<{
+        timecode: string;
+        beat: string;
+        spoken_line: string;
+        on_screen_text: string;
+        camera_shot: string;
+        broll_cue: string;
+      }>;
+    };
+  };
   trend_source_url?: string;
   trend_topic?: string;
   best_post_time_label?: string;

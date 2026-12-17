@@ -155,6 +155,9 @@ def init_db() -> None:
                     id INTEGER PRIMARY KEY CHECK (id = 1),
                     brand_name TEXT NOT NULL,
                     niche TEXT NOT NULL,
+                    brand_stage TEXT NOT NULL DEFAULT 'Early-Stage Startup',
+                    what_we_do TEXT NOT NULL DEFAULT '',
+                    real_proof_points TEXT NOT NULL DEFAULT '',
                     target_audience TEXT NOT NULL,
                     voice_persona TEXT NOT NULL,
                     brand_primary_hex TEXT NOT NULL,
@@ -204,6 +207,7 @@ def init_db() -> None:
                     score_breakdown_json TEXT NOT NULL,
                     graphic_brief_json TEXT NOT NULL,
                     gemini_image_prompt TEXT NOT NULL,
+                    production_kit_json TEXT NOT NULL DEFAULT '{}',
                     trend_source_url TEXT,
                     trend_topic TEXT,
                     best_post_time_label TEXT,
@@ -215,6 +219,17 @@ def init_db() -> None:
                 );
                 """
             )
+            # Safe schema migrations for existing SQLite DBs
+            for stmt in (
+                "ALTER TABLE social_goals ADD COLUMN brand_stage TEXT NOT NULL DEFAULT 'Early-Stage Startup'",
+                "ALTER TABLE social_goals ADD COLUMN what_we_do TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE social_goals ADD COLUMN real_proof_points TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE social_creatives ADD COLUMN production_kit_json TEXT NOT NULL DEFAULT '{}'",
+            ):
+                try:
+                    conn.execute(stmt)
+                except sqlite3.OperationalError:
+                    pass
             conn.commit()
             _INITIALIZED = True
         finally:

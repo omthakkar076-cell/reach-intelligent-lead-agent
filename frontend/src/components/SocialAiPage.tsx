@@ -5,10 +5,13 @@ import {
   Calendar,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Copy,
   Download,
   ExternalLink,
+  Film,
   Flame,
   Image as ImageIcon,
   Layers,
@@ -161,6 +164,120 @@ function downloadGraphicPng(cr: SocialCreative) {
   link.click();
 }
 
+type CarouselTheme = "dark_editorial" | "glass_indigo" | "warm_editorial";
+
+const THEME_PALETTES: Record<CarouselTheme, { bg: string; cardBg: string; border: string; title: string; body: string; accentDefault: string }> = {
+  dark_editorial: {
+    bg: "#09090b",
+    cardBg: "rgba(255,255,255,0.05)",
+    border: "rgba(255,255,255,0.14)",
+    title: "#fafafa",
+    body: "#d4d4d8",
+    accentDefault: "#6366f1",
+  },
+  glass_indigo: {
+    bg: "#0f172a",
+    cardBg: "rgba(99,102,241,0.12)",
+    border: "rgba(129,140,248,0.35)",
+    title: "#ffffff",
+    body: "#cbd5e1",
+    accentDefault: "#818cf8",
+  },
+  warm_editorial: {
+    bg: "#fafaf9",
+    cardBg: "#ffffff",
+    border: "#e7e5e4",
+    title: "#18181b",
+    body: "#3f3f46",
+    accentDefault: "#ea580c",
+  },
+};
+
+function downloadCarouselSlidePng(cr: SocialCreative, slideIdx: number, theme: CarouselTheme) {
+  const slides = cr.production_kit?.carousel_slides || [];
+  const slide = slides[slideIdx];
+  if (!slide) return;
+  const g = cr.graphic_brief || {};
+  const pal = THEME_PALETTES[theme] || THEME_PALETTES.dark_editorial;
+  const accent = theme === "warm_editorial" ? pal.accentDefault : g.accent_hex || pal.accentDefault;
+
+  const W = 1080;
+  const H = 1350;
+  const canvas = document.createElement("canvas");
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  ctx.fillStyle = pal.bg;
+  ctx.fillRect(0, 0, W, H);
+
+  // Top progress indicator across carousel
+  const barW = (W - 144 - (slides.length - 1) * 14) / slides.length;
+  slides.forEach((_, idx) => {
+    ctx.fillStyle = idx <= slideIdx ? accent : pal.border;
+    ctx.beginPath();
+    ctx.roundRect(72 + idx * (barW + 14), 56, barW, 8, 4);
+    ctx.fill();
+  });
+
+  // Kicker pill
+  ctx.fillStyle = accent;
+  ctx.font = "800 24px Inter, system-ui, sans-serif";
+  ctx.fillText(String(slide.kicker || `SLIDE ${slide.slide_no}`).toUpperCase(), 72, 138);
+
+  // Central editorial card
+  ctx.fillStyle = pal.cardBg;
+  ctx.strokeStyle = pal.border;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(72, 190, W - 144, H - 390, 32);
+  ctx.fill();
+  ctx.stroke();
+
+  // Headline
+  ctx.fillStyle = pal.title;
+  ctx.font = slide.role === "cover" ? "800 66px Inter, system-ui, sans-serif" : "800 54px Inter, system-ui, sans-serif";
+  const nextY = wrapCanvasText(ctx, slide.headline, 128, 320, W - 256, slide.role === "cover" ? 80 : 68, 4);
+
+  // Accent divider
+  ctx.fillStyle = accent;
+  ctx.fillRect(128, nextY + 24, 96, 6);
+
+  // Body copy
+  ctx.fillStyle = pal.body;
+  ctx.font = "500 34px Inter, system-ui, sans-serif";
+  wrapCanvasText(ctx, slide.body, 128, nextY + 96, W - 256, 48, 5);
+
+  // Bottom highlight chip inside card
+  if (slide.highlight_chip) {
+    ctx.fillStyle = `${accent}22`;
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(128, H - 310, Math.min(W - 256, slide.highlight_chip.length * 16 + 70), 54, 27);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = theme === "warm_editorial" ? pal.title : "#ffffff";
+    ctx.font = "700 22px Inter, system-ui, sans-serif";
+    ctx.fillText(slide.highlight_chip, 160, H - 275);
+  }
+
+  // Footer attribution + pagination
+  ctx.fillStyle = pal.body;
+  ctx.font = "600 24px Inter, system-ui, sans-serif";
+  ctx.fillText(`${g.brand_name || "Brand"} · ${cr.platform.toUpperCase()}`, 72, H - 72);
+  ctx.fillStyle = accent;
+  ctx.textAlign = "right";
+  ctx.fillText(`${String(slideIdx + 1).padStart(2, "0")} / ${String(slides.length).padStart(2, "0")}`, W - 72, H - 72);
+  ctx.textAlign = "left";
+
+  const link = document.createElement("a");
+  link.download = `${cr.platform}-slide-${slideIdx + 1}-${cr.id}.png`;
+  link.href = canvas.toDataURL("image/png");
+  link.click();
+}
+
 export function SocialAiPage() {
   const [tab, setTab] = useState<SocialTab>("approval");
   const [state, setState] = useState<SocialAiState | null>(null);
@@ -183,9 +300,12 @@ export function SocialAiPage() {
   const [genTopic, setGenTopic] = useState("");
   const [genCount, setGenCount] = useState(2);
 
-  // Approval Queue Filters & Edits
+  // Approval Queue Filters, Edits & Carousel Studio State
   const [queueFilter, setQueueFilter] = useState<"pending_approval" | "scheduled" | "published" | "all">("pending_approval");
   const [editMap, setEditMap] = useState<Record<string, { h1: string; h2: string; caption: string }>>({});
+  const [slideIndexMap, setSlideIndexMap] = useState<Record<string, number>>({});
+  const [themeMap, setThemeMap] = useState<Record<string, CarouselTheme>>({});
+  const [studioTabMap, setStudioTabMap] = useState<Record<string, "carousel" | "video">>({});
 
   // Goals Form draft
   const [goalsDraft, setGoalsDraft] = useState<Partial<SocialGoals> & { linkedin_access_token?: string; instagram_access_token?: string }>({});
@@ -319,9 +439,20 @@ export function SocialAiPage() {
     }
   };
 
-  const handleCreativeAction = async (cr: SocialCreative, action: "approve_schedule" | "post_now" | "reject") => {
+  const handleCreativeAction = async (
+    cr: SocialCreative,
+    action: "approve_schedule" | "post_now" | "reject" | "build_kit"
+  ) => {
     const edited = editMap[cr.id];
-    setBusyMsg(action === "post_now" ? "Dispatching post..." : action === "reject" ? "Archiving..." : "Approving & scheduling for peak reach slot...");
+    setBusyMsg(
+      action === "post_now"
+        ? "Building final production kit & dispatching post..."
+        : action === "reject"
+          ? "Archiving..."
+          : action === "build_kit"
+            ? "Building trendy Carousel Deck & realistic Video Script..."
+            : "Approving, building trendy Carousel & Video Studio, and scheduling peak slot..."
+    );
     setError(null);
     try {
       await api.actionSocialCreative(cr, {
@@ -330,6 +461,9 @@ export function SocialAiPage() {
         edited_hook_1: edited?.h1,
         edited_hook_2: edited?.h2,
       });
+      if (action === "approve_schedule") {
+        setQueueFilter("scheduled");
+      }
       await loadState();
     } catch (e: any) {
       setError(e?.message || "Action failed.");
@@ -510,11 +644,32 @@ export function SocialAiPage() {
       {/* TAB 1: APPROVAL QUEUE & GRAPHIC STUDIO */}
       {tab === "approval" && (
         <div className="space-y-5">
+          {/* Active Brand Context Strip (Prevents Generic/Off-Niche Ideas) */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-500/30 bg-indigo-500/5 px-4 py-3 text-xs">
+            <div className="space-y-0.5">
+              <div className="font-semibold text-zinc-100">
+                Active Startup Context: <span className="text-indigo-300">{goals?.brand_name}</span> · {goals?.brand_stage || "Early-Stage Startup"} · Niche: <span className="text-emerald-300">{goals?.niche}</span>
+              </div>
+              <div className="text-zinc-400">
+                {goals?.what_we_do
+                  ? `Offer: ${goals.what_we_do}`
+                  : "Tip: Add what your startup actually builds & sells so every creative avoids generic fluff and pitches your real value."}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setTab("goals")}
+              className="rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-3 py-1.5 font-medium text-indigo-200 hover:bg-indigo-500/25"
+            >
+              {goals?.what_we_do ? "Edit Startup Context" : "Set What Startup Builds"}
+            </button>
+          </div>
+
           {/* Generate Creative Controls */}
           <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-5 space-y-3">
             <div className="flex items-center gap-2 text-xs font-semibold text-zinc-100">
               <Palette className="h-4 w-4 text-indigo-400" />
-              Create Scroll-Stopping Brand Creatives (Top Indian Founder Voice + Graphic Brief)
+              Create Realistic, Niche-Grounded Brand Creatives (Startup Stage · Anti-Hype Guarded)
             </div>
             <div className="grid gap-3 md:grid-cols-5 text-xs">
               <select
@@ -775,6 +930,16 @@ export function SocialAiPage() {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
+                      {!cr.production_kit?.carousel_slides?.length && cr.status !== "rejected" && (
+                        <button
+                          type="button"
+                          onClick={() => handleCreativeAction(cr, "build_kit")}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-3 py-1.5 font-medium text-indigo-300 hover:bg-indigo-500/20"
+                        >
+                          <Layers className="h-3.5 w-3.5" />
+                          Preview Carousel & Video Script
+                        </button>
+                      )}
                       {cr.status !== "published" && (
                         <>
                           <button
@@ -783,7 +948,7 @@ export function SocialAiPage() {
                             className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 font-medium text-white hover:bg-emerald-500"
                           >
                             <CheckCircle2 className="h-3.5 w-3.5" />
-                            Approve & Schedule Peak Time
+                            Approve & Build Carousel/Video Kit
                           </button>
                           <button
                             type="button"
@@ -815,6 +980,207 @@ export function SocialAiPage() {
                       </button>
                     </div>
                   </div>
+
+                  {/* Approved / Built Scroll-Stopping Carousel Deck & Realistic Video Studio */}
+                  {cr.production_kit?.carousel_slides && cr.production_kit.carousel_slides.length > 0 && (() => {
+                    const slides = cr.production_kit.carousel_slides || [];
+                    const curSlideIdx = Math.min(slides.length - 1, slideIndexMap[cr.id] || 0);
+                    const slide = slides[curSlideIdx];
+                    const curTheme: CarouselTheme = themeMap[cr.id] || cr.production_kit.design_theme || "dark_editorial";
+                    const pal = THEME_PALETTES[curTheme];
+                    const activeAccent = curTheme === "warm_editorial" ? pal.accentDefault : g.accent_hex || pal.accentDefault;
+                    const studioMode = studioTabMap[cr.id] || (cr.format === "reel_script" ? "video" : "carousel");
+                    const vscript = cr.production_kit.video_script;
+
+                    return (
+                      <div className="mt-2 rounded-2xl border border-emerald-500/30 bg-zinc-950/80 p-4 space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-3">
+                          <div className="flex items-center gap-2 text-xs font-semibold text-emerald-300">
+                            <Sparkles className="h-4 w-4" />
+                            Approved Production Studio · Scroll-Stopping Carousel & Realistic Video Script
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                            <button
+                              type="button"
+                              onClick={() => setStudioTabMap((m) => ({ ...m, [cr.id]: "carousel" }))}
+                              className={`inline-flex items-center gap-1 rounded-lg px-3 py-1 font-medium ${
+                                studioMode === "carousel" ? "bg-indigo-600 text-white" : "border border-zinc-700 text-zinc-400"
+                              }`}
+                            >
+                              <Layers className="h-3.5 w-3.5" /> Trendy Carousel ({slides.length} Slides)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setStudioTabMap((m) => ({ ...m, [cr.id]: "video" }))}
+                              className={`inline-flex items-center gap-1 rounded-lg px-3 py-1 font-medium ${
+                                studioMode === "video" ? "bg-indigo-600 text-white" : "border border-zinc-700 text-zinc-400"
+                              }`}
+                            >
+                              <Film className="h-3.5 w-3.5" /> Video / Reel Script ({vscript?.duration_seconds || 50}s)
+                            </button>
+                          </div>
+                        </div>
+
+                        {studioMode === "carousel" && slide && (
+                          <div className="grid gap-5 lg:grid-cols-2 items-center">
+                            {/* Trendy Slide Preview */}
+                            <div
+                              className="mx-auto w-full max-w-sm rounded-2xl border p-5 shadow-xl space-y-4"
+                              style={{ backgroundColor: pal.bg, borderColor: pal.border }}
+                            >
+                              <div className="flex gap-1.5">
+                                {slides.map((s, idx) => (
+                                  <button
+                                    key={s.slide_no}
+                                    type="button"
+                                    onClick={() => setSlideIndexMap((m) => ({ ...m, [cr.id]: idx }))}
+                                    className="h-1.5 flex-1 rounded-full transition"
+                                    style={{ backgroundColor: idx <= curSlideIdx ? activeAccent : pal.border }}
+                                  />
+                                ))}
+                              </div>
+
+                              <div className="text-[10px] font-extrabold uppercase tracking-widest" style={{ color: activeAccent }}>
+                                {slide.kicker}
+                              </div>
+
+                              <div
+                                className="rounded-xl border p-5 space-y-3"
+                                style={{ backgroundColor: pal.cardBg, borderColor: pal.border }}
+                              >
+                                <div className="text-lg font-extrabold leading-tight" style={{ color: pal.title }}>
+                                  {slide.headline}
+                                </div>
+                                <div className="h-1 w-10 rounded-full" style={{ backgroundColor: activeAccent }} />
+                                <p className="text-xs leading-relaxed" style={{ color: pal.body }}>
+                                  {slide.body}
+                                </p>
+                                {slide.highlight_chip && (
+                                  <span
+                                    className="inline-block rounded-full border px-3 py-1 text-[10px] font-bold"
+                                    style={{ borderColor: activeAccent, color: pal.title }}
+                                  >
+                                    {slide.highlight_chip}
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="flex items-center justify-between text-[10px]" style={{ color: pal.body }}>
+                                <span>{goals?.brand_name} · {cr.platform.toUpperCase()}</span>
+                                <span style={{ color: activeAccent }}>{curSlideIdx + 1} / {slides.length}</span>
+                              </div>
+                            </div>
+
+                            {/* Carousel Design Controls & Export */}
+                            <div className="space-y-4 text-xs">
+                              <div>
+                                <div className="mb-1.5 font-semibold text-zinc-300">Trendy Visual Theme</div>
+                                <div className="flex flex-wrap gap-2">
+                                  {(
+                                    [
+                                      { id: "dark_editorial", label: "Dark Editorial Minimal" },
+                                      { id: "glass_indigo", label: "Founder Glass Indigo" },
+                                      { id: "warm_editorial", label: "Warm Brutalist Paper" },
+                                    ] as const
+                                  ).map((t) => (
+                                    <button
+                                      key={t.id}
+                                      type="button"
+                                      onClick={() => setThemeMap((m) => ({ ...m, [cr.id]: t.id }))}
+                                      className={`rounded-lg px-3 py-1.5 text-[11px] font-medium ${
+                                        curTheme === t.id
+                                          ? "bg-emerald-600 text-white"
+                                          : "border border-zinc-700 text-zinc-400 hover:text-zinc-200"
+                                      }`}
+                                    >
+                                      {t.label}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setSlideIndexMap((m) => ({ ...m, [cr.id]: Math.max(0, curSlideIdx - 1) }))}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 px-3 py-1.5 hover:bg-zinc-800"
+                                >
+                                  <ChevronLeft className="h-3.5 w-3.5" /> Prev Slide
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setSlideIndexMap((m) => ({ ...m, [cr.id]: Math.min(slides.length - 1, curSlideIdx + 1) }))}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 px-3 py-1.5 hover:bg-zinc-800"
+                                >
+                                  Next Slide <ChevronRight className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+
+                              <div className="flex flex-wrap gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => downloadCarouselSlidePng(cr, curSlideIdx, curTheme)}
+                                  className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3.5 py-2 font-semibold text-zinc-900 hover:bg-white"
+                                >
+                                  <Download className="h-3.5 w-3.5" /> Download Slide {curSlideIdx + 1} PNG (1080×1350)
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => slides.forEach((_, idx) => setTimeout(() => downloadCarouselSlidePng(cr, idx, curTheme), idx * 250))}
+                                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 font-semibold text-white hover:bg-indigo-500"
+                                >
+                                  <Download className="h-3.5 w-3.5" /> Download All {slides.length} Slides PNG
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        {studioMode === "video" && vscript && (
+                          <div className="space-y-3 text-xs">
+                            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-900/70 p-3">
+                              <div>
+                                <span className="font-semibold text-zinc-100">Cover Hook:</span> {vscript.cover_title} ·{" "}
+                                <span className="text-zinc-400">Music/Vibe: {vscript.music_vibe}</span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  copyText(
+                                    `vid-${cr.id}`,
+                                    (vscript.scenes || [])
+                                      .map((sc) => `[${sc.timecode} | ${sc.beat}]\nSPOKEN: ${sc.spoken_line}\nTEXT OVERLAY: ${sc.on_screen_text}\nSHOT: ${sc.camera_shot}\nB-ROLL: ${sc.broll_cue}`)
+                                      .join("\n\n")
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-3 py-1 text-indigo-300"
+                              >
+                                <Copy className="h-3.5 w-3.5" />
+                                {copiedId === `vid-${cr.id}` ? "Copied Shoot Script!" : "Copy Full Video Script"}
+                              </button>
+                            </div>
+                            <div className="space-y-2">
+                              {(vscript.scenes || []).map((sc, i) => (
+                                <div key={i} className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-3 space-y-1.5">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <span className="font-bold text-indigo-400">{sc.timecode} · {sc.beat}</span>
+                                    <span className="rounded bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+                                      On Screen: "{sc.on_screen_text}"
+                                    </span>
+                                  </div>
+                                  <div className="text-zinc-100 font-medium">“{sc.spoken_line}”</div>
+                                  <div className="grid gap-1 sm:grid-cols-2 text-[11px] text-zinc-400">
+                                    <div><strong className="text-zinc-300">Camera:</strong> {sc.camera_shot}</div>
+                                    <div><strong className="text-zinc-300">B-Roll / Demo:</strong> {sc.broll_cue}</div>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               );
             })}
@@ -1053,9 +1419,9 @@ export function SocialAiPage() {
       {/* TAB 4: MONTHLY GOALS, INDIAN FOUNDER VOICE & 24/7 AUTO-PUBLISHER */}
       {tab === "goals" && (
         <form onSubmit={handleSaveGoals} className="space-y-5 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-6 text-xs">
-          <div className="grid gap-4 md:grid-cols-2">
+          <div className="grid gap-4 md:grid-cols-3">
             <div>
-              <label className="mb-1 block font-medium text-zinc-400">Brand / Founder Name</label>
+              <label className="mb-1 block font-medium text-zinc-400">Brand / Startup Name</label>
               <input
                 value={goalsDraft.brand_name || ""}
                 onChange={(e) => setGoalsDraft((g) => ({ ...g, brand_name: e.target.value }))}
@@ -1063,15 +1429,60 @@ export function SocialAiPage() {
               />
             </div>
             <div>
-              <label className="mb-1 block font-medium text-zinc-400">Core Niche / Industry</label>
+              <label className="mb-1 block font-medium text-zinc-400">Startup Stage / Type</label>
+              <select
+                value={goalsDraft.brand_stage || "Early-Stage Startup"}
+                onChange={(e) => setGoalsDraft((g) => ({ ...g, brand_stage: e.target.value }))}
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2"
+              >
+                <option value="Early-Stage Startup">Early-Stage Startup (0 → 1)</option>
+                <option value="Seed / Pre-Seed Startup">Seed / Pre-Seed Startup</option>
+                <option value="Bootstrapped Startup">Bootstrapped Startup</option>
+                <option value="Growth Agency / B2B Service">Growth Agency / B2B Service</option>
+                <option value="D2C / E-commerce Brand">D2C / E-commerce Brand</option>
+                <option value="Growing SaaS">Growing SaaS</option>
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block font-medium text-zinc-400">Exact Niche / Category</label>
               <input
                 value={goalsDraft.niche || ""}
                 onChange={(e) => setGoalsDraft((g) => ({ ...g, niche: e.target.value }))}
                 className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2"
               />
             </div>
-            <div className="md:col-span-2">
-              <label className="mb-1 block font-medium text-zinc-400">Brand Voice Persona (Default: Top Founders of India Voice)</label>
+            <div className="md:col-span-3">
+              <label className="mb-1 block font-medium text-zinc-400">
+                What Your Startup Actually Builds / Sells (Crucial so ideas fit YOUR real brand!)
+              </label>
+              <input
+                value={goalsDraft.what_we_do || ""}
+                onChange={(e) => setGoalsDraft((g) => ({ ...g, what_we_do: e.target.value }))}
+                placeholder="e.g. We build AI WhatsApp CRM automation & high-converting Shopify sites for Indian D2C brands"
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2"
+              />
+            </div>
+            <div className="md:col-span-3">
+              <label className="mb-1 block font-medium text-zinc-400">
+                Verified Real Proof Points / Wins (Optional — AI will NEVER invent $2B/unicorn stories when blank)
+              </label>
+              <input
+                value={goalsDraft.real_proof_points || ""}
+                onChange={(e) => setGoalsDraft((g) => ({ ...g, real_proof_points: e.target.value }))}
+                placeholder="e.g. Helped 12 beta clinics cut no-shows by 30%, 400 active waitlist users"
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2"
+              />
+            </div>
+            <div className="md:col-span-3">
+              <label className="mb-1 block font-medium text-zinc-400">Target Audience</label>
+              <input
+                value={goalsDraft.target_audience || ""}
+                onChange={(e) => setGoalsDraft((g) => ({ ...g, target_audience: e.target.value }))}
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2"
+              />
+            </div>
+            <div className="md:col-span-3">
+              <label className="mb-1 block font-medium text-zinc-400">Brand Voice Persona (Default: Authentic Operator / Realistic Founder)</label>
               <textarea
                 rows={2}
                 value={goalsDraft.voice_persona || ""}

@@ -625,7 +625,7 @@ export const api = {
   actionSocialCreative: async (
     creative: SocialCreative,
     payload: {
-      action: "approve_schedule" | "post_now" | "reject";
+      action: "approve_schedule" | "post_now" | "reject" | "build_kit";
       custom_scheduled_for?: string;
       edited_caption?: string;
       edited_hook_1?: string;

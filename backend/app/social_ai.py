@@ -42,8 +42,11 @@ PEAK_POST_WINDOWS: dict[str, list[tuple[int, int, str]]] = {
 DEFAULT_GOALS: dict[str, Any] = {
     "brand_name": "My Brand",
     "niche": "AI Automation & Digital Growth",
+    "brand_stage": "Early-Stage Startup",
+    "what_we_do": "",
+    "real_proof_points": "",
     "target_audience": "Indian startup founders, D2C brands, and SMB owners",
-    "voice_persona": "Top Indian Founder Voice (Nikhil Kamath / Deepinder Goyal / Kunal Shah style: crisp storytelling, unit-economics depth, contrarian hooks, authentic lessons, zero fluff)",
+    "voice_persona": "Authentic Early-Stage Indian Operator Voice (crisp, realistic, practical, customer-obsessed storytelling — never fake billionaire humble-bragging)",
     "brand_primary_hex": "#0f172a",
     "brand_accent_hex": "#6366f1",
     "monthly_followers_goal": 10000,
@@ -71,15 +74,19 @@ def get_social_goals(include_secrets: bool = False) -> dict[str, Any]:
             conn.execute(
                 """
                 INSERT INTO social_goals (
-                    id, brand_name, niche, target_audience, voice_persona, brand_primary_hex, brand_accent_hex,
+                    id, brand_name, niche, brand_stage, what_we_do, real_proof_points,
+                    target_audience, voice_persona, brand_primary_hex, brand_accent_hex,
                     monthly_followers_goal, current_followers, monthly_reach_goal, current_reach, posts_per_week,
                     timezone, autopilot_enabled, trend_interval_hours, last_autopilot_run,
                     publisher_webhook_url, instagram_ig_user_id, instagram_access_token, linkedin_author_urn, linkedin_access_token, updated_at
-                ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '', '', '', '', '', ?)
+                ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '', '', '', '', '', ?)
                 """,
                 (
                     DEFAULT_GOALS["brand_name"],
                     DEFAULT_GOALS["niche"],
+                    DEFAULT_GOALS["brand_stage"],
+                    DEFAULT_GOALS["what_we_do"],
+                    DEFAULT_GOALS["real_proof_points"],
                     DEFAULT_GOALS["target_audience"],
                     DEFAULT_GOALS["voice_persona"],
                     DEFAULT_GOALS["brand_primary_hex"],
@@ -117,6 +124,9 @@ def update_social_goals(patch: dict[str, Any]) -> dict[str, Any]:
     fields = [
         "brand_name",
         "niche",
+        "brand_stage",
+        "what_we_do",
+        "real_proof_points",
         "target_audience",
         "voice_persona",
         "brand_primary_hex",
@@ -156,7 +166,8 @@ def update_social_goals(patch: dict[str, Any]) -> dict[str, Any]:
         conn.execute(
             """
             UPDATE social_goals SET
-                brand_name = ?, niche = ?, target_audience = ?, voice_persona = ?,
+                brand_name = ?, niche = ?, brand_stage = ?, what_we_do = ?, real_proof_points = ?,
+                target_audience = ?, voice_persona = ?,
                 brand_primary_hex = ?, brand_accent_hex = ?,
                 monthly_followers_goal = ?, current_followers = ?,
                 monthly_reach_goal = ?, current_reach = ?,
@@ -170,6 +181,9 @@ def update_social_goals(patch: dict[str, Any]) -> dict[str, Any]:
             (
                 merged["brand_name"],
                 merged["niche"],
+                merged["brand_stage"],
+                merged["what_we_do"],
+                merged["real_proof_points"],
                 merged["target_audience"],
                 merged["voice_persona"],
                 merged["brand_primary_hex"],
@@ -234,7 +248,22 @@ def _row_to_creative(row: Any) -> dict[str, Any]:
     d = dict(row)
     d["score_breakdown"] = json.loads(d.pop("score_breakdown_json", "{}") or "{}")
     d["graphic_brief"] = json.loads(d.pop("graphic_brief_json", "{}") or "{}")
+    d["production_kit"] = json.loads(d.pop("production_kit_json", "{}") or "{}")
     return d
+
+
+_HYPE_SLOP_RE = re.compile(
+    r"\b(\d+\s*(?:billion|trillion|cr|crore)\s*(?:company|valuation|exit|revenue)|"
+    r"built a unicorn|how i made \d+ (?:billion|million)|made \$\d+[bm]\b|retired at \d+)\b",
+    re.I,
+)
+
+
+def _contains_hype_slop(text: str, real_proof: str) -> bool:
+    m = _HYPE_SLOP_RE.search(text or "")
+    if not m:
+        return False
+    return m.group(0).lower() not in (real_proof or "").lower()
 
 
 def get_social_ai_state() -> dict[str, Any]:
@@ -488,14 +517,14 @@ async def analyze_social_accounts(role_filter: str | None = None) -> dict[str, A
 
 
 async def scan_viral_trends(niche_override: str = "") -> list[dict[str, Any]]:
-    """Scan live viral discussions, Reels, LinkedIn, and breakout stories for the brand's niche."""
+    """Scan niche-specific customer pain points, breakdowns, tutorials, and viral formats (never generic billionaire stories)."""
     goals = get_social_goals()
     niche = niche_override.strip() or goals["niche"]
     queries = [
-        (f"{niche} viral founder story lessons trends 2026", "linkedin"),
-        (f"site:youtube.com/watch {niche} growth strategy breakdown", "youtube"),
-        (f"site:reddit.com {niche} marketing growth case study", "x"),
-        (f"site:instagram.com {niche} viral reel carousel", "instagram"),
+        (f'"{niche}" customer mistakes OR workflows OR practical playbook 2026', "linkedin"),
+        (f'site:youtube.com/watch "{niche}" tutorial OR workflow OR honest breakdown', "youtube"),
+        (f'site:reddit.com "{niche}" biggest challenge OR advice OR tool stack', "x"),
+        (f'site:instagram.com "{niche}" checklist OR carousel OR before and after', "instagram"),
     ]
     async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
         batches = await asyncio.gather(*(_search_exa(client, q, 4) for q, _ in queries), return_exceptions=True)
@@ -620,28 +649,38 @@ async def generate_brand_creatives(
     leader_hints = "; ".join(f"{l['name']} ({l['platform']}): {', '.join(l['top_hooks'][:2])}" for l in leaders) or "Crisp high-signal hooks & carousels"
 
     created: list[dict[str, Any]] = []
+    brand_offer = goals.get("what_we_do") or f"solving real customer problems in {goals['niche']}"
+    brand_stage = goals.get("brand_stage") or "Early-Stage Startup"
+    real_proof = goals.get("real_proof_points") or ""
+
     for idx in range(min(4, max(1, count))):
         tr = trend_context[idx % len(trend_context)]
         sys_prompt = (
-            "You are a world-class Social Growth Creative Director trained in 'hook-generator', 'post-writer', 'post-scorer', "
+            "You are a grounded Brand Creative Director trained in 'hook-generator', 'post-writer', 'post-scorer', "
             "'graphic-designer', 'gemini-carousel', and 'reels-scripting' skills.\n"
-            f"BRAND VOICE: {goals['voice_persona']}\n"
-            f"BRAND: {goals['brand_name']} | NICHE: {goals['niche']} | AUDIENCE: {goals['target_audience']}\n"
-            "CRITICAL RULES:\n"
-            "1. Scroll-stopping Hook: Line 1 <= 45 chars (no question mark, bold statement), Line 2 <= 45 chars (sharp contrast/twist).\n"
-            "2. Body: Authentic Indian Founder storytelling rhythm — 1-2 sentence short lines, unit-economics/execution clarity, high saveable value, zero buzzword fluff, NEVER use em dashes.\n"
-            "3. Never fabricate fake personal revenue or fake case study numbers.\n"
-            "4. Return valid JSON ONLY with keys: title, hook_line_1, hook_line_2, caption, pinned_comment, story_angle, "
-            "headline_graphic (5-8 words), subheadline_graphic, key_points (array of 4 short punchy points), stat_callout (short metric/takeaway badge), "
-            "score_hook (1-10), score_voice (1-10), score_value (1-10), score_structure (1-10), score_shareability (1-10), "
-            "gemini_image_prompt (complete 1080x1350 visual prompt ready to paste into Gemini Create Image)."
+            f"BRAND NAME: {goals['brand_name']}\n"
+            f"BRAND STAGE: {brand_stage}\n"
+            f"WHAT THE BRAND ACTUALLY BUILDS / OFFERS: {brand_offer}\n"
+            f"NICHE: {goals['niche']}\n"
+            f"TARGET AUDIENCE: {goals['target_audience']}\n"
+            f"VOICE: {goals['voice_persona']}\n"
+            f"VERIFIED PROOF POINTS (use ONLY if relevant): {real_proof or 'NONE SUPPLIED — zero fabricated metrics allowed'}\n\n"
+            "STRICT REALISM & ANTI-RUBBISH RULES (VIOLATING THESE FAILS THE TASK):\n"
+            "1. Stay 100% inside the brand's ACTUAL niche, stage, and offer above. Never copy unrelated celebrity billionaire stories.\n"
+            "2. NEVER write 'How I built a $2B company', 'billion-dollar', 'unicorn exit', 'made millions', or fake revenue/user claims.\n"
+            "3. Speak authentically from the perspective of this exact brand solving a real, urgent pain point for its buyers.\n"
+            "4. Scroll-stopping Hook: Line 1 <= 45 chars (no question mark, concrete tension), Line 2 <= 45 chars (sharp contrast/truth).\n"
+            "5. Crisp readable lines, genuine practical value people bookmark, zero buzzwords, NEVER use em dashes.\n"
+            "6. Return valid JSON ONLY with keys: title, hook_line_1, hook_line_2, caption, pinned_comment, story_angle, "
+            "headline_graphic (5-8 words), subheadline_graphic, key_points (array of 4 short punchy points), stat_callout, "
+            "score_hook (1-10), score_voice (1-10), score_value (1-10), score_structure (1-10), score_shareability (1-10), gemini_image_prompt."
         )
         user_prompt = (
             f"Platform: {platform}\nFormat: {format_type}\n"
-            f"Trending Topic / Signal: {tr['topic']}\nSource URL: {tr.get('url') or 'N/A'}\nTrend Hook Note: {tr.get('why')}\n"
-            f"Market Leader Benchmarks: {leader_hints}\n"
+            f"Niche Signal / Topic: {tr['topic']}\nSource URL: {tr.get('url') or 'N/A'}\nSignal Note: {tr.get('why')}\n"
+            f"Market Leader Hooks: {leader_hints}\n"
             f"Brand Colors: Primary={goals['brand_primary_hex']}, Accent={goals['brand_accent_hex']}\n"
-            "Create ONE complete scroll-stopping creative package now."
+            f"Create ONE realistic, high-value creative strictly tailored to {goals['brand_name']} ({brand_stage}) in {goals['niche']}."
         )
 
         ai_txt, provider, _ = await generate_text(user_prompt, system_instruction=sys_prompt)
@@ -654,19 +693,30 @@ async def generate_brand_creatives(
                 parsed = {}
 
         topic_short = str(tr["topic"])[:52]
-        hook_1 = str(parsed.get("hook_line_1") or f"Most {goals['niche']} teams burn money.")[:55]
-        hook_2 = str(parsed.get("hook_line_2") or "Top 1% founders flip the funnel first.")[:55]
-        caption = str(
-            parsed.get("caption")
+        raw_h1 = str(parsed.get("hook_line_1") or "")
+        raw_h2 = str(parsed.get("hook_line_2") or "")
+        raw_cap = str(parsed.get("caption") or "")
+
+        # Anti-hype realism guard: reject any invented billion-dollar / unicorn slop
+        if _contains_hype_slop(f"{raw_h1} {raw_h2} {raw_cap}", real_proof):
+            raw_h1 = ""
+            raw_h2 = ""
+            raw_cap = ""
+
+        hook_1 = (raw_h1 or f"Most {goals['niche']} teams miss this.")[:55]
+        hook_2 = (raw_h2 or "Fix the workflow before scaling spend.")[:55]
+        caption = (
+            raw_cap
             or (
                 f"{hook_1}\n{hook_2}\n\n"
-                f"Over the last week, everyone in {goals['niche']} has been talking about: {tr['topic']}.\n\n"
-                f"Here is the grounded reality most teams miss:\n\n"
-                f"1. Attention without trust dies in 3 seconds.\n"
-                f"2. Distribution beats features when you speak directly to customer pain.\n"
-                f"3. One sharp founder story outperforms 10 generic corporate brochures.\n\n"
-                f"Build systems people bookmark, not noise they scroll past.\n\n"
-                f"Which of these 3 shifts are you making this quarter? ({goals['brand_name']})"
+                f"When building in {goals['niche']} as a {brand_stage}, one bottleneck shows up almost every week:\n\n"
+                f"{tr['topic']}.\n\n"
+                f"What actually moves the needle for {goals['target_audience']}:\n\n"
+                f"1. Diagnose the exact step where prospects drop off first.\n"
+                f"2. Simplify onboarding around a single measurable win.\n"
+                f"3. Build repeatable proof before buying more ads.\n\n"
+                f"At {goals['brand_name']}, we focus directly on {brand_offer}.\n\n"
+                f"Where are you seeing the biggest friction in your {goals['niche']} workflow right now?"
             )
         ).replace("—", "-")
         pinned = str(parsed.get("pinned_comment") or f"Want our full breakdown checklist for {goals['niche']}? Drop a comment and I will share the framework.").replace("—", "-")
@@ -757,6 +807,154 @@ async def generate_brand_creatives(
     return created
 
 
+async def build_production_kit(creative: dict[str, Any], goals: dict[str, Any] | None = None) -> dict[str, Any]:
+    """On approval, generate the full Trendy Multi-Slide Carousel Deck + Realistic Shot-by-Shot Video/Reel Script."""
+    g = goals or get_social_goals()
+    brand = g.get("brand_name") or "Brand"
+    stage = g.get("brand_stage") or "Early-Stage Startup"
+    niche = g.get("niche") or "Growth"
+    offer = g.get("what_we_do") or f"delivering measurable results in {niche}"
+    audience = g.get("target_audience") or "founders and buyers"
+    real_proof = g.get("real_proof_points") or ""
+    gb = creative.get("graphic_brief") or {}
+    key_pts = list(gb.get("key_points") or [])
+
+    sys_prompt = (
+        "You are an Elite Social Production Director building a final approved production kit.\n"
+        f"BRAND: {brand} ({stage}) | NICHE: {niche} | OFFER: {offer} | AUDIENCE: {audience}\n"
+        f"VERIFIED PROOF ONLY: {real_proof or 'NONE — DO NOT invent revenue/millions/billion numbers'}\n"
+        "RULES: Produce BOTH a 6-slide trendy scroll-stopping carousel deck AND a 5-scene realistic shot-by-shot Reel/Short video script.\n"
+        "Keep language crisp, authentic, practical, zero hype/cliches, zero em dashes.\n"
+        "Return valid JSON ONLY with keys:\n"
+        "- carousel_slides: array of 6 objects {slide_no, role ('cover'|'problem'|'insight'|'step'|'contrast'|'cta'), kicker, headline, body, highlight_chip}\n"
+        "- video_script: {duration_seconds, music_vibe, cover_title, scenes: array of 5 objects {timecode, beat, spoken_line, on_screen_text, camera_shot, broll_cue}}"
+    )
+    usr_prompt = (
+        f"Approved Idea Title: {creative['title']}\n"
+        f"Platform: {creative['platform']} | Hook: {creative['hook_line_1']} / {creative['hook_line_2']}\n"
+        f"Approved Copy:\n{creative['caption'][:1200]}"
+    )
+
+    ai_txt, prov, _ = await generate_text(usr_prompt, system_instruction=sys_prompt)
+    parsed: dict[str, Any] = {}
+    if ai_txt and not _contains_hype_slop(ai_txt, real_proof):
+        cleaned = re.sub(r"^```(?:json)?|```$", "", ai_txt.strip(), flags=re.I | re.S).strip()
+        try:
+            parsed = json.loads(cleaned)
+        except Exception:
+            parsed = {}
+
+    fallback_slides = [
+        {
+            "slide_no": 1,
+            "role": "cover",
+            "kicker": f"{niche.upper()} · PLAYBOOK",
+            "headline": gb.get("headline") or creative["hook_line_1"],
+            "body": creative["hook_line_2"],
+            "highlight_chip": f"Swipe for {brand} breakdown →",
+        },
+        {
+            "slide_no": 2,
+            "role": "problem",
+            "kicker": "01 / THE BOTTLENECK",
+            "headline": "Why most teams stall here",
+            "body": key_pts[0] if len(key_pts) > 0 else f"Teams in {niche} chase volume before fixing the first friction point.",
+            "highlight_chip": "Real Pain Point",
+        },
+        {
+            "slide_no": 3,
+            "role": "insight",
+            "kicker": "02 / THE SHIFT",
+            "headline": "What actually changes conversion",
+            "body": key_pts[1] if len(key_pts) > 1 else f"Show clear proof of {offer} within the first 5 seconds.",
+            "highlight_chip": "Operator Insight",
+        },
+        {
+            "slide_no": 4,
+            "role": "step",
+            "kicker": "03 / EXECUTION",
+            "headline": "Step-by-step fix you can run this week",
+            "body": key_pts[2] if len(key_pts) > 2 else "Audit your entry funnel, tighten copy around buyer pain, and ship fast.",
+            "highlight_chip": "Actionable Step",
+        },
+        {
+            "slide_no": 5,
+            "role": "contrast",
+            "kicker": "04 / OLD VS NEW",
+            "headline": "Stop guessing. Measure what converts.",
+            "body": key_pts[3] if len(key_pts) > 3 else f"Replace generic pitch decks with clear problem-led execution in {niche}.",
+            "highlight_chip": "High Value",
+        },
+        {
+            "slide_no": 6,
+            "role": "cta",
+            "kicker": f"05 / {brand.upper()}",
+            "headline": f"Want this setup for your {niche} team?",
+            "body": f"Save this deck & DM or comment if you want the exact checklist from {brand}.",
+            "highlight_chip": f"Save & Follow {brand}",
+        },
+    ]
+
+    fallback_video = {
+        "duration_seconds": 50,
+        "music_vibe": "Clean modern lo-fi / subtle percussion under crisp voiceover",
+        "cover_title": (gb.get("headline") or creative["title"])[:42],
+        "scenes": [
+            {
+                "timecode": "0:00 - 0:03",
+                "beat": "Scroll-Stopping Visual Hook",
+                "spoken_line": f"{creative['hook_line_1']} {creative['hook_line_2']}",
+                "on_screen_text": creative["hook_line_1"][:42],
+                "camera_shot": "Tight chest-up talking head, eye-level, jump cut at 1.5s",
+                "broll_cue": f"Over-the-shoulder clip or crisp screen recording of {niche} problem",
+            },
+            {
+                "timecode": "0:03 - 0:15",
+                "beat": "Relatable Problem",
+                "spoken_line": f"If you're in {niche}, you see this every week: people burn budget without fixing why {audience} bounce.",
+                "on_screen_text": f"The real {niche} leak",
+                "camera_shot": "Punch-in 115% zoom with dynamic auto-captions",
+                "broll_cue": "Highlight the broken workflow / typical mistake on screen",
+            },
+            {
+                "timecode": "0:15 - 0:35",
+                "beat": "Practical Playbook",
+                "spoken_line": f"Here is the 3-part fix we focus on at {brand}: " + "; ".join(key_pts[:2] or [offer]),
+                "on_screen_text": "3-Step Realistic Fix",
+                "camera_shot": "Picture-in-picture talking head + live dashboard/product walkthrough",
+                "broll_cue": f"Clean UI walkthrough showing {offer}",
+            },
+            {
+                "timecode": "0:35 - 0:44",
+                "beat": "Realistic Takeaway",
+                "spoken_line": real_proof[:140] if real_proof else "No magic growth hacks — just tighter execution around what buyers actually care about.",
+                "on_screen_text": "Execution > Hype",
+                "camera_shot": "Return to main camera, slower intentional delivery",
+                "broll_cue": "Checkmark graphic overlay",
+            },
+            {
+                "timecode": "0:44 - 0:50",
+                "beat": "Direct CTA",
+                "spoken_line": f"Save this reel for your next sprint, or comment '{niche.split()[0].upper()}' and I'll send the checklist.",
+                "on_screen_text": f"Save + Follow @{brand.lower().replace(' ', '')}",
+                "camera_shot": "Clean end card with brand handle",
+                "broll_cue": "End-screen card matching carousel aesthetic",
+            },
+        ],
+    }
+
+    slides = parsed.get("carousel_slides") if isinstance(parsed.get("carousel_slides"), list) and len(parsed["carousel_slides"]) >= 4 else fallback_slides
+    vscript = parsed.get("video_script") if isinstance(parsed.get("video_script"), dict) and parsed["video_script"].get("scenes") else fallback_video
+
+    return {
+        "design_theme": "dark_editorial",
+        "generated_at": utc_now(),
+        "ai_provider": prov,
+        "carousel_slides": slides[:7],
+        "video_script": vscript,
+    }
+
+
 async def approve_and_schedule_creative(
     creative_id: str,
     *,
@@ -766,7 +964,7 @@ async def approve_and_schedule_creative(
     edited_hook_1: str | None = None,
     edited_hook_2: str | None = None,
 ) -> dict[str, Any]:
-    """Approve, edit, post now, or reject a creative in the approval queue."""
+    """Approve, edit, post now, build premium production kit, or reject a creative in the approval queue."""
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM social_creatives WHERE id = ?", (creative_id,)).fetchone()
         if not row:
@@ -784,15 +982,29 @@ async def approve_and_schedule_creative(
     new_h1 = edited_hook_1 if edited_hook_1 is not None else cur["hook_line_1"]
     new_h2 = edited_hook_2 if edited_hook_2 is not None else cur["hook_line_2"]
 
+    goals = get_social_goals()
+    cur_for_kit = {**cur, "caption": new_caption, "hook_line_1": new_h1, "hook_line_2": new_h2}
+    kit = cur.get("production_kit") or {}
+    if not kit.get("carousel_slides") or action == "build_kit":
+        kit = await build_production_kit(cur_for_kit, goals)
+
+    if action == "build_kit":
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE social_creatives SET caption = ?, hook_line_1 = ?, hook_line_2 = ?, production_kit_json = ?, updated_at = ? WHERE id = ?",
+                (new_caption, new_h1, new_h2, json_dumps(kit), now, creative_id),
+            )
+            updated = conn.execute("SELECT * FROM social_creatives WHERE id = ?", (creative_id,)).fetchone()
+        return _row_to_creative(updated)
+
     if action == "post_now":
         with get_conn() as conn:
             conn.execute(
-                "UPDATE social_creatives SET caption = ?, hook_line_1 = ?, hook_line_2 = ?, updated_at = ? WHERE id = ?",
-                (new_caption, new_h1, new_h2, now, creative_id),
+                "UPDATE social_creatives SET caption = ?, hook_line_1 = ?, hook_line_2 = ?, production_kit_json = ?, updated_at = ? WHERE id = ?",
+                (new_caption, new_h1, new_h2, json_dumps(kit), now, creative_id),
             )
         return await publish_creative_now(creative_id)
 
-    goals = get_social_goals()
     with get_conn() as conn:
         existing_slots = [
             r["scheduled_for"]
@@ -809,10 +1021,10 @@ async def approve_and_schedule_creative(
             """
             UPDATE social_creatives SET
                 status = 'scheduled', caption = ?, hook_line_1 = ?, hook_line_2 = ?,
-                scheduled_for = ?, best_post_time_label = ?, updated_at = ?
+                production_kit_json = ?, scheduled_for = ?, best_post_time_label = ?, updated_at = ?
             WHERE id = ?
             """,
-            (new_caption, new_h1, new_h2, sched_iso, label, now, creative_id),
+            (new_caption, new_h1, new_h2, json_dumps(kit), sched_iso, label, now, creative_id),
         )
         updated = conn.execute("SELECT * FROM social_creatives WHERE id = ?", (creative_id,)).fetchone()
     return _row_to_creative(updated)

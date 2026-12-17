@@ -190,7 +190,7 @@ class SocialGenerateCreativesRequest(BaseModel):
 
 
 class SocialApproveRequest(BaseModel):
-    action: Literal["approve_schedule", "post_now", "reject"] = "approve_schedule"
+    action: Literal["approve_schedule", "post_now", "reject", "build_kit"] = "approve_schedule"
     custom_scheduled_for: str | None = None
     edited_caption: str | None = None
     edited_hook_1: str | None = None

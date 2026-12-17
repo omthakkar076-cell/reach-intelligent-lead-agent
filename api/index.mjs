@@ -1567,9 +1567,12 @@ export async function GET(request) {
       goals: {
         brand_name: "My Brand",
         niche: "AI Automation & Digital Growth",
+        brand_stage: "Early-Stage Startup",
+        what_we_do: "",
+        real_proof_points: "",
         target_audience: "Indian startup founders, D2C brands, and SMB owners",
         voice_persona:
-          "Top Indian Founder Voice (Nikhil Kamath / Deepinder Goyal / Kunal Shah style: crisp storytelling, unit-economics depth, contrarian hooks, authentic lessons, zero fluff)",
+          "Authentic Early-Stage Indian Operator Voice (crisp, realistic, practical, customer-obsessed storytelling — never fake billionaire humble-bragging)",
         brand_primary_hex: "#0f172a",
         brand_accent_hex: "#6366f1",
         monthly_followers_goal: 10000,
@@ -2517,10 +2520,10 @@ export async function POST(request) {
   if (path === "/api/social-ai/trends/scan") {
     const niche = String(body.niche || "AI Automation & Digital Growth").trim();
     const qSpecs = [
-      { q: `${niche} viral founder story lessons trends 2026`, p: "linkedin" },
-      { q: `site:youtube.com/watch ${niche} growth strategy breakdown`, p: "youtube" },
-      { q: `site:reddit.com ${niche} marketing growth case study`, p: "x" },
-      { q: `site:instagram.com ${niche} viral reel carousel`, p: "instagram" },
+      { q: `"${niche}" customer mistakes OR workflows OR practical playbook 2026`, p: "linkedin" },
+      { q: `site:youtube.com/watch "${niche}" tutorial OR workflow OR honest breakdown`, p: "youtube" },
+      { q: `site:reddit.com "${niche}" biggest challenge OR advice OR tool stack`, p: "x" },
+      { q: `site:instagram.com "${niche}" checklist OR carousel OR before and after`, p: "instagram" },
     ];
     const batches = await Promise.all(qSpecs.map((s) => exaSearch(s.q, 4).catch(() => [])));
     const trends = [];
@@ -2556,8 +2559,21 @@ export async function POST(request) {
     const goals = body.goals || {};
     const niche = goals.niche || "AI Automation & Digital Growth";
     const brandName = goals.brand_name || "My Brand";
-    const voice = goals.voice_persona || "Top Indian Founder Voice (crisp, contrarian, storytelling, zero fluff)";
-    const trends = Array.isArray(body.trends) && body.trends.length ? body.trends : [{ topic: topicOverride || `${niche} breakout growth strategy`, url: "", hook_pattern: "" }];
+    const brandStage = goals.brand_stage || "Early-Stage Startup";
+    const brandOffer = goals.what_we_do || `solving real customer problems in ${niche}`;
+    const realProof = goals.real_proof_points || "";
+    const targetAudience = goals.target_audience || "startup founders and buyers";
+    const voice =
+      goals.voice_persona ||
+      "Authentic Early-Stage Indian Operator Voice (crisp, realistic, practical — never fake billionaire humble-bragging)";
+    const trends = Array.isArray(body.trends) && body.trends.length ? body.trends : [{ topic: topicOverride || `${niche} real execution breakdown`, url: "", hook_pattern: "" }];
+
+    const hypeSlopRe =
+      /\b(\d+\s*(?:billion|trillion|cr|crore)\s*(?:company|valuation|exit|revenue)|built a unicorn|how i made \d+ (?:billion|million)|made \$\d+[bm]\b|retired at \d+)\b/i;
+    const isHypeSlop = (txt) => {
+      const m = hypeSlopRe.exec(String(txt || ""));
+      return Boolean(m && !realProof.toLowerCase().includes(m[0].toLowerCase()));
+    };
 
     const slotWindows = {
       linkedin: ["08:45 AM IST — Peak B2B Founder Morning Scroll", "12:30 PM IST — Peak Lunch Break Discovery", "06:15 PM IST — Peak Post-Work Thought Leadership"],
@@ -2571,22 +2587,34 @@ export async function POST(request) {
       const tr = trends[i % trends.length];
       const topic = topicOverride || tr.topic || `${niche} playbook`;
       const sys =
-        `You are a Social Growth Creative Director using hook-generator, post-writer, post-scorer, graphic-designer & gemini-carousel skills.\n` +
-        `BRAND: ${brandName} | NICHE: ${niche} | VOICE: ${voice}\n` +
-        `RULES: Hook Line 1 <=45 chars (bold, no question mark), Line 2 <=45 chars (contrast). Crisp Indian founder storytelling, zero em dashes, zero fake revenue claims.\n` +
+        `You are a grounded Brand Creative Director using hook-generator, post-writer, post-scorer, graphic-designer & gemini-carousel skills.\n` +
+        `BRAND NAME: ${brandName}\nBRAND STAGE: ${brandStage}\nWHAT BRAND BUILDS / OFFERS: ${brandOffer}\n` +
+        `NICHE: ${niche}\nTARGET AUDIENCE: ${targetAudience}\nVOICE: ${voice}\n` +
+        `VERIFIED PROOF ONLY: ${realProof || "NONE — NEVER invent revenue, valuations, millions of users, or unicorn exits"}\n\n` +
+        `STRICT ANTI-RUBBISH RULES:\n` +
+        `1. Stay 100% inside this brand's ACTUAL niche, stage, and offer. NEVER write billionaire stories ("how I made 2 billion company", unicorn exits, etc.).\n` +
+        `2. Scroll-stopping Hook: Line 1 <=45 chars (concrete tension, no question mark), Line 2 <=45 chars (contrast truth). Zero em dashes.\n` +
         `Return JSON ONLY: title, hook_line_1, hook_line_2, caption, pinned_comment, story_angle, headline_graphic, subheadline_graphic, key_points (4 short strings), stat_callout, score_hook, score_voice, score_value, score_structure, score_shareability, gemini_image_prompt.`;
-      const ai = await generateAiText(cfg, `Platform: ${platform} | Format: ${formatType}\nTrend Topic: ${topic}\nTrend URL: ${tr.url || "N/A"}`, sys);
+      const ai = await generateAiText(cfg, `Platform: ${platform} | Format: ${formatType}\nNiche Signal: ${topic}\nSource URL: ${tr.url || "N/A"}`, sys);
       let parsed = {};
       if (ai.text) {
         try {
           parsed = JSON.parse(ai.text.replace(/^```(?:json)?|```$/gi, "").trim());
         } catch {}
       }
-      const h1 = String(parsed.hook_line_1 || `Most ${niche} teams burn capital.`).slice(0, 55);
-      const h2 = String(parsed.hook_line_2 || "Top 1% founders flip distribution first.").slice(0, 55);
-      const caption = String(
-        parsed.caption ||
-          `${h1}\n${h2}\n\nEveryone in ${niche} is watching this shift: ${topic}.\n\nHere are 3 things top operators do differently:\n\n1. Lead with sharp customer pain, not feature lists.\n2. Turn one real lesson into 5 visual formats.\n3. Ship consistently at peak audience windows.\n\nWhich of these shifts matters most right now? (${brandName})`
+      let rawH1 = String(parsed.hook_line_1 || "");
+      let rawH2 = String(parsed.hook_line_2 || "");
+      let rawCap = String(parsed.caption || "");
+      if (isHypeSlop(`${rawH1} ${rawH2} ${rawCap}`)) {
+        rawH1 = "";
+        rawH2 = "";
+        rawCap = "";
+      }
+      const h1 = (rawH1 || `Most ${niche} teams miss this.`).slice(0, 55);
+      const h2 = (rawH2 || "Fix the workflow before scaling spend.").slice(0, 55);
+      const caption = (
+        rawCap ||
+        `${h1}\n${h2}\n\nBuilding in ${niche} as a ${brandStage}, one bottleneck shows up almost every week:\n\n${topic}.\n\nWhat actually moves the needle for ${targetAudience}:\n\n1. Diagnose where prospects drop off first.\n2. Simplify around one measurable outcome.\n3. Prove it with real work before buying more ads.\n\nAt ${brandName}, we focus directly on ${brandOffer}.\n\nWhere are you seeing friction in ${niche} right now?`
       ).replace(/—/g, "-");
       const sh = Number(parsed.score_hook || 9);
       const sv = Number(parsed.score_voice || 9);
@@ -2648,14 +2676,75 @@ export async function POST(request) {
     const liUrn = String(goals.linkedin_author_urn || "").trim();
     const liTok = String(goals.linkedin_access_token || "").trim();
 
-    if (action !== "post_now") {
+    const editedCaption = body.edited_caption ?? cr.caption ?? "";
+    const editedH1 = body.edited_hook_1 ?? cr.hook_line_1 ?? "";
+    const editedH2 = body.edited_hook_2 ?? cr.hook_line_2 ?? "";
+
+    if (action === "reject") {
+      return json({ creative: { ...cr, status: "rejected", updated_at: nowIso() } });
+    }
+
+    // Build full Trendy Carousel Deck + Realistic Video/Reel Script when approved/requested
+    let prodKit = cr.production_kit || {};
+    if (!prodKit?.carousel_slides?.length || action === "build_kit") {
+      const brand = goals.brand_name || "My Brand";
+      const stage = goals.brand_stage || "Early-Stage Startup";
+      const niche = goals.niche || "Growth";
+      const offer = goals.what_we_do || `delivering measurable outcomes in ${niche}`;
+      const audience = goals.target_audience || "founders and buyers";
+      const realProof = goals.real_proof_points || "";
+      const kpts = cr.graphic_brief?.key_points || [];
+
+      const kitSys =
+        `You are an Elite Social Production Director.\nBRAND: ${brand} (${stage}) | NICHE: ${niche} | OFFER: ${offer} | AUDIENCE: ${audience}\n` +
+        `VERIFIED PROOF ONLY: ${realProof || "NONE — NEVER invent billion/million revenue claims"}\n` +
+        `Return JSON ONLY with keys: carousel_slides (6 objects: {slide_no, role, kicker, headline, body, highlight_chip}) ` +
+        `and video_script ({duration_seconds, music_vibe, cover_title, scenes (5 objects: {timecode, beat, spoken_line, on_screen_text, camera_shot, broll_cue})}).`;
+      const kitAi = await generateAiText(cfg, `Title: ${cr.title}\nHook: ${editedH1} / ${editedH2}\nCopy:\n${editedCaption.slice(0, 1200)}`, kitSys);
+      let kParsed = {};
+      if (kitAi.text && !/\b\d+\s*(?:billion|trillion|cr|crore)\s*(?:company|valuation|exit)\b/i.test(kitAi.text)) {
+        try {
+          kParsed = JSON.parse(kitAi.text.replace(/^```(?:json)?|```$/gi, "").trim());
+        } catch {}
+      }
+      const fallbackSlides = [
+        { slide_no: 1, role: "cover", kicker: `${niche.toUpperCase()} · PLAYBOOK`, headline: cr.graphic_brief?.headline || editedH1, body: editedH2, highlight_chip: `Swipe for ${brand} breakdown →` },
+        { slide_no: 2, role: "problem", kicker: "01 / THE BOTTLENECK", headline: "Why most teams stall here", body: kpts[0] || `Teams in ${niche} chase volume before fixing friction.`, highlight_chip: "Real Pain Point" },
+        { slide_no: 3, role: "insight", kicker: "02 / THE SHIFT", headline: "What actually changes conversion", body: kpts[1] || `Show clear proof of ${offer} in 5 seconds.`, highlight_chip: "Operator Insight" },
+        { slide_no: 4, role: "step", kicker: "03 / EXECUTION", headline: "Step-by-step fix this week", body: kpts[2] || "Audit entry flow, tighten buyer copy, and ship fast.", highlight_chip: "Actionable Step" },
+        { slide_no: 5, role: "contrast", kicker: "04 / REALITY CHECK", headline: "Stop guessing. Measure what converts.", body: kpts[3] || `Replace fluff with problem-led execution in ${niche}.`, highlight_chip: "High Value" },
+        { slide_no: 6, role: "cta", kicker: `05 / ${brand.toUpperCase()}`, headline: `Want this setup for your ${niche} team?`, body: `Save this deck & DM or comment if you want the checklist from ${brand}.`, highlight_chip: `Save & Follow ${brand}` },
+      ];
+      const fallbackVideo = {
+        duration_seconds: 50,
+        music_vibe: "Clean modern lo-fi / subtle percussion under crisp voiceover",
+        cover_title: String(cr.graphic_brief?.headline || cr.title || "").slice(0, 42),
+        scenes: [
+          { timecode: "0:00 - 0:03", beat: "Scroll-Stopping Hook", spoken_line: `${editedH1} ${editedH2}`, on_screen_text: editedH1.slice(0, 42), camera_shot: "Tight chest-up talking head, fast jump cut at 1.5s", broll_cue: `Screen recording of ${niche} problem` },
+          { timecode: "0:03 - 0:15", beat: "Relatable Pain", spoken_line: `If you're in ${niche}, you see why ${audience} bounce before converting.`, on_screen_text: `The real ${niche} leak`, camera_shot: "115% zoom with bold kinetic captions", broll_cue: "Show typical broken flow on screen" },
+          { timecode: "0:15 - 0:35", beat: "Practical Playbook", spoken_line: `Here is how we handle it at ${brand}: ${kpts.slice(0, 2).join("; ") || offer}`, on_screen_text: "Realistic Execution", camera_shot: "Picture-in-picture UI walkthrough", broll_cue: `Product demo showing ${offer}` },
+          { timecode: "0:35 - 0:44", beat: "Realistic Takeaway", spoken_line: realProof.slice(0, 140) || "No hype hacks — just clear execution around buyer problems.", on_screen_text: "Execution > Hype", camera_shot: "Main camera close-up", broll_cue: "Checklist overlay" },
+          { timecode: "0:44 - 0:50", beat: "Direct CTA", spoken_line: `Save this reel & follow ${brand} for practical ${niche} breakdowns.`, on_screen_text: `Save + Follow ${brand}`, camera_shot: "End card with brand handle", broll_cue: "Branded end slide" },
+        ],
+      };
+      prodKit = {
+        design_theme: cr.production_kit?.design_theme || "dark_editorial",
+        generated_at: nowIso(),
+        ai_provider: kitAi.label,
+        carousel_slides: Array.isArray(kParsed.carousel_slides) && kParsed.carousel_slides.length >= 4 ? kParsed.carousel_slides.slice(0, 7) : fallbackSlides,
+        video_script: kParsed.video_script?.scenes?.length ? kParsed.video_script : fallbackVideo,
+      };
+    }
+
+    if (action === "build_kit" || action === "approve_schedule") {
       return json({
         creative: {
           ...cr,
-          status: action === "reject" ? "rejected" : "scheduled",
-          caption: body.edited_caption ?? cr.caption,
-          hook_line_1: body.edited_hook_1 ?? cr.hook_line_1,
-          hook_line_2: body.edited_hook_2 ?? cr.hook_line_2,
+          status: action === "approve_schedule" ? "scheduled" : cr.status,
+          caption: editedCaption,
+          hook_line_1: editedH1,
+          hook_line_2: editedH2,
+          production_kit: prodKit,
           scheduled_for: body.custom_scheduled_for || cr.scheduled_for,
           updated_at: nowIso(),
         },
@@ -2663,8 +2752,8 @@ export async function POST(request) {
     }
 
     let status = "needs_publisher";
-    let detail = "No auto-publisher webhook or LinkedIn API token configured yet. Add a Social Webhook (n8n/Buffer/Make) or download the PNG + copy post now.";
-    const caption = body.edited_caption ?? cr.caption ?? "";
+    let detail = "No auto-publisher webhook or LinkedIn API token configured yet. Add a Social Webhook (n8n/Buffer/Make) or download the Carousel PNGs + Video Script now.";
+    const caption = editedCaption;
 
     if (platform === "linkedin" && liUrn && liTok) {
       try {
@@ -2714,6 +2803,9 @@ export async function POST(request) {
       creative: {
         ...cr,
         caption,
+        hook_line_1: editedH1,
+        hook_line_2: editedH2,
+        production_kit: prodKit,
         status,
         published_at: status === "published" ? nowIso() : null,
         publish_result: detail,

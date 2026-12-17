@@ -265,10 +265,17 @@ def test_social_ai_goals_trends_creatives_and_approval():
 
         upd = client.put(
             "/api/social-ai/goals",
-            json={"brand_name": "ReachTestBrand", "monthly_followers_goal": 25000, "monthly_reach_goal": 500000},
+            json={
+                "brand_name": "ReachTestBrand",
+                "brand_stage": "Early-Stage Startup",
+                "what_we_do": "We build WhatsApp appointment reminders for dental clinics",
+                "monthly_followers_goal": 25000,
+                "monthly_reach_goal": 500000,
+            },
         )
         assert upd.status_code == 200
         assert upd.json()["goals"]["brand_name"] == "ReachTestBrand"
+        assert upd.json()["goals"]["brand_stage"] == "Early-Stage Startup"
         assert upd.json()["goals"]["monthly_followers_goal"] == 25000
 
         prof = client.post(
@@ -280,11 +287,12 @@ def test_social_ai_goals_trends_creatives_and_approval():
 
         gen = client.post(
             "/api/social-ai/creatives/generate",
-            json={"platform": "linkedin", "format_type": "carousel", "topic_override": "AI marketing systems for Indian founders", "count": 1},
+            json={"platform": "linkedin", "format_type": "carousel", "topic_override": "Cutting dental clinic no-shows", "count": 1},
         )
         assert gen.status_code == 200
         cr = gen.json()["creatives"][0]
         assert cr["status"] == "pending_approval"
+        assert "2 billion" not in cr["caption"].lower()
         assert "graphic_brief" in cr and "headline" in cr["graphic_brief"]
 
         app_res = client.post(
@@ -292,8 +300,11 @@ def test_social_ai_goals_trends_creatives_and_approval():
             json={"action": "approve_schedule"},
         )
         assert app_res.status_code == 200
-        assert app_res.json()["creative"]["status"] == "scheduled"
-        assert app_res.json()["creative"]["scheduled_for"]
+        app_cr = app_res.json()["creative"]
+        assert app_cr["status"] == "scheduled"
+        assert app_cr["scheduled_for"]
+        assert len(app_cr["production_kit"]["carousel_slides"]) >= 4
+        assert len(app_cr["production_kit"]["video_script"]["scenes"]) >= 4
 
         pub_res = client.post(
             f"/api/social-ai/creatives/{cr['id']}/action",
