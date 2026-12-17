@@ -16,9 +16,15 @@ import type {
   ResearchMode,
   ResearchTaskBundle,
   ScrapedLead,
+  SocialAiState,
+  SocialCreative,
+  SocialGoals,
+  SocialProfile,
+  SocialTrend,
 } from "./types";
 
 const CLOUD_BUNDLES_KEY = "reach_cloud_bundles_v1";
+const CLOUD_SOCIAL_KEY = "reach_cloud_social_v1";
 const AI_CONFIG_KEY = "reach_ai_config_v1";
 const OUTREACH_CONFIG_KEY = "reach_outreach_config_v1";
 let runtimeMode: "local" | "vercel-cloud" = "local";
@@ -95,6 +101,23 @@ function upsertCloudBundle(bundle: ResearchTaskBundle): void {
   const list = readCloudBundles().filter((b) => b.task.id !== bundle.task.id);
   list.unshift(bundle);
   writeCloudBundles(list);
+}
+
+function readCloudSocial(): SocialAiState | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = localStorage.getItem(CLOUD_SOCIAL_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCloudSocial(state: SocialAiState): void {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(CLOUD_SOCIAL_KEY, JSON.stringify(state));
+  } catch {}
 }
 
 export function getApiBaseUrl(): string {
@@ -453,4 +476,218 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ ...payload, outreach_config: getOutreachConfig() }),
     }),
+
+  // Social AI Workspace APIs (works seamlessly in both Local SQLite 24/7 mode and Vercel Cloud mode)
+  getSocialAiState: async (): Promise<SocialAiState> => {
+    const res = await request<SocialAiState>("/api/social-ai/state");
+    if (res.runtime === "vercel-cloud") runtimeMode = "vercel-cloud";
+    if (runtimeMode === "vercel-cloud") {
+      const local = readCloudSocial();
+      if (local) return local;
+      writeCloudSocial(res);
+    }
+    return res;
+  },
+
+  updateSocialGoals: async (patch: Partial<SocialGoals> & { linkedin_access_token?: string; instagram_access_token?: string }) => {
+    if (runtimeMode === "vercel-cloud") {
+      const cur = readCloudSocial() || (await request<SocialAiState>("/api/social-ai/state"));
+      const merged: SocialGoals = {
+        ...cur.goals,
+        ...patch,
+        linkedin_token_configured: Boolean(patch.linkedin_access_token || cur.goals.linkedin_token_configured),
+        publisher_configured: Boolean(
+          patch.publisher_webhook_url ?? cur.goals.publisher_webhook_url ?? patch.linkedin_access_token ?? cur.goals.linkedin_token_configured
+        ),
+      };
+      if (patch.linkedin_access_token && typeof window !== "undefined") {
+        localStorage.setItem("reach_cloud_li_token", patch.linkedin_access_token);
+      }
+      const next = { ...cur, goals: merged };
+      writeCloudSocial(next);
+      return { goals: merged };
+    }
+    return request<{ goals: SocialGoals }>("/api/social-ai/goals", { method: "PUT", body: JSON.stringify(patch) });
+  },
+
+  addSocialProfile: async (payload: { role: "self" | "leader"; name: string; platform: SocialProfile["platform"]; handle: string; niche?: string }) => {
+    if (runtimeMode === "vercel-cloud") {
+      const cur = readCloudSocial() || (await request<SocialAiState>("/api/social-ai/state"));
+      const raw = payload.handle.trim();
+      const h = raw.startsWith("http") ? new URL(raw).pathname.replace(/^\/+|\/+$/g, "").split("/").pop() || raw : raw.replace(/^@/, "");
+      const urlMap: Record<string, string> = {
+        instagram: `https://www.instagram.com/${h}/`,
+        linkedin: `https://www.linkedin.com/in/${h}/`,
+        youtube: `https://www.youtube.com/@${h}`,
+        x: `https://x.com/${h}`,
+        web: `https://${h}`,
+      };
+      const prof: SocialProfile = {
+        id: `prof_${Date.now().toString(36)}`,
+        role: payload.role,
+        name: payload.name || h,
+        platform: payload.platform,
+        handle: h,
+        url: raw.startsWith("http") ? raw : urlMap[payload.platform] || `https://${h}`,
+        followers_label: "Not analyzed yet",
+        niche: payload.niche || cur.goals.niche,
+        bio_summary: "",
+        content_patterns: [],
+        top_hooks: [],
+        posting_cadence: "Unknown",
+        analysis: {},
+        verification_status: "pending",
+        created_at: new Date().toISOString(),
+      };
+      const next = { ...cur, profiles: [prof, ...cur.profiles.filter((x) => x.handle.toLowerCase() !== h.toLowerCase() || x.platform !== payload.platform)] };
+      writeCloudSocial(next);
+      return { profile: prof };
+    }
+    return request<{ profile: SocialProfile }>("/api/social-ai/profiles", { method: "POST", body: JSON.stringify(payload) });
+  },
+
+  deleteSocialProfile: async (profileId: string) => {
+    if (runtimeMode === "vercel-cloud") {
+      const cur = readCloudSocial();
+      if (cur) writeCloudSocial({ ...cur, profiles: cur.profiles.filter((p) => p.id !== profileId) });
+      return { ok: true };
+    }
+    return request<{ ok: boolean }>(`/api/social-ai/profiles/${encodeURIComponent(profileId)}`, { method: "DELETE" });
+  },
+
+  discoverMarketLeaders: async (niche: string, platform: "instagram" | "linkedin" | "youtube" | "x") => {
+    const res = await request<{ profiles: SocialProfile[]; count: number }>("/api/social-ai/discover-leaders", {
+      method: "POST",
+      body: JSON.stringify({ niche, platform }),
+    });
+    if (runtimeMode === "vercel-cloud") {
+      const cur = readCloudSocial();
+      if (cur && res.profiles?.length) {
+        const existingHandles = new Set(cur.profiles.map((p) => `${p.platform}:${p.handle.toLowerCase()}`));
+        const fresh = res.profiles.filter((p) => !existingHandles.has(`${p.platform}:${p.handle.toLowerCase()}`));
+        writeCloudSocial({ ...cur, profiles: [...fresh, ...cur.profiles] });
+      }
+    }
+    return res;
+  },
+
+  analyzeSocialAccounts: async (role?: "self" | "leader") => {
+    const cur = runtimeMode === "vercel-cloud" ? readCloudSocial() : null;
+    const res = await request<{ analyzed_count: number; profiles: SocialProfile[]; gap_playbook: string; provider?: string }>(
+      "/api/social-ai/analyze",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          role: role || null,
+          niche: cur?.goals.niche,
+          goals: cur?.goals,
+          profiles: cur ? cur.profiles.filter((p) => !role || p.role === role) : [],
+        }),
+      }
+    );
+    if (runtimeMode === "vercel-cloud" && cur && res.profiles) {
+      const map = new Map(res.profiles.map((p) => [p.id, p]));
+      const merged = cur.profiles.map((p) => map.get(p.id) || p);
+      writeCloudSocial({ ...cur, profiles: merged });
+    }
+    return res;
+  },
+
+  scanSocialTrends: async (niche?: string) => {
+    const res = await request<{ trends: SocialTrend[]; count: number }>("/api/social-ai/trends/scan", {
+      method: "POST",
+      body: JSON.stringify({ niche: niche || "" }),
+    });
+    if (runtimeMode === "vercel-cloud") {
+      const cur = readCloudSocial();
+      if (cur) writeCloudSocial({ ...cur, trends: res.trends || [] });
+    }
+    return res;
+  },
+
+  generateSocialCreatives: async (payload: {
+    platform: SocialCreative["platform"];
+    format_type: "carousel" | "post" | "reel_script" | "thread" | "infographic";
+    topic_override?: string;
+    count?: number;
+  }) => {
+    const cur = runtimeMode === "vercel-cloud" ? readCloudSocial() : null;
+    const res = await request<{ creatives: SocialCreative[]; count: number }>("/api/social-ai/creatives/generate", {
+      method: "POST",
+      body: JSON.stringify({ ...payload, goals: cur?.goals, trends: cur?.trends }),
+    });
+    if (runtimeMode === "vercel-cloud" && cur) {
+      writeCloudSocial({ ...cur, creatives: [...(res.creatives || []), ...cur.creatives] });
+    }
+    return res;
+  },
+
+  actionSocialCreative: async (
+    creative: SocialCreative,
+    payload: {
+      action: "approve_schedule" | "post_now" | "reject";
+      custom_scheduled_for?: string;
+      edited_caption?: string;
+      edited_hook_1?: string;
+      edited_hook_2?: string;
+    }
+  ) => {
+    const cur = runtimeMode === "vercel-cloud" ? readCloudSocial() : null;
+    const liTok = typeof window !== "undefined" ? localStorage.getItem("reach_cloud_li_token") || "" : "";
+    const res = await request<{ creative: SocialCreative }>(`/api/social-ai/creatives/${encodeURIComponent(creative.id)}/action`, {
+      method: "POST",
+      body: JSON.stringify({
+        ...payload,
+        creative,
+        goals: cur ? { ...cur.goals, linkedin_access_token: liTok } : undefined,
+      }),
+    });
+    if (runtimeMode === "vercel-cloud" && cur && res.creative) {
+      writeCloudSocial({
+        ...cur,
+        creatives: cur.creatives.map((c) => (c.id === creative.id ? res.creative : c)),
+      });
+    }
+    return res;
+  },
+
+  deleteSocialCreative: async (creativeId: string) => {
+    if (runtimeMode === "vercel-cloud") {
+      const cur = readCloudSocial();
+      if (cur) writeCloudSocial({ ...cur, creatives: cur.creatives.filter((c) => c.id !== creativeId) });
+      return { ok: true };
+    }
+    return request<{ ok: boolean }>(`/api/social-ai/creatives/${encodeURIComponent(creativeId)}`, { method: "DELETE" });
+  },
+
+  runAutopilotTick: async (force = true) => {
+    if (runtimeMode === "vercel-cloud") {
+      const cur = readCloudSocial();
+      if (!cur) return { ran_at: new Date().toISOString(), generated_creatives: 0, due_published_count: 0 };
+      const nowIso = new Date().toISOString();
+      let pubCount = 0;
+      const due = cur.creatives.filter((c) => c.status === "scheduled" && c.scheduled_for && c.scheduled_for <= nowIso);
+      for (const c of due) {
+        const res = await api.actionSocialCreative(c, { action: "post_now" });
+        if (res.creative.status === "published") pubCount++;
+      }
+      let genCount = 0;
+      if (force) {
+        const tr = await api.scanSocialTrends(cur.goals.niche);
+        if (tr.trends?.length) {
+          const cr = await api.generateSocialCreatives({ platform: "linkedin", format_type: "carousel", count: 2 });
+          genCount = cr.creatives?.length || 0;
+        }
+      }
+      const updated = readCloudSocial();
+      if (updated) {
+        writeCloudSocial({ ...updated, goals: { ...updated.goals, last_autopilot_run: nowIso } });
+      }
+      return { ran_at: nowIso, generated_creatives: genCount, due_published_count: pubCount };
+    }
+    return request<{ ran_at: string; generated_creatives: number; due_published_count: number }>(
+      `/api/social-ai/autopilot-tick?force=${force}`,
+      { method: "POST" }
+    );
+  },
 };

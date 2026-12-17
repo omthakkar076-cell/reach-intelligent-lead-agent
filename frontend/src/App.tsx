@@ -8,6 +8,7 @@ import { OverviewPage } from "./components/OverviewPage";
 import { ResearchWorkspace } from "./components/ResearchWorkspace";
 import { SettingsPage } from "./components/SettingsPage";
 import { Sidebar } from "./components/Sidebar";
+import { SocialAiPage } from "./components/SocialAiPage";
 import type { ChannelInfo, NavSection, OverviewResponse, ResearchMode, ResearchTaskBundle } from "./types";
 
 export default function App() {
@@ -177,6 +178,8 @@ export default function App() {
           {nav === "lead-scraper" && (
             <LeadScraperPage onOpenSettings={() => setNav("settings")} onOpenChannels={() => setNav("channels")} />
           )}
+
+          {nav === "social-ai" && <SocialAiPage />}
 
           {isResearchSection && (
             <ResearchWorkspace

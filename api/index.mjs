@@ -1561,6 +1561,46 @@ export async function GET(request) {
   if (path === "/api/history") return json({ tasks: [] });
   if (path === "/api/reports") return json({ reports: [] });
 
+  if (path === "/api/social-ai/state") {
+    return json({
+      runtime: "vercel-cloud",
+      goals: {
+        brand_name: "My Brand",
+        niche: "AI Automation & Digital Growth",
+        target_audience: "Indian startup founders, D2C brands, and SMB owners",
+        voice_persona:
+          "Top Indian Founder Voice (Nikhil Kamath / Deepinder Goyal / Kunal Shah style: crisp storytelling, unit-economics depth, contrarian hooks, authentic lessons, zero fluff)",
+        brand_primary_hex: "#0f172a",
+        brand_accent_hex: "#6366f1",
+        monthly_followers_goal: 10000,
+        current_followers: 0,
+        monthly_reach_goal: 250000,
+        current_reach: 0,
+        posts_per_week: 7,
+        timezone: "Asia/Kolkata",
+        autopilot_enabled: true,
+        trend_interval_hours: 6,
+        last_autopilot_run: null,
+        publisher_webhook_url: "",
+        linkedin_author_urn: "",
+      },
+      profiles: [],
+      trends: [],
+      creatives: [],
+      skills_installed: [
+        "voice-builder",
+        "hook-generator",
+        "post-writer",
+        "post-scorer",
+        "graphic-designer",
+        "gemini-carousel",
+        "reels-scripting",
+        "niche-research",
+        "pinned-comment",
+      ],
+    });
+  }
+
   return json({ detail: "Not found" }, 404);
 }
 
@@ -2338,6 +2378,347 @@ export async function POST(request) {
     return json({
       pitch: res.text || fallbackPitch,
       provider: res.text ? res.label : res.error ? `Fallback (${res.error})` : "Evidence Template (Add AI Key in Settings)",
+    });
+  }
+
+  if (path === "/api/social-ai/discover-leaders") {
+    const niche = String(body.niche || "AI & Digital Marketing").trim();
+    const platform = String(body.platform || "instagram").toLowerCase();
+    const domMap = {
+      instagram: "site:instagram.com",
+      linkedin: "site:linkedin.com/in OR site:linkedin.com/company",
+      youtube: "site:youtube.com/@",
+      x: "site:x.com",
+    };
+    const siteF = domMap[platform] || "site:instagram.com";
+    const [exaHits, ddgHits] = await Promise.all([
+      exaSearch(`${siteF} top ${niche} founder creator followers`, 8).catch(() => []),
+      duckDuckGoSearch(`top ${niche} influencers founders India ${platform}`, 6).catch(() => []),
+    ]);
+    const profiles = [];
+    const seen = new Set();
+    for (const hit of [...exaHits, ...ddgHits]) {
+      const u = String(hit.url || "");
+      if (!isSafePublicHttpUrl(u)) continue;
+      if (/\/(p|reel|status|posts)\/|watch\?/i.test(u)) continue;
+      try {
+        const parsed = new URL(u);
+        const slug = parsed.pathname.replace(/^\/+|\/+$/g, "").split("/").pop().replace(/^@/, "");
+        if (!slug || slug.length < 2 || seen.has(slug.toLowerCase())) continue;
+        seen.add(slug.toLowerCase());
+        const nm = String(hit.title || slug).split("|")[0].split("(")[0].trim().slice(0, 60);
+        profiles.push({
+          id: `prof_${crypto.randomUUID().replace(/-/g, "").slice(0, 10)}`,
+          role: "leader",
+          name: nm || slug,
+          platform,
+          handle: slug,
+          url: u,
+          followers_label: "Not analyzed yet",
+          niche,
+          bio_summary: String(hit.text || hit.snippet || "").slice(0, 240),
+          content_patterns: [],
+          top_hooks: [],
+          posting_cadence: "Unknown",
+          analysis: {},
+          verification_status: "pending",
+          last_analyzed_at: null,
+          created_at: nowIso(),
+        });
+        if (profiles.length >= 5) break;
+      } catch {}
+    }
+    return json({ profiles, count: profiles.length });
+  }
+
+  if (path === "/api/social-ai/analyze") {
+    const niche = String(body.niche || "AI & Digital Marketing").trim();
+    const goals = body.goals || {};
+    const profiles = Array.isArray(body.profiles) ? body.profiles.slice(0, 20) : [];
+    const updated = await Promise.all(
+      profiles.map(async (p) => {
+        let bio = p.bio_summary || "";
+        let followersLabel = "Public count hidden / requires platform OAuth";
+        let verStatus = "snippet_verified";
+        const snippets = [];
+        if (p.url && isSafePublicHttpUrl(p.url)) {
+          try {
+            const r = await fetch(p.url, { headers: { "User-Agent": UA }, redirect: "follow", signal: AbortSignal.timeout(5000) });
+            if (r.ok && (r.headers.get("content-type") || "").toLowerCase().includes("text/html")) {
+              const rawHtml = (await r.text()).slice(0, 150000);
+              const metaDesc = extractMetaTag(rawHtml, "og:description") || extractMetaTag(rawHtml, "description");
+              if (metaDesc) bio = metaDesc.slice(0, 260);
+              const m = /(\d[\d.,]*\s*[KMBkmb]?\+?\s*(?:Followers|Subscribers|followers|subscribers))/.exec(`${metaDesc || ""} ${stripHtmlTags(rawHtml).slice(0, 2500)}`);
+              if (m) followersLabel = m[1].trim();
+              verStatus = "live_public_verified";
+            }
+          } catch {}
+        }
+        const [exaH, ddgH] = await Promise.all([
+          exaSearch(`"${p.handle}" ${p.platform} ${niche}`, 3).catch(() => []),
+          duckDuckGoSearch(`"${p.handle}" ${p.platform} ${niche}`, 3).catch(() => []),
+        ]);
+        for (const h of [...exaH, ...ddgH]) {
+          const line = `${h.title || ""} — ${(h.text || h.snippet || "").slice(0, 240)}`;
+          snippets.push(line);
+          if (followersLabel.startsWith("Public count")) {
+            const m = /(\d[\d.,]*\s*[KMBkmb]?\+?\s*(?:Followers|Subscribers|followers|subscribers))/.exec(line);
+            if (m) followersLabel = m[1].trim();
+          }
+          if (!bio) bio = (h.text || h.snippet || "").slice(0, 240);
+        }
+        let takeaway = `Verified (${verStatus}). Study top format hooks and benchmark against ${niche} leaders.`;
+        let patterns = ["Founder storytelling & lessons", "Tactical how-to breakdowns", "Contrarian takes"];
+        let hooks = ["Stop chasing vanity reach; fix retention first.", "What most Indian founders miss in Year 1"];
+        let cadence = "Consistent multi-format cadence";
+        const ai = await generateAiText(
+          cfg,
+          `Analyze ${p.name} (@${p.handle} on ${p.platform}, role: ${p.role}) using ONLY observed facts:\nFollowers: ${followersLabel}\nBio: ${bio}\nExcerpts:\n${snippets.join("\n")}\n\nReturn JSON ONLY with keys: content_patterns (array), top_hooks (array), cadence_note, competitive_takeaway.`,
+          "You are a social growth analyst following profile-optimizer rubrics. Cite only observed facts."
+        );
+        if (ai.text) {
+          try {
+            const parsed = JSON.parse(ai.text.replace(/^```(?:json)?|```$/gi, "").trim());
+            if (Array.isArray(parsed.content_patterns)) patterns = parsed.content_patterns.slice(0, 5);
+            if (Array.isArray(parsed.top_hooks)) hooks = parsed.top_hooks.slice(0, 4);
+            if (parsed.cadence_note) cadence = parsed.cadence_note;
+            if (parsed.competitive_takeaway) takeaway = parsed.competitive_takeaway;
+          } catch {
+            takeaway = ai.text.slice(0, 340);
+          }
+        }
+        return {
+          ...p,
+          followers_label: followersLabel,
+          bio_summary: bio || "No public bio exposed (platform gated).",
+          content_patterns: patterns,
+          top_hooks: hooks,
+          posting_cadence: cadence,
+          analysis: { takeaway, snippets_sampled: snippets.length, ai_provider: ai.label },
+          verification_status: bio || snippets.length ? verStatus : "platform_gated",
+          last_analyzed_at: nowIso(),
+        };
+      })
+    );
+    const lines = updated.map((x) => `- [${String(x.role).toUpperCase()}] ${x.name} (${x.platform} @${x.handle}) | ${x.followers_label} | ${x.analysis?.takeaway || ""}`).join("\n");
+    const pb = await generateAiText(
+      cfg,
+      `Brand: ${goals.brand_name || "My Brand"} (${niche})\nMonthly Goal: ${goals.monthly_followers_goal || 10000} followers\n\n${lines}\n\nWrite a crisp 5-bullet competitive strategy playbook.`,
+      "You are a Chief Social Strategist. Ground advice in analyzed accounts only."
+    );
+    return json({
+      analyzed_count: updated.length,
+      profiles: updated,
+      gap_playbook: pb.text || `### Competitive Playbook\n${lines}\n- Focus on scroll-stopping 2-line hooks, carousels (1080x1350), and Indian founder storytelling at peak IST slots.`,
+      provider: pb.label,
+    });
+  }
+
+  if (path === "/api/social-ai/trends/scan") {
+    const niche = String(body.niche || "AI Automation & Digital Growth").trim();
+    const qSpecs = [
+      { q: `${niche} viral founder story lessons trends 2026`, p: "linkedin" },
+      { q: `site:youtube.com/watch ${niche} growth strategy breakdown`, p: "youtube" },
+      { q: `site:reddit.com ${niche} marketing growth case study`, p: "x" },
+      { q: `site:instagram.com ${niche} viral reel carousel`, p: "instagram" },
+    ];
+    const batches = await Promise.all(qSpecs.map((s) => exaSearch(s.q, 4).catch(() => [])));
+    const trends = [];
+    const seen = new Set();
+    const now = nowIso();
+    batches.forEach((arr, idx) => {
+      arr.forEach((it, pos) => {
+        if (!it?.url || seen.has(it.url) || !isSafePublicHttpUrl(it.url)) return;
+        seen.add(it.url);
+        const title = String(it.title || niche).slice(0, 110);
+        trends.push({
+          id: `tr_${crypto.randomUUID().replace(/-/g, "").slice(0, 10)}`,
+          topic: title,
+          platform: qSpecs[idx].p,
+          hook_pattern: String(it.text || "").slice(0, 140) || `Contrarian breakdown on ${title.slice(0, 60)}`,
+          why_viral: `Breakout engagement signal discovered on ${qSpecs[idx].p} for ${niche}.`,
+          source_title: title,
+          source_url: it.url,
+          published_at: now,
+          virality_score: Math.max(68, 94 - pos * 5 - idx * 2),
+          discovered_at: now,
+        });
+      });
+    });
+    return json({ trends: trends.slice(0, 16), count: trends.length });
+  }
+
+  if (path === "/api/social-ai/creatives/generate") {
+    const platform = String(body.platform || "linkedin").toLowerCase();
+    const formatType = String(body.format_type || "carousel").toLowerCase();
+    const topicOverride = String(body.topic_override || "").trim();
+    const count = Math.min(4, Math.max(1, Number(body.count || 2)));
+    const goals = body.goals || {};
+    const niche = goals.niche || "AI Automation & Digital Growth";
+    const brandName = goals.brand_name || "My Brand";
+    const voice = goals.voice_persona || "Top Indian Founder Voice (crisp, contrarian, storytelling, zero fluff)";
+    const trends = Array.isArray(body.trends) && body.trends.length ? body.trends : [{ topic: topicOverride || `${niche} breakout growth strategy`, url: "", hook_pattern: "" }];
+
+    const slotWindows = {
+      linkedin: ["08:45 AM IST — Peak B2B Founder Morning Scroll", "12:30 PM IST — Peak Lunch Break Discovery", "06:15 PM IST — Peak Post-Work Thought Leadership"],
+      instagram: ["07:30 PM IST — Prime Evening Virality Window", "01:15 PM IST — Peak Afternoon Reel / Carousel Window", "09:00 PM IST — Night High-Engagement Window"],
+      x: ["09:15 AM IST — Morning Startup Timeline Spike", "01:30 PM IST — Midday Debate Peak"],
+      youtube: ["06:00 PM IST — Prime Shorts / Video Discovery Window", "08:30 PM IST — Evening Peak Watch Window"],
+    };
+
+    const creatives = [];
+    for (let i = 0; i < count; i++) {
+      const tr = trends[i % trends.length];
+      const topic = topicOverride || tr.topic || `${niche} playbook`;
+      const sys =
+        `You are a Social Growth Creative Director using hook-generator, post-writer, post-scorer, graphic-designer & gemini-carousel skills.\n` +
+        `BRAND: ${brandName} | NICHE: ${niche} | VOICE: ${voice}\n` +
+        `RULES: Hook Line 1 <=45 chars (bold, no question mark), Line 2 <=45 chars (contrast). Crisp Indian founder storytelling, zero em dashes, zero fake revenue claims.\n` +
+        `Return JSON ONLY: title, hook_line_1, hook_line_2, caption, pinned_comment, story_angle, headline_graphic, subheadline_graphic, key_points (4 short strings), stat_callout, score_hook, score_voice, score_value, score_structure, score_shareability, gemini_image_prompt.`;
+      const ai = await generateAiText(cfg, `Platform: ${platform} | Format: ${formatType}\nTrend Topic: ${topic}\nTrend URL: ${tr.url || "N/A"}`, sys);
+      let parsed = {};
+      if (ai.text) {
+        try {
+          parsed = JSON.parse(ai.text.replace(/^```(?:json)?|```$/gi, "").trim());
+        } catch {}
+      }
+      const h1 = String(parsed.hook_line_1 || `Most ${niche} teams burn capital.`).slice(0, 55);
+      const h2 = String(parsed.hook_line_2 || "Top 1% founders flip distribution first.").slice(0, 55);
+      const caption = String(
+        parsed.caption ||
+          `${h1}\n${h2}\n\nEveryone in ${niche} is watching this shift: ${topic}.\n\nHere are 3 things top operators do differently:\n\n1. Lead with sharp customer pain, not feature lists.\n2. Turn one real lesson into 5 visual formats.\n3. Ship consistently at peak audience windows.\n\nWhich of these shifts matters most right now? (${brandName})`
+      ).replace(/—/g, "-");
+      const sh = Number(parsed.score_hook || 9);
+      const sv = Number(parsed.score_voice || 9);
+      const sva = Number(parsed.score_value || 9);
+      const ss = Number(parsed.score_structure || 9);
+      const ssh = Number(parsed.score_shareability || 9);
+      const total50 = Math.min(50, sh + sv + sva + ss + ssh);
+      const slotDate = new Date(Date.now() + (i + 1) * 4 * 3600 * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+      const winLabels = slotWindows[platform] || slotWindows.linkedin;
+      const graphicBrief = {
+        layout_type: formatType,
+        brand_name: brandName,
+        primary_hex: goals.brand_primary_hex || "#0f172a",
+        accent_hex: goals.brand_accent_hex || "#6366f1",
+        headline: String(parsed.headline_graphic || topic).slice(0, 65),
+        subheadline: String(parsed.subheadline_graphic || h2).slice(0, 90),
+        stat_callout: String(parsed.stat_callout || `${niche} Playbook`).slice(0, 38),
+        key_points: Array.isArray(parsed.key_points)
+          ? parsed.key_points.slice(0, 4).map((x) => String(x).slice(0, 88))
+          : ["Lead with a 2-line pattern interrupt", "Back every insight with clear logic", "Keep frames scannable on mobile", `Build long-term brand moat (${brandName})`],
+        footer: `${brandName} · Founder Playbook`,
+      };
+      creatives.push({
+        id: `cr_${crypto.randomUUID().replace(/-/g, "").slice(0, 10)}`,
+        platform,
+        format: formatType,
+        status: "pending_approval",
+        title: String(parsed.title || topic).slice(0, 88),
+        hook_line_1: h1,
+        hook_line_2: h2,
+        caption,
+        pinned_comment: String(parsed.pinned_comment || `Want our checklist on ${niche}? Comment below.`).replace(/—/g, "-"),
+        story_angle: String(parsed.story_angle || `Indian Founder Contrarian Breakdown (${ai.label})`),
+        viral_score: Math.min(98, Math.round((total50 / 50) * 100)),
+        score_breakdown: { hook_strength: sh, founder_voice: sv, value_density: sva, scroll_structure: ss, shareability: ssh, total_50: total50, ai_provider: ai.label },
+        graphic_brief: graphicBrief,
+        gemini_image_prompt:
+          parsed.gemini_image_prompt ||
+          `Create a crisp 1080x1350 graphic for ${platform}. Primary: ${graphicBrief.primary_hex}, Accent: ${graphicBrief.accent_hex}. Headline: "${graphicBrief.headline}". Points: ${graphicBrief.key_points.join(" | ")}. Footer: ${graphicBrief.footer}.`,
+        trend_source_url: tr.source_url || tr.url || "",
+        trend_topic: topic,
+        best_post_time_label: winLabels[i % winLabels.length],
+        scheduled_for: slotDate,
+        published_at: null,
+        publish_result: null,
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      });
+    }
+    return json({ creatives, count: creatives.length });
+  }
+
+  if (path === "/api/social-ai/publish" || /^\/api\/social-ai\/creatives\/[^/]+\/action$/.test(path)) {
+    const cr = body.creative || {};
+    const goals = body.goals || {};
+    const action = body.action || "post_now";
+    const platform = String(cr.platform || "linkedin").toLowerCase();
+    const webhook = String(goals.publisher_webhook_url || "").trim();
+    const liUrn = String(goals.linkedin_author_urn || "").trim();
+    const liTok = String(goals.linkedin_access_token || "").trim();
+
+    if (action !== "post_now") {
+      return json({
+        creative: {
+          ...cr,
+          status: action === "reject" ? "rejected" : "scheduled",
+          caption: body.edited_caption ?? cr.caption,
+          hook_line_1: body.edited_hook_1 ?? cr.hook_line_1,
+          hook_line_2: body.edited_hook_2 ?? cr.hook_line_2,
+          scheduled_for: body.custom_scheduled_for || cr.scheduled_for,
+          updated_at: nowIso(),
+        },
+      });
+    }
+
+    let status = "needs_publisher";
+    let detail = "No auto-publisher webhook or LinkedIn API token configured yet. Add a Social Webhook (n8n/Buffer/Make) or download the PNG + copy post now.";
+    const caption = body.edited_caption ?? cr.caption ?? "";
+
+    if (platform === "linkedin" && liUrn && liTok) {
+      try {
+        const r = await fetch("https://api.linkedin.com/v2/ugcPosts", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${liTok}`, "X-Restli-Protocol-Version": "2.0.0", "Content-Type": "application/json" },
+          body: JSON.stringify({
+            author: liUrn,
+            lifecycleState: "PUBLISHED",
+            specificContent: { "com.linkedin.ugc.ShareContent": { shareCommentary: { text: caption.slice(0, 2950) }, shareMediaCategory: "NONE" } },
+            visibility: { "com.linkedin.ugc.MemberNetworkVisibility": "PUBLIC" },
+          }),
+          signal: AbortSignal.timeout(12000),
+        });
+        if (r.ok) {
+          status = "published";
+          detail = `Published live to LinkedIn (${r.headers.get("x-restli-id") || `HTTP ${r.status}`})`;
+        } else {
+          status = "publish_failed";
+          detail = `LinkedIn API HTTP ${r.status}: ${(await r.text()).slice(0, 140)}`;
+        }
+      } catch (e) {
+        status = "publish_failed";
+        detail = e.message;
+      }
+    } else if (webhook) {
+      if (!isSafePublicHttpUrl(webhook)) {
+        status = "publish_failed";
+        detail = "Publisher Webhook URL must be a valid public http(s) URL.";
+      } else {
+        try {
+          const r = await fetch(webhook, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ event: "reach_social_publish", ...cr, caption, triggered_at: nowIso() }),
+            signal: AbortSignal.timeout(12000),
+          });
+          status = r.ok ? "published" : "publish_failed";
+          detail = r.ok ? `Dispatched to Social Webhook (HTTP ${r.status})` : `Webhook HTTP ${r.status}`;
+        } catch (e) {
+          status = "publish_failed";
+          detail = e.message;
+        }
+      }
+    }
+    return json({
+      creative: {
+        ...cr,
+        caption,
+        status,
+        published_at: status === "published" ? nowIso() : null,
+        publish_result: detail,
+        updated_at: nowIso(),
+      },
     });
   }
 

@@ -254,3 +254,54 @@ def test_realtime_lead_scraper_and_ssrf_guard():
         assert "website_status" in first_lead
         assert "company_type" in first_lead
         assert "verification_level" in first_lead
+
+
+def test_social_ai_goals_trends_creatives_and_approval():
+    with TestClient(app) as client:
+        st = client.get("/api/social-ai/state")
+        assert st.status_code == 200
+        assert "goals" in st.json()
+        assert "graphic-designer" in st.json()["skills_installed"]
+
+        upd = client.put(
+            "/api/social-ai/goals",
+            json={"brand_name": "ReachTestBrand", "monthly_followers_goal": 25000, "monthly_reach_goal": 500000},
+        )
+        assert upd.status_code == 200
+        assert upd.json()["goals"]["brand_name"] == "ReachTestBrand"
+        assert upd.json()["goals"]["monthly_followers_goal"] == 25000
+
+        prof = client.post(
+            "/api/social-ai/profiles",
+            json={"role": "self", "name": "ReachTestBrand", "platform": "linkedin", "handle": "reachtestbrand"},
+        )
+        assert prof.status_code == 200
+        pid = prof.json()["profile"]["id"]
+
+        gen = client.post(
+            "/api/social-ai/creatives/generate",
+            json={"platform": "linkedin", "format_type": "carousel", "topic_override": "AI marketing systems for Indian founders", "count": 1},
+        )
+        assert gen.status_code == 200
+        cr = gen.json()["creatives"][0]
+        assert cr["status"] == "pending_approval"
+        assert "graphic_brief" in cr and "headline" in cr["graphic_brief"]
+
+        app_res = client.post(
+            f"/api/social-ai/creatives/{cr['id']}/action",
+            json={"action": "approve_schedule"},
+        )
+        assert app_res.status_code == 200
+        assert app_res.json()["creative"]["status"] == "scheduled"
+        assert app_res.json()["creative"]["scheduled_for"]
+
+        pub_res = client.post(
+            f"/api/social-ai/creatives/{cr['id']}/action",
+            json={"action": "post_now"},
+        )
+        assert pub_res.status_code == 200
+        # Honest fallback when no external publisher webhook or token is configured
+        assert pub_res.json()["creative"]["status"] in ("needs_publisher", "published")
+
+        client.delete(f"/api/social-ai/profiles/{pid}")
+        client.delete(f"/api/social-ai/creatives/{cr['id']}")

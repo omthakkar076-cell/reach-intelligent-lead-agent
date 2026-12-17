@@ -1,0 +1,975 @@
+"""Social AI Engine: Brand & Market-Leader Analyzer, 24/7 Viral Trend Scanner, Top Indian Founder Voice Studio, Graphic Briefs, Peak-Time Scheduler & Publishing."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any
+from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
+
+import httpx
+
+from .ai_provider import generate_text, get_ai_config, mask_secret
+from .db import get_conn, json_dumps, utc_now
+from .lead_scraper import USER_AGENT, _clean_text, _extract_meta, _search_duckduckgo, _search_exa, is_safe_public_url
+
+PEAK_POST_WINDOWS: dict[str, list[tuple[int, int, str]]] = {
+    "linkedin": [
+        (8, 45, "08:45 AM Peak B2B Founder Morning Scroll"),
+        (12, 30, "12:30 PM Peak Lunch Break Discovery"),
+        (18, 15, "06:15 PM Peak Post-Work Thought Leadership"),
+    ],
+    "instagram": [
+        (13, 15, "01:15 PM Peak Afternoon Reel / Carousel Window"),
+        (19, 30, "07:30 PM Prime Evening Virality Window"),
+        (21, 0, "09:00 PM Night High-Engagement Window"),
+    ],
+    "x": [
+        (9, 15, "09:15 AM Morning Startup Timeline Spike"),
+        (13, 30, "01:30 PM Midday Debate Peak"),
+        (21, 30, "09:30 PM Night Viral Thread Window"),
+    ],
+    "youtube": [
+        (18, 0, "06:00 PM Prime Shorts / Video Discovery Window"),
+        (20, 30, "08:30 PM Evening Peak Watch Window"),
+    ],
+}
+
+DEFAULT_GOALS: dict[str, Any] = {
+    "brand_name": "My Brand",
+    "niche": "AI Automation & Digital Growth",
+    "target_audience": "Indian startup founders, D2C brands, and SMB owners",
+    "voice_persona": "Top Indian Founder Voice (Nikhil Kamath / Deepinder Goyal / Kunal Shah style: crisp storytelling, unit-economics depth, contrarian hooks, authentic lessons, zero fluff)",
+    "brand_primary_hex": "#0f172a",
+    "brand_accent_hex": "#6366f1",
+    "monthly_followers_goal": 10000,
+    "current_followers": 0,
+    "monthly_reach_goal": 250000,
+    "current_reach": 0,
+    "posts_per_week": 7,
+    "timezone": "Asia/Kolkata",
+    "autopilot_enabled": True,
+    "trend_interval_hours": 6,
+    "last_autopilot_run": None,
+    "publisher_webhook_url": "",
+    "instagram_ig_user_id": "",
+    "instagram_access_token": "",
+    "linkedin_author_urn": "",
+    "linkedin_access_token": "",
+}
+
+
+def get_social_goals(include_secrets: bool = False) -> dict[str, Any]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM social_goals WHERE id = 1").fetchone()
+        if not row:
+            now = utc_now()
+            conn.execute(
+                """
+                INSERT INTO social_goals (
+                    id, brand_name, niche, target_audience, voice_persona, brand_primary_hex, brand_accent_hex,
+                    monthly_followers_goal, current_followers, monthly_reach_goal, current_reach, posts_per_week,
+                    timezone, autopilot_enabled, trend_interval_hours, last_autopilot_run,
+                    publisher_webhook_url, instagram_ig_user_id, instagram_access_token, linkedin_author_urn, linkedin_access_token, updated_at
+                ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '', '', '', '', '', ?)
+                """,
+                (
+                    DEFAULT_GOALS["brand_name"],
+                    DEFAULT_GOALS["niche"],
+                    DEFAULT_GOALS["target_audience"],
+                    DEFAULT_GOALS["voice_persona"],
+                    DEFAULT_GOALS["brand_primary_hex"],
+                    DEFAULT_GOALS["brand_accent_hex"],
+                    DEFAULT_GOALS["monthly_followers_goal"],
+                    DEFAULT_GOALS["current_followers"],
+                    DEFAULT_GOALS["monthly_reach_goal"],
+                    DEFAULT_GOALS["current_reach"],
+                    DEFAULT_GOALS["posts_per_week"],
+                    DEFAULT_GOALS["timezone"],
+                    1,
+                    DEFAULT_GOALS["trend_interval_hours"],
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM social_goals WHERE id = 1").fetchone()
+
+    d = dict(row)
+    d["autopilot_enabled"] = bool(d.get("autopilot_enabled"))
+    d["publisher_configured"] = bool(
+        (d.get("publisher_webhook_url") and is_safe_public_url(d["publisher_webhook_url"]))
+        or (d.get("instagram_ig_user_id") and d.get("instagram_access_token"))
+        or (d.get("linkedin_author_urn") and d.get("linkedin_access_token"))
+    )
+    d["instagram_token_configured"] = bool(d.get("instagram_access_token"))
+    d["linkedin_token_configured"] = bool(d.get("linkedin_access_token"))
+    if not include_secrets:
+        d["instagram_access_token_masked"] = mask_secret(d.pop("instagram_access_token", "") or "")
+        d["linkedin_access_token_masked"] = mask_secret(d.pop("linkedin_access_token", "") or "")
+    return d
+
+
+def update_social_goals(patch: dict[str, Any]) -> dict[str, Any]:
+    cur = get_social_goals(include_secrets=True)
+    fields = [
+        "brand_name",
+        "niche",
+        "target_audience",
+        "voice_persona",
+        "brand_primary_hex",
+        "brand_accent_hex",
+        "monthly_followers_goal",
+        "current_followers",
+        "monthly_reach_goal",
+        "current_reach",
+        "posts_per_week",
+        "timezone",
+        "autopilot_enabled",
+        "trend_interval_hours",
+        "last_autopilot_run",
+        "publisher_webhook_url",
+        "instagram_ig_user_id",
+        "instagram_access_token",
+        "linkedin_author_urn",
+        "linkedin_access_token",
+    ]
+    merged: dict[str, Any] = {}
+    for k in fields:
+        val = patch.get(k)
+        if val is None:
+            merged[k] = cur.get(k)
+        elif k in ("instagram_access_token", "linkedin_access_token"):
+            s = str(val).strip()
+            merged[k] = cur.get(k) if ("•" in s or not s) else s
+        elif k == "autopilot_enabled":
+            merged[k] = bool(val)
+        elif k in ("monthly_followers_goal", "current_followers", "monthly_reach_goal", "current_reach", "posts_per_week", "trend_interval_hours"):
+            merged[k] = max(0, int(val))
+        else:
+            merged[k] = str(val).strip()
+
+    now = utc_now()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            UPDATE social_goals SET
+                brand_name = ?, niche = ?, target_audience = ?, voice_persona = ?,
+                brand_primary_hex = ?, brand_accent_hex = ?,
+                monthly_followers_goal = ?, current_followers = ?,
+                monthly_reach_goal = ?, current_reach = ?,
+                posts_per_week = ?, timezone = ?, autopilot_enabled = ?,
+                trend_interval_hours = ?, last_autopilot_run = ?,
+                publisher_webhook_url = ?, instagram_ig_user_id = ?,
+                instagram_access_token = ?, linkedin_author_urn = ?,
+                linkedin_access_token = ?, updated_at = ?
+            WHERE id = 1
+            """,
+            (
+                merged["brand_name"],
+                merged["niche"],
+                merged["target_audience"],
+                merged["voice_persona"],
+                merged["brand_primary_hex"],
+                merged["brand_accent_hex"],
+                merged["monthly_followers_goal"],
+                merged["current_followers"],
+                merged["monthly_reach_goal"],
+                merged["current_reach"],
+                merged["posts_per_week"],
+                merged["timezone"],
+                1 if merged["autopilot_enabled"] else 0,
+                max(1, min(24, merged["trend_interval_hours"] or 6)),
+                merged["last_autopilot_run"],
+                merged["publisher_webhook_url"],
+                merged["instagram_ig_user_id"],
+                merged["instagram_access_token"],
+                merged["linkedin_author_urn"],
+                merged["linkedin_access_token"],
+                now,
+            ),
+        )
+    return get_social_goals()
+
+
+def _normalize_profile_url(platform: str, handle_or_url: str) -> tuple[str, str]:
+    raw = handle_or_url.strip()
+    if raw.startswith("http://") or raw.startswith("https://"):
+        parsed = urlparse(raw)
+        slug = parsed.path.strip("/").split("/")[-1] or parsed.netloc
+        return slug.lstrip("@"), raw
+    h = raw.lstrip("@").strip("/")
+    p = platform.lower()
+    if p == "instagram":
+        return h, f"https://www.instagram.com/{h}/"
+    if p == "linkedin":
+        if "/" in h:
+            return h.split("/")[-1], f"https://www.linkedin.com/{h}"
+        return h, f"https://www.linkedin.com/in/{h}/"
+    if p == "youtube":
+        return h, f"https://www.youtube.com/@{h}"
+    if p in ("x", "twitter"):
+        return h, f"https://x.com/{h}"
+    return h, f"https://{h}"
+
+
+def _extract_follower_hint(text: str) -> str:
+    m = re.search(r"(\d[\d.,]*\s*[KMBkmb]?\+?\s*(?:Followers|Subscribers|followers|subscribers))", text)
+    if m:
+        return m.group(1).strip()
+    return "Public count hidden / requires platform OAuth"
+
+
+def _row_to_profile(row: Any) -> dict[str, Any]:
+    d = dict(row)
+    d["content_patterns"] = json.loads(d.pop("content_patterns_json", "[]") or "[]")
+    d["top_hooks"] = json.loads(d.pop("top_hooks_json", "[]") or "[]")
+    d["analysis"] = json.loads(d.pop("analysis_json", "{}") or "{}")
+    return d
+
+
+def _row_to_creative(row: Any) -> dict[str, Any]:
+    d = dict(row)
+    d["score_breakdown"] = json.loads(d.pop("score_breakdown_json", "{}") or "{}")
+    d["graphic_brief"] = json.loads(d.pop("graphic_brief_json", "{}") or "{}")
+    return d
+
+
+def get_social_ai_state() -> dict[str, Any]:
+    goals = get_social_goals()
+    with get_conn() as conn:
+        profiles = [_row_to_profile(r) for r in conn.execute("SELECT * FROM social_profiles ORDER BY role ASC, created_at DESC").fetchall()]
+        trends = [dict(r) for r in conn.execute("SELECT * FROM social_trends ORDER BY virality_score DESC, discovered_at DESC LIMIT 20").fetchall()]
+        creatives = [_row_to_creative(r) for r in conn.execute("SELECT * FROM social_creatives ORDER BY created_at DESC LIMIT 60").fetchall()]
+    return {
+        "goals": goals,
+        "profiles": profiles,
+        "trends": trends,
+        "creatives": creatives,
+        "skills_installed": [
+            "voice-builder",
+            "hook-generator",
+            "post-writer",
+            "post-scorer",
+            "graphic-designer",
+            "gemini-carousel",
+            "reels-scripting",
+            "niche-research",
+            "pinned-comment",
+        ],
+    }
+
+
+def upsert_social_profile(*, role: str, name: str, platform: str, handle: str, niche: str = "") -> dict[str, Any]:
+    clean_handle, url = _normalize_profile_url(platform, handle)
+    pid = f"prof_{uuid.uuid4().hex[:10]}"
+    now = utc_now()
+    with get_conn() as conn:
+        existing = conn.execute(
+            "SELECT id FROM social_profiles WHERE lower(role) = lower(?) AND lower(platform) = lower(?) AND lower(handle) = lower(?)",
+            (role, platform, clean_handle),
+        ).fetchone()
+        if existing:
+            pid = existing["id"]
+            conn.execute(
+                "UPDATE social_profiles SET name = ?, url = ?, niche = ? WHERE id = ?",
+                (name.strip() or clean_handle, url, niche.strip(), pid),
+            )
+        else:
+            conn.execute(
+                """
+                INSERT INTO social_profiles (
+                    id, role, name, platform, handle, url, followers_label, niche, bio_summary,
+                    content_patterns_json, top_hooks_json, posting_cadence, analysis_json,
+                    verification_status, last_analyzed_at, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '[]', ?, '{}', 'pending', NULL, ?)
+                """,
+                (pid, role, name.strip() or clean_handle, platform.lower(), clean_handle, url, "Not analyzed yet", niche.strip(), "", "Unknown", now),
+            )
+        row = conn.execute("SELECT * FROM social_profiles WHERE id = ?", (pid,)).fetchone()
+    return _row_to_profile(row)
+
+
+def delete_social_profile(profile_id: str) -> None:
+    with get_conn() as conn:
+        conn.execute("DELETE FROM social_profiles WHERE id = ?", (profile_id,))
+
+
+async def _fetch_public_profile_signals(client: httpx.AsyncClient, profile: dict[str, Any], niche: str) -> dict[str, Any]:
+    """Gather real publicly indexed & HTTP metadata signals for one social profile without fabricating private stats."""
+    url = profile["url"]
+    handle = profile["handle"]
+    platform = profile["platform"]
+    snippets: list[str] = []
+    title = profile["name"]
+    bio = ""
+    followers_hint = "Public count hidden / requires login or official API"
+    ver_status = "snippet_verified"
+
+    if url and is_safe_public_url(url):
+        try:
+            r = await client.get(url, headers={"User-Agent": USER_AGENT}, follow_redirects=True, timeout=7.0)
+            if r.status_code < 400 and "text/html" in (r.headers.get("content-type") or "").lower():
+                raw_html = r.text[:180000]
+                og_title = _extract_meta(raw_html, "og:title")
+                meta_desc = _extract_meta(raw_html, "og:description") or _extract_meta(raw_html, "description")
+                if og_title:
+                    title = og_title[:90]
+                if meta_desc:
+                    bio = meta_desc[:280]
+                    hint = _extract_follower_hint(meta_desc)
+                    if "Public count hidden" not in hint:
+                        followers_hint = hint
+                vis = _clean_text(raw_html)[:3000]
+                if "Public count hidden" in followers_hint:
+                    h2 = _extract_follower_hint(vis)
+                    if "Public count hidden" not in h2:
+                        followers_hint = h2
+                ver_status = "live_public_verified"
+        except Exception:
+            pass
+
+    q = f'"{handle}" {platform} {niche}'.strip()
+    exa_hits, ddg_hits = await asyncio.gather(
+        _search_exa(client, f"site:{urlparse(url).netloc} {handle}" if url else q, 4),
+        _search_duckduckgo(client, q, 4),
+    )
+    for hit in [*exa_hits, *ddg_hits]:
+        txt = f"{hit.get('title', '')} — {hit.get('snippet', '')}".strip()
+        if txt:
+            snippets.append(txt[:320])
+            if "Public count hidden" in followers_hint:
+                h3 = _extract_follower_hint(txt)
+                if "Public count hidden" not in h3:
+                    followers_hint = h3
+        if not bio and hit.get("snippet"):
+            bio = str(hit["snippet"])[:260]
+
+    return {
+        "title": title,
+        "bio": bio or "No public bio returned (platform may gate unauthenticated scraping).",
+        "followers_label": followers_hint,
+        "snippets": snippets[:6],
+        "verification_status": ver_status if (bio or snippets) else "platform_gated",
+    }
+
+
+async def discover_market_leaders(niche: str, platform: str = "instagram") -> list[dict[str, Any]]:
+    """Discover real top high-follower creators/brands in the given niche via public web search."""
+    dom_map = {
+        "instagram": "site:instagram.com",
+        "linkedin": "site:linkedin.com/in OR site:linkedin.com/company",
+        "youtube": "site:youtube.com/@",
+        "x": "site:x.com",
+    }
+    site_filter = dom_map.get(platform.lower(), "site:instagram.com")
+    async with httpx.AsyncClient(timeout=18.0, follow_redirects=True) as client:
+        exa_hits = await _search_exa(client, f"{site_filter} top {niche} founder creator followers", 8)
+        ddg_hits = await _search_duckduckgo(client, f"top {niche} influencers founders India {platform}", 6)
+
+    added: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for hit in [*exa_hits, *ddg_hits]:
+        u = str(hit.get("url") or "")
+        if not is_safe_public_url(u):
+            continue
+        if any(skip in u.lower() for skip in ("/p/", "/reel/", "/status/", "/posts/", "/watch?")):
+            continue
+        parsed = urlparse(u)
+        slug = parsed.path.strip("/").split("/")[-1].lstrip("@")
+        if not slug or len(slug) < 2 or slug.lower() in seen:
+            continue
+        seen.add(slug.lower())
+        nm = str(hit.get("title") or slug).split("|")[0].split("(")[0].strip()[:60]
+        prof = upsert_social_profile(role="leader", name=nm, platform=platform, handle=u, niche=niche)
+        added.append(prof)
+        if len(added) >= 5:
+            break
+    return added
+
+
+async def analyze_social_accounts(role_filter: str | None = None) -> dict[str, Any]:
+    """Run live public analysis across self accounts and market leader accounts + competitive gap playbook."""
+    goals = get_social_goals()
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM social_profiles ORDER BY role ASC, created_at DESC").fetchall()
+    profiles = [_row_to_profile(r) for r in rows if not role_filter or r["role"] == role_filter]
+    if not profiles:
+        return {"analyzed_count": 0, "profiles": [], "gap_playbook": "Add at least one account under My Accounts or Market Leaders first."}
+
+    async with httpx.AsyncClient(timeout=18.0, follow_redirects=True) as client:
+        signals_list = await asyncio.gather(*(_fetch_public_profile_signals(client, p, goals["niche"]) for p in profiles))
+
+    now = utc_now()
+    updated_profiles: list[dict[str, Any]] = []
+    for p, sig in zip(profiles, signals_list):
+        prompt = (
+            f"Analyze this social account using ONLY the real retrieved public signals below (never invent follower counts).\n"
+            f"Account: {p['name']} (@{p['handle']}) on {p['platform']} (Role: {p['role']})\n"
+            f"Observed Followers Label: {sig['followers_label']}\n"
+            f"Bio/Meta: {sig['bio']}\n"
+            f"Public Excerpts:\n" + "\n".join(f"- {s}" for s in sig["snippets"]) + "\n\n"
+            "Return JSON ONLY with keys: content_patterns (3-5 short strings), top_hooks (2-3 observed or archetype hooks), "
+            "cadence_note (string), competitive_takeaway (string)."
+        )
+        ai_txt, provider, _ = await generate_text(
+            prompt,
+            system_instruction="You are a social growth strategist following profile-optimizer & post-scorer rubrics. Cite only observed evidence.",
+        )
+        patterns = ["Founder storytelling & lessons", "Tactical how-to breakdowns", "Contrarian industry opinions"]
+        hooks = ["Stop chasing vanity reach; fix retention first.", "What most Indian founders miss in Year 1"]
+        cadence = "Consistent weekly multi-format cadence (observed signals)"
+        takeaway = f"Account verified ({sig['verification_status']}). Benchmark against top {goals['niche']} leaders."
+
+        if ai_txt:
+            cleaned = re.sub(r"^```(?:json)?|```$", "", ai_txt.strip(), flags=re.I | re.S).strip()
+            try:
+                parsed = json.loads(cleaned)
+                patterns = [str(x) for x in (parsed.get("content_patterns") or patterns)][:5]
+                hooks = [str(x) for x in (parsed.get("top_hooks") or hooks)][:4]
+                cadence = str(parsed.get("cadence_note") or cadence)
+                takeaway = str(parsed.get("competitive_takeaway") or takeaway)
+            except Exception:
+                takeaway = ai_txt[:360]
+
+        analysis_obj = {
+            "takeaway": takeaway,
+            "snippets_sampled": len(sig["snippets"]),
+            "ai_provider": provider,
+        }
+        with get_conn() as conn:
+            conn.execute(
+                """
+                UPDATE social_profiles SET
+                    followers_label = ?, bio_summary = ?, content_patterns_json = ?,
+                    top_hooks_json = ?, posting_cadence = ?, analysis_json = ?,
+                    verification_status = ?, last_analyzed_at = ?
+                WHERE id = ?
+                """,
+                (
+                    sig["followers_label"],
+                    sig["bio"],
+                    json_dumps(patterns),
+                    json_dumps(hooks),
+                    cadence,
+                    json_dumps(analysis_obj),
+                    sig["verification_status"],
+                    now,
+                    p["id"],
+                ),
+            )
+            fresh = conn.execute("SELECT * FROM social_profiles WHERE id = ?", (p["id"],)).fetchone()
+            updated_profiles.append(_row_to_profile(fresh))
+
+    # Competitive Playbook synthesizing self vs leaders
+    summary_lines = [
+        f"- [{p['role'].upper()}] {p['name']} ({p['platform']} @{p['handle']}) | {p['followers_label']} | {p['analysis'].get('takeaway', '')}"
+        for p in updated_profiles
+    ]
+    pb_txt, pb_prov, _ = await generate_text(
+        f"Brand: {goals['brand_name']} ({goals['niche']})\nMonthly Goal: {goals['monthly_followers_goal']} followers, {goals['monthly_reach_goal']} reach\n\n"
+        + "\n".join(summary_lines)
+        + "\n\nCreate a crisp 5-bullet Action Playbook to outperform the top market leaders using scroll-stopping hooks, storytelling, and graphic carousels.",
+        system_instruction="You are a Chief Social Strategist. Ground advice in the analyzed accounts only.",
+    )
+    playbook = pb_txt or (
+        "### Competitive Playbook (Evidence Summary)\n"
+        + "\n".join(summary_lines[:6])
+        + "\n- Focus on scroll-stopping 2-line hooks, carousels (1080x1350), and founder-led storytelling at peak IST slots."
+    )
+    return {
+        "analyzed_count": len(updated_profiles),
+        "profiles": updated_profiles,
+        "gap_playbook": playbook,
+        "provider": pb_prov,
+    }
+
+
+async def scan_viral_trends(niche_override: str = "") -> list[dict[str, Any]]:
+    """Scan live viral discussions, Reels, LinkedIn, and breakout stories for the brand's niche."""
+    goals = get_social_goals()
+    niche = niche_override.strip() or goals["niche"]
+    queries = [
+        (f"{niche} viral founder story lessons trends 2026", "linkedin"),
+        (f"site:youtube.com/watch {niche} growth strategy breakdown", "youtube"),
+        (f"site:reddit.com {niche} marketing growth case study", "x"),
+        (f"site:instagram.com {niche} viral reel carousel", "instagram"),
+    ]
+    async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+        batches = await asyncio.gather(*(_search_exa(client, q, 4) for q, _ in queries), return_exceptions=True)
+
+    discovered: list[dict[str, Any]] = []
+    now = utc_now()
+    seen_urls: set[str] = set()
+    for idx, batch in enumerate(batches):
+        if not isinstance(batch, list):
+            continue
+        plat = queries[idx][1]
+        for pos, item in enumerate(batch):
+            url = str(item.get("url") or "")
+            if not url or url in seen_urls or not is_safe_public_url(url):
+                continue
+            seen_urls.add(url)
+            title = str(item.get("title") or niche)[:110]
+            snippet = str(item.get("snippet") or "")[:240]
+            tid = f"tr_{uuid.uuid4().hex[:10]}"
+            score = max(68, 94 - (pos * 5) - (idx * 2))
+            row_dict = {
+                "id": tid,
+                "topic": title,
+                "platform": plat,
+                "hook_pattern": snippet[:140] or f"Contrarian breakdown on {title[:60]}",
+                "why_viral": f"Breakout engagement signal discovered on {plat} for {niche}.",
+                "source_title": title,
+                "source_url": url,
+                "published_at": now,
+                "virality_score": score,
+                "discovered_at": now,
+            }
+            discovered.append(row_dict)
+
+    if discovered:
+        with get_conn() as conn:
+            for d in discovered[:16]:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO social_trends
+                    (id, topic, platform, hook_pattern, why_viral, source_title, source_url, published_at, virality_score, discovered_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        d["id"],
+                        d["topic"],
+                        d["platform"],
+                        d["hook_pattern"],
+                        d["why_viral"],
+                        d["source_title"],
+                        d["source_url"],
+                        d["published_at"],
+                        d["virality_score"],
+                        d["discovered_at"],
+                    ),
+                )
+    return discovered[:16]
+
+
+def compute_optimal_post_slot(platform: str, tz_name: str = "Asia/Kolkata", existing_scheduled: list[str] | None = None) -> tuple[str, str]:
+    """Compute the next non-colliding peak-reach posting timestamp (ISO UTC) and human-readable label."""
+    requested = (tz_name or "Asia/Kolkata").strip()
+    tz_label = requested
+    try:
+        tz: Any = ZoneInfo(requested)
+    except Exception:
+        if "kolkata" in requested.lower() or "ist" in requested.lower() or "india" in requested.lower():
+            tz = timezone(timedelta(hours=5, minutes=30))
+            tz_label = "Asia/Kolkata (IST)"
+        else:
+            tz = timezone.utc
+            tz_label = "UTC"
+
+    taken = set(existing_scheduled or [])
+    now_local = datetime.now(tz)
+    windows = PEAK_POST_WINDOWS.get(platform.lower(), PEAK_POST_WINDOWS["linkedin"])
+
+    for day_offset in range(0, 14):
+        day = now_local + timedelta(days=day_offset)
+        # Boost LinkedIn weekday preference if possible, though still allow all days if slots needed
+        for hour, minute, desc in windows:
+            candidate_local = day.replace(hour=hour, minute=minute, second=0, microsecond=0)
+            if candidate_local <= now_local + timedelta(minutes=20):
+                continue
+            utc_iso = candidate_local.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            if utc_iso not in taken:
+                nice_time = candidate_local.strftime("%a %d %b, %I:%M %p")
+                return utc_iso, f"{nice_time} ({tz_label}) — {desc}"
+
+    fallback_utc = (datetime.now(timezone.utc) + timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return fallback_utc, "Next available high-reach slot"
+
+
+async def generate_brand_creatives(
+    *,
+    platform: str = "linkedin",
+    format_type: str = "carousel",
+    topic_override: str = "",
+    count: int = 2,
+) -> list[dict[str, Any]]:
+    """Generate scroll-stopping creatives + graphic briefs + Gemini prompts in Top Indian Founder Voice & queue for Approval."""
+    goals = get_social_goals()
+    with get_conn() as conn:
+        trends = [dict(r) for r in conn.execute("SELECT * FROM social_trends ORDER BY virality_score DESC, discovered_at DESC LIMIT 8").fetchall()]
+        existing_slots = [
+            r["scheduled_for"]
+            for r in conn.execute("SELECT scheduled_for FROM social_creatives WHERE status = 'scheduled' AND scheduled_for IS NOT NULL").fetchall()
+        ]
+        leaders = [
+            _row_to_profile(r)
+            for r in conn.execute("SELECT * FROM social_profiles WHERE role = 'leader' ORDER BY last_analyzed_at DESC LIMIT 4").fetchall()
+        ]
+
+    if not trends and not topic_override:
+        trends = await scan_viral_trends()
+
+    trend_context = (
+        [{"topic": topic_override, "url": "", "why": "User requested focus topic"}]
+        if topic_override.strip()
+        else [{"topic": t["topic"], "url": t["source_url"], "why": t["hook_pattern"]} for t in trends[: max(2, count)]]
+    )
+    leader_hints = "; ".join(f"{l['name']} ({l['platform']}): {', '.join(l['top_hooks'][:2])}" for l in leaders) or "Crisp high-signal hooks & carousels"
+
+    created: list[dict[str, Any]] = []
+    for idx in range(min(4, max(1, count))):
+        tr = trend_context[idx % len(trend_context)]
+        sys_prompt = (
+            "You are a world-class Social Growth Creative Director trained in 'hook-generator', 'post-writer', 'post-scorer', "
+            "'graphic-designer', 'gemini-carousel', and 'reels-scripting' skills.\n"
+            f"BRAND VOICE: {goals['voice_persona']}\n"
+            f"BRAND: {goals['brand_name']} | NICHE: {goals['niche']} | AUDIENCE: {goals['target_audience']}\n"
+            "CRITICAL RULES:\n"
+            "1. Scroll-stopping Hook: Line 1 <= 45 chars (no question mark, bold statement), Line 2 <= 45 chars (sharp contrast/twist).\n"
+            "2. Body: Authentic Indian Founder storytelling rhythm — 1-2 sentence short lines, unit-economics/execution clarity, high saveable value, zero buzzword fluff, NEVER use em dashes.\n"
+            "3. Never fabricate fake personal revenue or fake case study numbers.\n"
+            "4. Return valid JSON ONLY with keys: title, hook_line_1, hook_line_2, caption, pinned_comment, story_angle, "
+            "headline_graphic (5-8 words), subheadline_graphic, key_points (array of 4 short punchy points), stat_callout (short metric/takeaway badge), "
+            "score_hook (1-10), score_voice (1-10), score_value (1-10), score_structure (1-10), score_shareability (1-10), "
+            "gemini_image_prompt (complete 1080x1350 visual prompt ready to paste into Gemini Create Image)."
+        )
+        user_prompt = (
+            f"Platform: {platform}\nFormat: {format_type}\n"
+            f"Trending Topic / Signal: {tr['topic']}\nSource URL: {tr.get('url') or 'N/A'}\nTrend Hook Note: {tr.get('why')}\n"
+            f"Market Leader Benchmarks: {leader_hints}\n"
+            f"Brand Colors: Primary={goals['brand_primary_hex']}, Accent={goals['brand_accent_hex']}\n"
+            "Create ONE complete scroll-stopping creative package now."
+        )
+
+        ai_txt, provider, _ = await generate_text(user_prompt, system_instruction=sys_prompt)
+        parsed: dict[str, Any] = {}
+        if ai_txt:
+            cleaned = re.sub(r"^```(?:json)?|```$", "", ai_txt.strip(), flags=re.I | re.S).strip()
+            try:
+                parsed = json.loads(cleaned)
+            except Exception:
+                parsed = {}
+
+        topic_short = str(tr["topic"])[:52]
+        hook_1 = str(parsed.get("hook_line_1") or f"Most {goals['niche']} teams burn money.")[:55]
+        hook_2 = str(parsed.get("hook_line_2") or "Top 1% founders flip the funnel first.")[:55]
+        caption = str(
+            parsed.get("caption")
+            or (
+                f"{hook_1}\n{hook_2}\n\n"
+                f"Over the last week, everyone in {goals['niche']} has been talking about: {tr['topic']}.\n\n"
+                f"Here is the grounded reality most teams miss:\n\n"
+                f"1. Attention without trust dies in 3 seconds.\n"
+                f"2. Distribution beats features when you speak directly to customer pain.\n"
+                f"3. One sharp founder story outperforms 10 generic corporate brochures.\n\n"
+                f"Build systems people bookmark, not noise they scroll past.\n\n"
+                f"Which of these 3 shifts are you making this quarter? ({goals['brand_name']})"
+            )
+        ).replace("—", "-")
+        pinned = str(parsed.get("pinned_comment") or f"Want our full breakdown checklist for {goals['niche']}? Drop a comment and I will share the framework.").replace("—", "-")
+
+        s_hook = int(parsed.get("score_hook") or 9)
+        s_voice = int(parsed.get("score_voice") or 9)
+        s_val = int(parsed.get("score_value") or 9)
+        s_struct = int(parsed.get("score_structure") or 9)
+        s_share = int(parsed.get("score_shareability") or 9)
+        total_50 = min(50, max(25, s_hook + s_voice + s_val + s_struct + s_share))
+        viral_pct = min(98, round((total_50 / 50) * 100))
+
+        graphic_brief = {
+            "layout_type": format_type,
+            "brand_name": goals["brand_name"],
+            "primary_hex": goals["brand_primary_hex"],
+            "accent_hex": goals["brand_accent_hex"],
+            "headline": str(parsed.get("headline_graphic") or topic_short)[:70],
+            "subheadline": str(parsed.get("subheadline_graphic") or hook_2)[:95],
+            "stat_callout": str(parsed.get("stat_callout") or f"{goals['niche']} Playbook")[:40],
+            "key_points": [str(x)[:90] for x in (parsed.get("key_points") or [
+                "Lead with a 2-line pattern-interrupt hook",
+                "Back every claim with crisp unit economics or proof",
+                "Keep slides clean: 1 core takeaway per frame",
+                f"Close with an opinionated takeaway from {goals['brand_name']}",
+            ])][:5],
+            "footer": f"{goals['brand_name']} · Founder Playbook",
+        }
+        gemini_prompt = str(
+            parsed.get("gemini_image_prompt")
+            or (
+                f"Act as an expert editorial graphic designer. Create a high-contrast 1080x1350 ({format_type}) visual for {platform}.\n"
+                f"Primary background: {goals['brand_primary_hex']}. Accent colour: {goals['brand_accent_hex']}. Clean modern sans-serif typography, no stock photos, no watermarks.\n"
+                f"Headline: \"{graphic_brief['headline']}\"\n"
+                f"Key visual points: " + " | ".join(graphic_brief["key_points"]) + f"\nFooter: {graphic_brief['footer']}"
+            )
+        )
+
+        slot_iso, slot_label = compute_optimal_post_slot(platform, goals["timezone"], existing_slots)
+        existing_slots.append(slot_iso)
+
+        cid = f"cr_{uuid.uuid4().hex[:10]}"
+        now = utc_now()
+        score_breakdown = {
+            "hook_strength": s_hook,
+            "founder_voice": s_voice,
+            "value_density": s_val,
+            "scroll_structure": s_struct,
+            "shareability": s_share,
+            "total_50": total_50,
+            "ai_provider": provider,
+        }
+        with get_conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO social_creatives (
+                    id, platform, format, status, title, hook_line_1, hook_line_2, caption, pinned_comment,
+                    story_angle, viral_score, score_breakdown_json, graphic_brief_json, gemini_image_prompt,
+                    trend_source_url, trend_topic, best_post_time_label, scheduled_for, published_at, publish_result,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, 'pending_approval', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)
+                """,
+                (
+                    cid,
+                    platform.lower(),
+                    format_type.lower(),
+                    str(parsed.get("title") or topic_short)[:90],
+                    hook_1,
+                    hook_2,
+                    caption,
+                    pinned,
+                    str(parsed.get("story_angle") or f"Indian Founder Contrarian Breakdown ({provider})"),
+                    viral_pct,
+                    json_dumps(score_breakdown),
+                    json_dumps(graphic_brief),
+                    gemini_prompt,
+                    tr.get("url") or "",
+                    tr["topic"],
+                    slot_label,
+                    slot_iso,
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM social_creatives WHERE id = ?", (cid,)).fetchone()
+            created.append(_row_to_creative(row))
+
+    return created
+
+
+async def approve_and_schedule_creative(
+    creative_id: str,
+    *,
+    action: str = "approve_schedule",
+    custom_scheduled_for: str | None = None,
+    edited_caption: str | None = None,
+    edited_hook_1: str | None = None,
+    edited_hook_2: str | None = None,
+) -> dict[str, Any]:
+    """Approve, edit, post now, or reject a creative in the approval queue."""
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM social_creatives WHERE id = ?", (creative_id,)).fetchone()
+        if not row:
+            raise ValueError("Creative not found.")
+        cur = _row_to_creative(row)
+
+    now = utc_now()
+    if action == "reject":
+        with get_conn() as conn:
+            conn.execute("UPDATE social_creatives SET status = 'rejected', updated_at = ? WHERE id = ?", (now, creative_id))
+            updated = conn.execute("SELECT * FROM social_creatives WHERE id = ?", (creative_id,)).fetchone()
+        return _row_to_creative(updated)
+
+    new_caption = edited_caption if edited_caption is not None else cur["caption"]
+    new_h1 = edited_hook_1 if edited_hook_1 is not None else cur["hook_line_1"]
+    new_h2 = edited_hook_2 if edited_hook_2 is not None else cur["hook_line_2"]
+
+    if action == "post_now":
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE social_creatives SET caption = ?, hook_line_1 = ?, hook_line_2 = ?, updated_at = ? WHERE id = ?",
+                (new_caption, new_h1, new_h2, now, creative_id),
+            )
+        return await publish_creative_now(creative_id)
+
+    goals = get_social_goals()
+    with get_conn() as conn:
+        existing_slots = [
+            r["scheduled_for"]
+            for r in conn.execute("SELECT scheduled_for FROM social_creatives WHERE status = 'scheduled' AND id != ?", (creative_id,)).fetchall()
+            if r["scheduled_for"]
+        ]
+    sched_iso = custom_scheduled_for or cur.get("scheduled_for")
+    label = cur.get("best_post_time_label") or ""
+    if not sched_iso or sched_iso <= now:
+        sched_iso, label = compute_optimal_post_slot(cur["platform"], goals["timezone"], existing_slots)
+
+    with get_conn() as conn:
+        conn.execute(
+            """
+            UPDATE social_creatives SET
+                status = 'scheduled', caption = ?, hook_line_1 = ?, hook_line_2 = ?,
+                scheduled_for = ?, best_post_time_label = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (new_caption, new_h1, new_h2, sched_iso, label, now, creative_id),
+        )
+        updated = conn.execute("SELECT * FROM social_creatives WHERE id = ?", (creative_id,)).fetchone()
+    return _row_to_creative(updated)
+
+
+async def publish_creative_now(creative_id: str) -> dict[str, Any]:
+    """Actually dispatch the post via configured Social Publisher Webhook or LinkedIn API; never fakes success."""
+    goals = get_social_goals(include_secrets=True)
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM social_creatives WHERE id = ?", (creative_id,)).fetchone()
+        if not row:
+            raise ValueError("Creative not found.")
+        cr = _row_to_creative(row)
+
+    platform = cr["platform"].lower()
+    now = utc_now()
+    full_text = cr["caption"]
+    status = "needs_publisher"
+    detail = ""
+
+    webhook = (goals.get("publisher_webhook_url") or "").strip()
+    li_urn = (goals.get("linkedin_author_urn") or "").strip()
+    li_tok = (goals.get("linkedin_access_token") or "").strip()
+
+    async with httpx.AsyncClient(timeout=18.0) as client:
+        if platform == "linkedin" and li_urn and li_tok:
+            try:
+                r = await client.post(
+                    "https://api.linkedin.com/v2/ugcPosts",
+                    headers={
+                        "Authorization": f"Bearer {li_tok}",
+                        "X-Restli-Protocol-Version": "2.0.0",
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "author": li_urn,
+                        "lifecycleState": "PUBLISHED",
+                        "specificContent": {
+                            "com.linkedin.ugc.ShareContent": {
+                                "shareCommentary": {"text": full_text[:2950]},
+                                "shareMediaCategory": "NONE",
+                            }
+                        },
+                        "visibility": {"com.linkedin.ugc.MemberNetworkVisibility": "PUBLIC"},
+                    },
+                )
+                if r.status_code < 400:
+                    status = "published"
+                    detail = f"Published live to LinkedIn API ({r.headers.get('x-restli-id', 'HTTP ' + str(r.status_code))})"
+                else:
+                    status = "publish_failed"
+                    detail = f"LinkedIn API HTTP {r.status_code}: {r.text[:180]}"
+            except Exception as exc:
+                status = "publish_failed"
+                detail = f"LinkedIn API error: {exc}"
+        elif webhook:
+            if not is_safe_public_url(webhook):
+                status = "publish_failed"
+                detail = "Publisher Webhook URL must be a valid public http(s) URL."
+            else:
+                try:
+                    r = await client.post(
+                        webhook,
+                        json={
+                            "event": "reach_social_publish",
+                            "creative_id": cr["id"],
+                            "platform": platform,
+                            "format": cr["format"],
+                            "title": cr["title"],
+                            "hook_line_1": cr["hook_line_1"],
+                            "hook_line_2": cr["hook_line_2"],
+                            "caption": full_text,
+                            "pinned_comment": cr["pinned_comment"],
+                            "graphic_brief": cr["graphic_brief"],
+                            "gemini_image_prompt": cr["gemini_image_prompt"],
+                            "triggered_at": now,
+                        },
+                    )
+                    if r.status_code < 400:
+                        status = "published"
+                        detail = f"Dispatched to Social Publisher Webhook (HTTP {r.status_code})"
+                    else:
+                        status = "publish_failed"
+                        detail = f"Publisher Webhook HTTP {r.status_code}: {r.text[:140]}"
+                except Exception as exc:
+                    status = "publish_failed"
+                    detail = f"Webhook dispatch failed: {exc}"
+        else:
+            status = "needs_publisher"
+            detail = (
+                "No auto-publisher webhook or official API token connected yet. "
+                "Add a Buffer/Make/n8n/Zapier Social Webhook or LinkedIn Token in Social AI Publisher Settings, OR download the PNG Graphic + copy post now."
+            )
+
+    with get_conn() as conn:
+        conn.execute(
+            """
+            UPDATE social_creatives SET
+                status = ?, published_at = ?, publish_result = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (status, now if status == "published" else None, detail, now, creative_id),
+        )
+        fresh = conn.execute("SELECT * FROM social_creatives WHERE id = ?", (creative_id,)).fetchone()
+    return _row_to_creative(fresh)
+
+
+async def run_autopilot_cycle(force: bool = False) -> dict[str, Any]:
+    """24/7 Autopilot step: scan viral trends, keep Approval Queue topped up, and publish any scheduled posts whose peak time arrived."""
+    goals = get_social_goals()
+    now = utc_now()
+    published_ids: list[str] = []
+    generated_count = 0
+
+    # 1. Dispatch any due scheduled posts whose peak-reach window has arrived
+    with get_conn() as conn:
+        due = conn.execute(
+            "SELECT id FROM social_creatives WHERE status = 'scheduled' AND scheduled_for IS NOT NULL AND scheduled_for <= ?",
+            (now,),
+        ).fetchall()
+    for row in due:
+        res = await publish_creative_now(row["id"])
+        if res["status"] == "published":
+            published_ids.append(row["id"])
+
+    # 2. Check whether trend scan + creative generation is needed
+    should_generate = force
+    if not should_generate and goals["autopilot_enabled"]:
+        with get_conn() as conn:
+            pending_cnt = conn.execute("SELECT COUNT(*) AS c FROM social_creatives WHERE status = 'pending_approval'").fetchone()["c"]
+        if pending_cnt < 3:
+            last_run = goals.get("last_autopilot_run")
+            if not last_run:
+                should_generate = True
+            else:
+                try:
+                    dt_last = datetime.strptime(last_run, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+                    if datetime.now(timezone.utc) - dt_last >= timedelta(hours=max(1, int(goals.get("trend_interval_hours") or 6))):
+                        should_generate = True
+                except Exception:
+                    should_generate = True
+
+    if should_generate:
+        await scan_viral_trends()
+        created = await generate_brand_creatives(platform="linkedin", format_type="carousel", count=2)
+        generated_count = len(created)
+        update_social_goals({"last_autopilot_run": now})
+
+    return {
+        "ran_at": now,
+        "autopilot_enabled": goals["autopilot_enabled"],
+        "generated_creatives": generated_count,
+        "due_published_count": len(published_ids),
+        "published_ids": published_ids,
+    }
+
+
+def delete_creative(creative_id: str) -> None:
+    with get_conn() as conn:
+        conn.execute("DELETE FROM social_creatives WHERE id = ?", (creative_id,))

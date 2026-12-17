@@ -131,6 +131,88 @@ def init_db() -> None:
                     value TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS social_profiles (
+                    id TEXT PRIMARY KEY,
+                    role TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    platform TEXT NOT NULL,
+                    handle TEXT NOT NULL,
+                    url TEXT,
+                    followers_label TEXT,
+                    niche TEXT,
+                    bio_summary TEXT,
+                    content_patterns_json TEXT NOT NULL,
+                    top_hooks_json TEXT NOT NULL,
+                    posting_cadence TEXT,
+                    analysis_json TEXT NOT NULL,
+                    verification_status TEXT NOT NULL,
+                    last_analyzed_at TEXT,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS social_goals (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    brand_name TEXT NOT NULL,
+                    niche TEXT NOT NULL,
+                    target_audience TEXT NOT NULL,
+                    voice_persona TEXT NOT NULL,
+                    brand_primary_hex TEXT NOT NULL,
+                    brand_accent_hex TEXT NOT NULL,
+                    monthly_followers_goal INTEGER NOT NULL DEFAULT 10000,
+                    current_followers INTEGER NOT NULL DEFAULT 0,
+                    monthly_reach_goal INTEGER NOT NULL DEFAULT 250000,
+                    current_reach INTEGER NOT NULL DEFAULT 0,
+                    posts_per_week INTEGER NOT NULL DEFAULT 7,
+                    timezone TEXT NOT NULL DEFAULT 'Asia/Kolkata',
+                    autopilot_enabled INTEGER NOT NULL DEFAULT 1,
+                    trend_interval_hours INTEGER NOT NULL DEFAULT 6,
+                    last_autopilot_run TEXT,
+                    publisher_webhook_url TEXT,
+                    instagram_ig_user_id TEXT,
+                    instagram_access_token TEXT,
+                    linkedin_author_urn TEXT,
+                    linkedin_access_token TEXT,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS social_trends (
+                    id TEXT PRIMARY KEY,
+                    topic TEXT NOT NULL,
+                    platform TEXT NOT NULL,
+                    hook_pattern TEXT,
+                    why_viral TEXT,
+                    source_title TEXT,
+                    source_url TEXT,
+                    published_at TEXT,
+                    virality_score INTEGER NOT NULL DEFAULT 75,
+                    discovered_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS social_creatives (
+                    id TEXT PRIMARY KEY,
+                    platform TEXT NOT NULL,
+                    format TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    hook_line_1 TEXT NOT NULL,
+                    hook_line_2 TEXT NOT NULL,
+                    caption TEXT NOT NULL,
+                    pinned_comment TEXT,
+                    story_angle TEXT,
+                    viral_score INTEGER NOT NULL DEFAULT 80,
+                    score_breakdown_json TEXT NOT NULL,
+                    graphic_brief_json TEXT NOT NULL,
+                    gemini_image_prompt TEXT NOT NULL,
+                    trend_source_url TEXT,
+                    trend_topic TEXT,
+                    best_post_time_label TEXT,
+                    scheduled_for TEXT,
+                    published_at TEXT,
+                    publish_result TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
             conn.commit()

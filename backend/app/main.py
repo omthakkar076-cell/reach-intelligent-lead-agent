@@ -29,6 +29,20 @@ from .outreach import (
 )
 from .reach_runner import ALLOWED_CHANNELS, build_channel_command, run_agent_reach
 from .research_engine import execute_research_task, subscribe_task, unsubscribe_task
+from .social_ai import (
+    analyze_social_accounts,
+    approve_and_schedule_creative,
+    delete_creative,
+    delete_social_profile,
+    discover_market_leaders,
+    generate_brand_creatives,
+    get_social_ai_state,
+    get_social_goals,
+    run_autopilot_cycle,
+    scan_viral_trends,
+    update_social_goals,
+    upsert_social_profile,
+)
 
 CHANNEL_SETUP_GUIDES: dict[str, dict[str, Any]] = {
     "instagram": {
@@ -147,10 +161,68 @@ class LeadPitchRequest(BaseModel):
     service_type: str = Field(..., min_length=2, max_length=200)
 
 
+class SocialProfileRequest(BaseModel):
+    role: Literal["self", "leader"]
+    name: str = Field(..., min_length=1, max_length=120)
+    platform: Literal["instagram", "linkedin", "youtube", "x", "web"]
+    handle: str = Field(..., min_length=1, max_length=300)
+    niche: str = Field(default="", max_length=200)
+
+
+class SocialDiscoverLeadersRequest(BaseModel):
+    niche: str = Field(..., min_length=2, max_length=200)
+    platform: Literal["instagram", "linkedin", "youtube", "x"] = "instagram"
+
+
+class SocialAnalyzeRequest(BaseModel):
+    role: Literal["self", "leader"] | None = None
+
+
+class SocialTrendsRequest(BaseModel):
+    niche: str = Field(default="", max_length=200)
+
+
+class SocialGenerateCreativesRequest(BaseModel):
+    platform: Literal["linkedin", "instagram", "x", "youtube"] = "linkedin"
+    format_type: Literal["carousel", "post", "reel_script", "thread", "infographic"] = "carousel"
+    topic_override: str = Field(default="", max_length=300)
+    count: int = Field(default=2, ge=1, le=4)
+
+
+class SocialApproveRequest(BaseModel):
+    action: Literal["approve_schedule", "post_now", "reject"] = "approve_schedule"
+    custom_scheduled_for: str | None = None
+    edited_caption: str | None = None
+    edited_hook_1: str | None = None
+    edited_hook_2: str | None = None
+
+
+async def _social_ai_scheduler_loop() -> None:
+    """24/7 background loop: dispatches due scheduled posts and runs periodic viral trend & creative generation."""
+    while True:
+        try:
+            await asyncio.sleep(60)
+            goals = get_social_goals()
+            if goals.get("autopilot_enabled"):
+                await run_autopilot_cycle(force=False)
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            await asyncio.sleep(60)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
-    yield
+    scheduler = asyncio.create_task(_social_ai_scheduler_loop())
+    try:
+        yield
+    finally:
+        scheduler.cancel()
+        try:
+            await scheduler
+        except asyncio.CancelledError:
+            pass
 
 
 app = FastAPI(title="Reach Intelligence API", version="1.0.0", lifespan=lifespan)
@@ -854,6 +926,90 @@ async def update_settings(req: SettingsUpdateRequest, request: Request) -> dict[
 @app.post("/api/settings/test-ai")
 async def test_ai_route() -> dict[str, Any]:
     return await test_ai_connection()
+
+
+@app.get("/api/social-ai/state")
+async def social_ai_state_route() -> dict[str, Any]:
+    return get_social_ai_state()
+
+
+@app.put("/api/social-ai/goals")
+async def social_ai_goals_route(request: Request) -> dict[str, Any]:
+    body = await request.json()
+    return {"goals": update_social_goals(body if isinstance(body, dict) else {})}
+
+
+@app.post("/api/social-ai/profiles")
+async def social_ai_add_profile_route(req: SocialProfileRequest) -> dict[str, Any]:
+    prof = upsert_social_profile(
+        role=req.role,
+        name=req.name,
+        platform=req.platform,
+        handle=req.handle,
+        niche=req.niche,
+    )
+    return {"profile": prof}
+
+
+@app.delete("/api/social-ai/profiles/{profile_id}")
+async def social_ai_delete_profile_route(profile_id: str) -> dict[str, Any]:
+    delete_social_profile(profile_id)
+    return {"ok": True}
+
+
+@app.post("/api/social-ai/discover-leaders")
+async def social_ai_discover_leaders_route(req: SocialDiscoverLeadersRequest) -> dict[str, Any]:
+    profiles = await discover_market_leaders(req.niche.strip(), req.platform)
+    return {"profiles": profiles, "count": len(profiles)}
+
+
+@app.post("/api/social-ai/analyze")
+async def social_ai_analyze_route(req: SocialAnalyzeRequest) -> dict[str, Any]:
+    return await analyze_social_accounts(req.role)
+
+
+@app.post("/api/social-ai/trends/scan")
+async def social_ai_trends_route(req: SocialTrendsRequest) -> dict[str, Any]:
+    trends = await scan_viral_trends(req.niche.strip())
+    return {"trends": trends, "count": len(trends)}
+
+
+@app.post("/api/social-ai/creatives/generate")
+async def social_ai_generate_creatives_route(req: SocialGenerateCreativesRequest) -> dict[str, Any]:
+    creatives = await generate_brand_creatives(
+        platform=req.platform,
+        format_type=req.format_type,
+        topic_override=req.topic_override.strip(),
+        count=req.count,
+    )
+    return {"creatives": creatives, "count": len(creatives)}
+
+
+@app.post("/api/social-ai/creatives/{creative_id}/action")
+async def social_ai_creative_action_route(creative_id: str, req: SocialApproveRequest) -> dict[str, Any]:
+    try:
+        cr = await approve_and_schedule_creative(
+            creative_id,
+            action=req.action,
+            custom_scheduled_for=req.custom_scheduled_for,
+            edited_caption=req.edited_caption,
+            edited_hook_1=req.edited_hook_1,
+            edited_hook_2=req.edited_hook_2,
+        )
+        return {"creative": cr}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.delete("/api/social-ai/creatives/{creative_id}")
+async def social_ai_delete_creative_route(creative_id: str) -> dict[str, Any]:
+    delete_creative(creative_id)
+    return {"ok": True}
+
+
+@app.post("/api/social-ai/autopilot-tick")
+async def social_ai_autopilot_tick_route(force: bool = Query(default=True)) -> dict[str, Any]:
+    return await run_autopilot_cycle(force=force)
 
 
 # Serve built Vite SPA when present

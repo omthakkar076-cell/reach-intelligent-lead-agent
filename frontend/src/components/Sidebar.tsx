@@ -14,6 +14,7 @@ import {
   Settings,
   Sparkles,
   Target,
+  TrendingUp,
   Youtube,
 } from "lucide-react";
 import type { NavSection } from "../types";
@@ -21,6 +22,7 @@ import type { NavSection } from "../types";
 const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
   { id: "lead-scraper", label: "Lead Scraper", icon: Target },
+  { id: "social-ai", label: "Social AI", icon: TrendingUp },
   { id: "new-research", label: "New Research", icon: Sparkles },
   { id: "deep-research", label: "Deep Research", icon: Layers },
   { id: "social-research", label: "Social Media Research", icon: MessageSquare },

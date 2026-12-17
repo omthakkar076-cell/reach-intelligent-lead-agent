@@ -1,6 +1,7 @@
 export type NavSection =
   | "overview"
   | "lead-scraper"
+  | "social-ai"
   | "new-research"
   | "deep-research"
   | "social-research"
@@ -323,4 +324,112 @@ export interface OutreachChannelStatus {
 export interface OutreachStatusResponse {
   email: OutreachChannelStatus;
   whatsapp: OutreachChannelStatus;
+}
+
+export interface SocialGoals {
+  brand_name: string;
+  niche: string;
+  target_audience: string;
+  voice_persona: string;
+  brand_primary_hex: string;
+  brand_accent_hex: string;
+  monthly_followers_goal: number;
+  current_followers: number;
+  monthly_reach_goal: number;
+  current_reach: number;
+  posts_per_week: number;
+  timezone: string;
+  autopilot_enabled: boolean;
+  trend_interval_hours: number;
+  last_autopilot_run?: string | null;
+  publisher_webhook_url?: string;
+  instagram_ig_user_id?: string;
+  instagram_token_configured?: boolean;
+  linkedin_author_urn?: string;
+  linkedin_token_configured?: boolean;
+  publisher_configured?: boolean;
+}
+
+export interface SocialProfile {
+  id: string;
+  role: "self" | "leader";
+  name: string;
+  platform: "instagram" | "linkedin" | "youtube" | "x" | "web";
+  handle: string;
+  url: string;
+  followers_label: string;
+  niche: string;
+  bio_summary: string;
+  content_patterns: string[];
+  top_hooks: string[];
+  posting_cadence: string;
+  analysis: { takeaway?: string; snippets_sampled?: number; ai_provider?: string };
+  verification_status: string;
+  last_analyzed_at?: string | null;
+  created_at: string;
+}
+
+export interface SocialTrend {
+  id: string;
+  topic: string;
+  platform: string;
+  hook_pattern: string;
+  why_viral: string;
+  source_title: string;
+  source_url: string;
+  published_at: string;
+  virality_score: number;
+  discovered_at: string;
+}
+
+export interface SocialCreative {
+  id: string;
+  platform: "linkedin" | "instagram" | "x" | "youtube";
+  format: string;
+  status: "pending_approval" | "scheduled" | "published" | "rejected" | "publish_failed" | "needs_publisher";
+  title: string;
+  hook_line_1: string;
+  hook_line_2: string;
+  caption: string;
+  pinned_comment: string;
+  story_angle: string;
+  viral_score: number;
+  score_breakdown: {
+    hook_strength?: number;
+    founder_voice?: number;
+    value_density?: number;
+    scroll_structure?: number;
+    shareability?: number;
+    total_50?: number;
+    ai_provider?: string;
+  };
+  graphic_brief: {
+    layout_type?: string;
+    brand_name?: string;
+    primary_hex?: string;
+    accent_hex?: string;
+    headline?: string;
+    subheadline?: string;
+    stat_callout?: string;
+    key_points?: string[];
+    footer?: string;
+  };
+  gemini_image_prompt: string;
+  trend_source_url?: string;
+  trend_topic?: string;
+  best_post_time_label?: string;
+  scheduled_for?: string | null;
+  published_at?: string | null;
+  publish_result?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SocialAiState {
+  runtime?: string;
+  goals: SocialGoals;
+  profiles: SocialProfile[];
+  trends: SocialTrend[];
+  creatives: SocialCreative[];
+  skills_installed: string[];
 }
