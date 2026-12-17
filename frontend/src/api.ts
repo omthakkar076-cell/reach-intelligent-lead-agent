@@ -1,6 +1,7 @@
 import type {
   AppSettings,
   ChannelInfo,
+  InstagramOAuthStatus,
   LeadAccuracyMode,
   LeadCandidate,
   LeadCompanyType,
@@ -700,4 +701,17 @@ export const api = {
       { method: "POST" }
     );
   },
+
+  // Meta Instagram Unified Login OAuth (strictly server-side tokens & secrets)
+  getInstagramOAuthStatus: () => request<InstagramOAuthStatus>("/api/auth/instagram/status"),
+
+  getInstagramOAuthStartUrl: (returnTo = "/?tab=social-ai", mode: "unified" | "instagram_login" = "unified") => {
+    const qs = new URLSearchParams({ return_to: returnTo, mode });
+    return apiUrl(`/api/auth/instagram/start?${qs.toString()}`);
+  },
+
+  saveLocalMetaOAuthConfig: (payload: { meta_app_id?: string; meta_app_secret?: string; meta_login_config_id?: string }) =>
+    request<InstagramOAuthStatus>("/api/auth/instagram/config", { method: "PUT", body: JSON.stringify(payload) }),
+
+  disconnectInstagramOAuth: () => request<{ ok: boolean; connected: boolean }>("/api/auth/instagram/disconnect", { method: "POST" }),
 };

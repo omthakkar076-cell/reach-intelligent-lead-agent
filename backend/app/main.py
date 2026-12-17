@@ -10,9 +10,10 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
+from urllib.parse import urlencode
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, PlainTextResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -21,6 +22,21 @@ from .config import APP_HOST, APP_PORT, FRONTEND_DIST_DIR, resolve_agent_reach_b
 from .db import get_conn, get_setting, init_db, json_dumps, set_setting, utc_now
 from .exporter import export_json, export_markdown, export_pdf
 from .lead_scraper import discover_lead_candidates, enrich_lead_batch, generate_lead_pitch, run_realtime_lead_scrape
+from .meta_oauth import (
+    OAUTH_STATE_COOKIE,
+    STATE_TTL_SECONDS,
+    build_authorize_url,
+    create_oauth_state,
+    disconnect_instagram_oauth,
+    exchange_code_and_connect,
+    get_deletion_request_status,
+    get_instagram_oauth_status,
+    handle_data_deletion_signed_request,
+    handle_deauthorize_signed_request,
+    sanitize_return_to,
+    save_local_meta_config,
+    verify_and_consume_oauth_state,
+)
 from .outreach import (
     build_outreach_channel_cards,
     get_public_outreach_status,
@@ -1013,6 +1029,184 @@ async def social_ai_delete_creative_route(creative_id: str) -> dict[str, Any]:
 @app.post("/api/social-ai/autopilot-tick")
 async def social_ai_autopilot_tick_route(force: bool = Query(default=True)) -> dict[str, Any]:
     return await run_autopilot_cycle(force=force)
+
+
+class MetaOAuthConfigRequest(BaseModel):
+    meta_app_id: str | None = None
+    meta_app_secret: str | None = None
+    meta_login_config_id: str | None = None
+
+
+async def _extract_signed_request(request: Request) -> str:
+    content_type = (request.headers.get("content-type") or "").lower()
+    if "application/json" in content_type:
+        body = await request.json()
+        if isinstance(body, dict) and body.get("signed_request"):
+            return str(body["signed_request"])
+    try:
+        form = await request.form()
+        val = form.get("signed_request")
+        if val:
+            return str(val)
+    except Exception:
+        pass
+    raw = (await request.body()).decode("utf-8", errors="ignore").strip()
+    if raw.startswith("{"):
+        try:
+            obj = json.loads(raw)
+            if isinstance(obj, dict) and obj.get("signed_request"):
+                return str(obj["signed_request"])
+        except Exception:
+            pass
+    return ""
+
+
+def _append_query_param(path: str, params: dict[str, str]) -> str:
+    sep = "&" if "?" in path else "?"
+    return f"{path}{sep}{urlencode(params)}"
+
+
+@app.get("/api/auth/instagram/status")
+async def instagram_oauth_status_route(request: Request) -> dict[str, Any]:
+    return get_instagram_oauth_status(request)
+
+
+@app.put("/api/auth/instagram/config")
+async def instagram_oauth_config_route(req: MetaOAuthConfigRequest, request: Request) -> dict[str, Any]:
+    save_local_meta_config(
+        app_id=req.meta_app_id,
+        app_secret=req.meta_app_secret,
+        config_id=req.meta_login_config_id,
+    )
+    return get_instagram_oauth_status(request)
+
+
+@app.get("/api/auth/instagram/start")
+async def instagram_oauth_start_route(
+    request: Request,
+    return_to: str = Query(default="/"),
+    mode: Literal["unified", "instagram_login"] = Query(default="unified"),
+    format: Literal["redirect", "json"] = Query(default="redirect"),
+):
+    safe_return = sanitize_return_to(return_to)
+    state_token, cookie_binding = create_oauth_state(return_to=safe_return, mode=mode)
+    try:
+        authorize_url, redirect_uri = build_authorize_url(request, state_token=state_token, mode=mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    is_https = (request.headers.get("x-forwarded-proto") or request.url.scheme or "").lower().startswith("https")
+    resp: Response = (
+        JSONResponse({"authorize_url": authorize_url, "redirect_uri": redirect_uri, "mode": mode})
+        if format == "json"
+        else RedirectResponse(url=authorize_url, status_code=302)
+    )
+    resp.set_cookie(
+        key=OAUTH_STATE_COOKIE,
+        value=cookie_binding,
+        max_age=STATE_TTL_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+        path="/api/auth/instagram",
+    )
+    return resp
+
+
+@app.get("/api/auth/instagram/callback")
+async def instagram_oauth_callback_route(
+    request: Request,
+    code: str | None = Query(default=None),
+    state: str | None = Query(default=None),
+    error: str | None = Query(default=None),
+    error_description: str | None = Query(default=None),
+    error_reason: str | None = Query(default=None),
+):
+    cookie_binding = request.cookies.get(OAUTH_STATE_COOKIE)
+    return_to = "/"
+
+    if error:
+        if state:
+            try:
+                verified = verify_and_consume_oauth_state(state, cookie_binding)
+                return_to = verified["return_to"]
+            except Exception:
+                pass
+        msg = (error_description or error_reason or error or "Instagram authorization cancelled")[:180]
+        resp = RedirectResponse(url=_append_query_param(return_to, {"ig_oauth": "error", "ig_error": msg}), status_code=302)
+        resp.delete_cookie(key=OAUTH_STATE_COOKIE, path="/api/auth/instagram")
+        return resp
+
+    try:
+        verified = verify_and_consume_oauth_state(state or "", cookie_binding)
+        return_to = verified["return_to"]
+    except ValueError as exc:
+        resp = RedirectResponse(url=_append_query_param("/", {"ig_oauth": "error", "ig_error": str(exc)[:180]}), status_code=302)
+        resp.delete_cookie(key=OAUTH_STATE_COOKIE, path="/api/auth/instagram")
+        return resp
+
+    if not code:
+        resp = RedirectResponse(url=_append_query_param(return_to, {"ig_oauth": "error", "ig_error": "Missing authorization code"}), status_code=302)
+        resp.delete_cookie(key=OAUTH_STATE_COOKIE, path="/api/auth/instagram")
+        return resp
+
+    try:
+        await exchange_code_and_connect(request, code=code, mode=verified["mode"])
+        resp = RedirectResponse(url=_append_query_param(return_to, {"ig_oauth": "connected"}), status_code=302)
+    except Exception as exc:
+        resp = RedirectResponse(url=_append_query_param(return_to, {"ig_oauth": "error", "ig_error": str(exc)[:180]}), status_code=302)
+
+    resp.delete_cookie(key=OAUTH_STATE_COOKIE, path="/api/auth/instagram")
+    return resp
+
+
+@app.post("/api/auth/instagram/disconnect")
+async def instagram_oauth_disconnect_route() -> dict[str, Any]:
+    return disconnect_instagram_oauth()
+
+
+@app.get("/api/auth/instagram/deauthorize")
+async def instagram_deauthorize_get_route() -> dict[str, Any]:
+    return {"ok": True, "endpoint": "meta_deauthorize_callback", "status": "ready"}
+
+
+@app.post("/api/auth/instagram/deauthorize")
+async def instagram_deauthorize_post_route(request: Request) -> dict[str, Any]:
+    sr = await _extract_signed_request(request)
+    try:
+        return handle_deauthorize_signed_request(sr)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/auth/instagram/data-deletion")
+async def instagram_data_deletion_get_route(request: Request, id: str | None = Query(default=None)):
+    if id:
+        rec = get_deletion_request_status(id)
+        status_label = rec["status"] if rec else "completed"
+        accept = (request.headers.get("accept") or "").lower()
+        if "application/json" in accept:
+            return {"confirmation_code": id, "status": status_label, "record": rec}
+        safe_id = id.replace("<", "").replace(">", "")[:48]
+        return HTMLResponse(
+            f"<!doctype html><html><head><title>Instagram Data Deletion Status</title></head>"
+            f"<body style='font-family:system-ui;max-width:600px;margin:40px auto;padding:20px'>"
+            f"<h2>Reach Intelligence — Data Deletion Confirmation</h2>"
+            f"<p>Confirmation Code: <code>{safe_id}</code></p>"
+            f"<p>Status: <strong>{status_label}</strong></p>"
+            f"<p>All Instagram OAuth tokens and connected account metadata associated with this request have been removed.</p>"
+            f"</body></html>"
+        )
+    return {"ok": True, "endpoint": "meta_data_deletion_callback", "status": "ready"}
+
+
+@app.post("/api/auth/instagram/data-deletion")
+async def instagram_data_deletion_post_route(request: Request) -> dict[str, str]:
+    sr = await _extract_signed_request(request)
+    try:
+        return handle_data_deletion_signed_request(sr, request=request)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 # Serve built Vite SPA when present

@@ -218,6 +218,22 @@ def init_db() -> None:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS oauth_states (
+                    nonce TEXT PRIMARY KEY,
+                    provider TEXT NOT NULL,
+                    expires_at INTEGER NOT NULL,
+                    used INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS oauth_deletion_requests (
+                    confirmation_code TEXT PRIMARY KEY,
+                    provider TEXT NOT NULL,
+                    external_user_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
                 """
             )
             # Safe schema migrations for existing SQLite DBs

@@ -316,3 +316,104 @@ def test_social_ai_goals_trends_creatives_and_approval():
 
         client.delete(f"/api/social-ai/profiles/{pid}")
         client.delete(f"/api/social-ai/creatives/{cr['id']}")
+
+
+def test_meta_instagram_unified_oauth_and_callbacks():
+    import base64
+    import hashlib
+    import hmac
+    import json
+    from urllib.parse import parse_qs, urlparse
+
+    from app.db import get_setting, set_setting
+    from app.meta_oauth import PRODUCTION_BASE_URL, parse_signed_request, sanitize_return_to
+
+    prev_id = get_setting("meta_app_id", "")
+    prev_sec = get_setting("meta_app_secret", "")
+    prev_cfg = get_setting("meta_login_config_id", "")
+
+    def make_signed_request(payload: dict, secret: str) -> str:
+        raw_p = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        p_b64 = base64.urlsafe_b64encode(raw_p).rstrip(b"=").decode("ascii")
+        sig = hmac.new(secret.encode("utf-8"), p_b64.encode("ascii"), hashlib.sha256).digest()
+        s_b64 = base64.urlsafe_b64encode(sig).rstrip(b"=").decode("ascii")
+        return f"{s_b64}.{p_b64}"
+
+    try:
+        test_secret = "unit_test_meta_secret_12345"
+        with TestClient(app) as client:
+            cfg_res = client.put(
+                "/api/auth/instagram/config",
+                json={
+                    "meta_app_id": "999888777666",
+                    "meta_app_secret": test_secret,
+                    "meta_login_config_id": "111222333444",
+                },
+            )
+            assert cfg_res.status_code == 200
+            st = cfg_res.json()
+            assert st["configured"] is True
+            assert st["app_id_configured"] is True
+            assert st["app_secret_configured"] is True
+            assert st["config_id_configured"] is True
+            assert test_secret not in cfg_res.text
+            assert st["production_redirect_uri"] == f"{PRODUCTION_BASE_URL}/api/auth/instagram/callback"
+            assert st["deauthorize_callback_url"] == f"{PRODUCTION_BASE_URL}/api/auth/instagram/deauthorize"
+            assert st["data_deletion_callback_url"] == f"{PRODUCTION_BASE_URL}/api/auth/instagram/data-deletion"
+
+            # Start OAuth flow -> returns Facebook Login for Business Unified Login URL & sets HttpOnly CSRF cookie
+            start_res = client.get("/api/auth/instagram/start?format=json&return_to=/?tab=social-ai&mode=unified")
+            assert start_res.status_code == 200
+            auth_url = start_res.json()["authorize_url"]
+            parsed = urlparse(auth_url)
+            assert parsed.netloc == "www.facebook.com"
+            qs = parse_qs(parsed.query)
+            assert qs["client_id"] == ["999888777666"]
+            assert qs["config_id"] == ["111222333444"]
+            assert "state" in qs
+            state_tok = qs["state"][0]
+            assert "reach_ig_oauth_state" in start_res.cookies
+
+            # Callback must reject tampered state signature without exposing tokens
+            bad_cb = client.get(
+                f"/api/auth/instagram/callback?code=abc&state={state_tok}tamper",
+                follow_redirects=False,
+            )
+            assert bad_cb.status_code in (302, 307)
+            assert "ig_oauth=error" in (bad_cb.headers.get("location") or "")
+
+            # Open redirect sanitization guard
+            assert sanitize_return_to("https://evil.example/steal") == "/"
+            assert sanitize_return_to("//evil.example/steal") == "/"
+            assert sanitize_return_to("/?tab=social-ai") == "/?tab=social-ai"
+
+            # Signed request validation rejects invalid signatures
+            bad_deauth = client.post("/api/auth/instagram/deauthorize", data={"signed_request": "bad.payload"})
+            assert bad_deauth.status_code == 400
+
+            valid_sr = make_signed_request({"algorithm": "HMAC-SHA256", "user_id": "1784140000001", "issued_at": 1700000000}, test_secret)
+            decoded = parse_signed_request(valid_sr, test_secret)
+            assert decoded["user_id"] == "1784140000001"
+
+            deauth_res = client.post("/api/auth/instagram/deauthorize", data={"signed_request": valid_sr})
+            assert deauth_res.status_code == 200
+            assert deauth_res.json()["revoked"] is True
+            assert deauth_res.json()["user_id"] == "1784140000001"
+
+            del_res = client.post("/api/auth/instagram/data-deletion", data={"signed_request": valid_sr})
+            assert del_res.status_code == 200
+            del_json = del_res.json()
+            assert del_json["confirmation_code"].startswith("del_")
+            assert del_json["url"].startswith(f"{PRODUCTION_BASE_URL}/api/auth/instagram/data-deletion?id=") or "id=" in del_json["url"]
+
+            status_page = client.get(
+                f"/api/auth/instagram/data-deletion?id={del_json['confirmation_code']}",
+                headers={"Accept": "application/json"},
+            )
+            assert status_page.status_code == 200
+            assert status_page.json()["confirmation_code"] == del_json["confirmation_code"]
+            assert status_page.json()["status"] == "completed"
+    finally:
+        set_setting("meta_app_id", prev_id)
+        set_setting("meta_app_secret", prev_sec)
+        set_setting("meta_login_config_id", prev_cfg)

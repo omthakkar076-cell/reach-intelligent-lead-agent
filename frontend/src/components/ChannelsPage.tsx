@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { api, getOutreachConfig, saveOutreachConfig } from "../api";
 import type { ChannelInfo, OutreachConfig } from "../types";
+import { InstagramOAuthPanel } from "./InstagramOAuthPanel";
 import { ChannelStatusBadge } from "./StatusBadge";
 
 export function ChannelsPage({
@@ -282,6 +283,19 @@ export function ChannelsPage({
           <div className="grid gap-4 md:grid-cols-2">{outreachChannels.map(renderChannelCard)}</div>
         </div>
       )}
+
+      {/* Meta Instagram API (Unified Login OAuth) */}
+      <div className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+            Social Publishing OAuth (Meta Unified Login)
+          </h2>
+          <span className="text-[11px] text-zinc-500">
+            Connect Instagram Professional account via official HTTPS OAuth (server-side tokens)
+          </span>
+        </div>
+        <InstagramOAuthPanel returnTab="channels" onStatusChange={() => onUpdated()} />
+      </div>
 
       {/* Browser & Tools Overview */}
       <div className="grid gap-4 md:grid-cols-2">

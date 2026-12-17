@@ -32,6 +32,7 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import type { SocialAiState, SocialCreative, SocialGoals, SocialProfile } from "../types";
+import { InstagramOAuthPanel } from "./InstagramOAuthPanel";
 
 type SocialTab = "approval" | "accounts" | "trends" | "goals";
 
@@ -279,7 +280,12 @@ function downloadCarouselSlidePng(cr: SocialCreative, slideIdx: number, theme: C
 }
 
 export function SocialAiPage() {
-  const [tab, setTab] = useState<SocialTab>("approval");
+  const [tab, setTab] = useState<SocialTab>(() => {
+    if (typeof window !== "undefined" && new URLSearchParams(window.location.search).has("ig_oauth")) {
+      return "goals";
+    }
+    return "approval";
+  });
   const [state, setState] = useState<SocialAiState | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyMsg, setBusyMsg] = useState<string | null>(null);
@@ -1752,8 +1758,9 @@ export function SocialAiPage() {
               <Rocket className="h-4 w-4 text-emerald-400" />
               Auto-Publishing Connections (For Automatic Peak-Time Posting)
             </div>
+            <InstagramOAuthPanel returnTab="social-ai" onStatusChange={() => loadState()} />
             <p className="text-zinc-400">
-              To publish approved posts automatically at peak reach time without manual copy-paste, connect a Social Publisher Webhook (Buffer / Make / n8n / Zapier / Ayrshare) OR your LinkedIn Posts API URN & Token. Note: continuous background publishing while the browser is closed runs via <code>start.bat</code> on your Windows PC.
+              To publish approved posts automatically at peak reach time without manual copy-paste, connect Instagram Unified Login above, a Social Publisher Webhook (Buffer / Make / n8n / Zapier / Ayrshare), OR your LinkedIn Posts API URN & Token. Note: continuous background publishing while the browser is closed runs via <code>start.bat</code> on your Windows PC.
             </p>
             <div className="grid gap-3 md:grid-cols-3">
               <input

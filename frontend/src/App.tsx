@@ -12,7 +12,15 @@ import { SocialAiPage } from "./components/SocialAiPage";
 import type { ChannelInfo, NavSection, OverviewResponse, ResearchMode, ResearchTaskBundle } from "./types";
 
 export default function App() {
-  const [nav, setNav] = useState<NavSection>("overview");
+  const [nav, setNav] = useState<NavSection>(() => {
+    if (typeof window !== "undefined") {
+      const tab = new URLSearchParams(window.location.search).get("tab");
+      if (tab === "social-ai" || tab === "channels" || tab === "overview" || tab === "settings") {
+        return tab;
+      }
+    }
+    return "overview";
+  });
   const [collapsed, setCollapsed] = useState(false);
   const [theme, setTheme] = useState<"dark" | "light">(() => {
     return (localStorage.getItem("reach_theme") as "dark" | "light") || "dark";

@@ -3,9 +3,243 @@
  * Provides live public research (Web/Exa, Jina, GitHub API, V2EX API, YouTube search)
  * and AI synthesis/chat using Google Gemini, ChatGPT/OpenAI, Claude, Groq, or OpenRouter.
  */
+import crypto from "node:crypto";
 
 const EXA_MCP_URL = "https://mcp.exa.ai/mcp";
 const UA = "ReachIntelligence/1.0 (+https://vercel.com)";
+const PRODUCTION_BASE_URL = "https://reach-intelligent-lead-agent-two.vercel.app";
+const IG_STATE_COOKIE = "reach_ig_oauth_state";
+const IG_SESSION_COOKIE = "reach_ig_session";
+const IG_STATE_TTL_S = 900;
+const IG_DEFAULT_GRAPH_VERSION = "v22.0";
+
+function parseCookies(request) {
+  const raw = request.headers.get("cookie") || "";
+  const out = {};
+  for (const part of raw.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    try {
+      out[k] = decodeURIComponent(v);
+    } catch {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function serializeCookie(name, value, { maxAge = 0, path = "/api", httpOnly = true, secure = true, sameSite = "Lax" } = {}) {
+  const parts = [`${name}=${encodeURIComponent(value)}`, `Path=${path}`, `SameSite=${sameSite}`];
+  if (typeof maxAge === "number") parts.push(`Max-Age=${maxAge}`);
+  if (httpOnly) parts.push("HttpOnly");
+  if (secure) parts.push("Secure");
+  return parts.join("; ");
+}
+
+function b64UrlEncode(buf) {
+  return Buffer.from(buf).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function b64UrlDecode(str) {
+  let s = String(str || "").trim().replace(/-/g, "+").replace(/_/g, "/");
+  while (s.length % 4 !== 0) s += "=";
+  return Buffer.from(s, "base64");
+}
+
+function maskToken(val) {
+  const s = String(val || "").trim();
+  if (!s) return "";
+  if (s.length <= 8) return "••••••••";
+  return `${s.slice(0, 4)}••••${s.slice(-4)}`;
+}
+
+function sanitizeReturnTo(raw) {
+  const s = String(raw || "/").trim();
+  if (!s.startsWith("/") || s.startsWith("//") || s.includes("\\") || s.includes("\r") || s.includes("\n")) return "/";
+  return s;
+}
+
+function getMetaOAuthConfig(request, url) {
+  const appId = String(process.env.META_APP_ID || process.env.INSTAGRAM_APP_ID || "").trim();
+  const appSecret = String(process.env.META_APP_SECRET || process.env.INSTAGRAM_APP_SECRET || "").trim();
+  const configId = String(process.env.META_LOGIN_CONFIG_ID || "").trim();
+  const rawVer = String(process.env.META_GRAPH_VERSION || IG_DEFAULT_GRAPH_VERSION).trim();
+  const graphVersion = /^v\d+\.\d+$/.test(rawVer) ? rawVer : IG_DEFAULT_GRAPH_VERSION;
+  const stateSecret = String(process.env.OAUTH_STATE_SECRET || appSecret || "").trim();
+  const isLocalHost = url.hostname === "localhost" || url.hostname === "127.0.0.1";
+  const baseOrigin = isLocalHost ? url.origin : PRODUCTION_BASE_URL;
+  const redirectUri = String(
+    process.env.INSTAGRAM_REDIRECT_URI || process.env.META_REDIRECT_URI || `${baseOrigin}/api/auth/instagram/callback`
+  ).trim();
+  return {
+    appId,
+    appSecret,
+    configId,
+    graphVersion,
+    stateSecret,
+    isHttps: !isLocalHost && url.protocol === "https:",
+    redirectUri,
+    productionRedirectUri: `${PRODUCTION_BASE_URL}/api/auth/instagram/callback`,
+    deauthorizeCallbackUrl: `${PRODUCTION_BASE_URL}/api/auth/instagram/deauthorize`,
+    dataDeletionCallbackUrl: `${PRODUCTION_BASE_URL}/api/auth/instagram/data-deletion`,
+  };
+}
+
+function computeCookieBinding(nonce, secret) {
+  return crypto.createHash("sha256").update(`${secret}:${nonce}`).digest("hex");
+}
+
+function createMetaOAuthState(secret, returnTo, mode = "unified") {
+  const nowS = Math.floor(Date.now() / 1000);
+  const nonce = crypto.randomBytes(16).toString("hex");
+  const payload = {
+    n: nonce,
+    iat: nowS,
+    exp: nowS + IG_STATE_TTL_S,
+    m: mode === "instagram_login" ? "instagram_login" : "unified",
+    r: sanitizeReturnTo(returnTo),
+  };
+  const payloadB64 = b64UrlEncode(Buffer.from(JSON.stringify(payload), "utf8"));
+  const sig = crypto.createHmac("sha256", secret).update(payloadB64).digest();
+  return {
+    stateToken: `${payloadB64}.${b64UrlEncode(sig)}`,
+    cookieBinding: computeCookieBinding(nonce, secret),
+  };
+}
+
+function timingSafeStrEq(a, b) {
+  const ba = Buffer.from(String(a || ""), "utf8");
+  const bb = Buffer.from(String(b || ""), "utf8");
+  if (ba.length !== bb.length || ba.length === 0) return false;
+  return crypto.timingSafeEqual(ba, bb);
+}
+
+function verifyMetaOAuthState(secret, stateToken, cookieBinding) {
+  if (!secret) throw new Error("META_APP_SECRET / OAUTH_STATE_SECRET is not configured on Vercel.");
+  if (!stateToken || !stateToken.includes(".")) throw new Error("Missing or malformed OAuth state parameter.");
+  const [payloadB64, sigB64] = stateToken.split(".", 2);
+  const expectedSigB64 = b64UrlEncode(crypto.createHmac("sha256", secret).update(payloadB64).digest());
+  if (!timingSafeStrEq(sigB64, expectedSigB64)) throw new Error("Invalid OAuth state signature.");
+
+  const payload = JSON.parse(b64UrlDecode(payloadB64).toString("utf8"));
+  const nowS = Math.floor(Date.now() / 1000);
+  const exp = Number(payload?.exp || 0);
+  const iat = Number(payload?.iat || 0);
+  const nonce = String(payload?.n || "");
+  if (!nonce || exp < nowS || iat > nowS + 60) throw new Error("OAuth state expired. Please retry Instagram login.");
+
+  const expectedCookie = computeCookieBinding(nonce, secret);
+  if (!cookieBinding || !timingSafeStrEq(cookieBinding, expectedCookie)) {
+    throw new Error("OAuth CSRF cookie mismatch. Ensure cookies are enabled and start login from the app.");
+  }
+  return {
+    nonce,
+    mode: payload.m === "instagram_login" ? "instagram_login" : "unified",
+    returnTo: sanitizeReturnTo(payload.r),
+  };
+}
+
+function encryptSessionCookie(secret, payloadObj) {
+  if (!secret) throw new Error("Server secret required to encrypt OAuth session.");
+  const key = crypto.createHash("sha256").update(`ig_sess:${secret}`).digest();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const enc = Buffer.concat([cipher.update(JSON.stringify(payloadObj), "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${b64UrlEncode(iv)}.${b64UrlEncode(tag)}.${b64UrlEncode(enc)}`;
+}
+
+function decryptSessionCookie(secret, rawCookie) {
+  if (!secret || !rawCookie) return null;
+  try {
+    const [ivB, tagB, encB] = String(rawCookie).split(".", 3);
+    if (!ivB || !tagB || !encB) return null;
+    const key = crypto.createHash("sha256").update(`ig_sess:${secret}`).digest();
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, b64UrlDecode(ivB));
+    decipher.setAuthTag(b64UrlDecode(tagB));
+    const plain = Buffer.concat([decipher.update(b64UrlDecode(encB)), decipher.final()]).toString("utf8");
+    return JSON.parse(plain);
+  } catch {
+    return null;
+  }
+}
+
+function parseMetaSignedRequest(signedRequest, appSecret) {
+  if (!appSecret) throw new Error("META_APP_SECRET is not configured on the backend.");
+  if (!signedRequest || !String(signedRequest).includes(".")) throw new Error("Missing or malformed signed_request.");
+  const [encodedSig, payloadB64] = String(signedRequest).split(".", 2);
+  const sig = b64UrlDecode(encodedSig);
+  const data = JSON.parse(b64UrlDecode(payloadB64).toString("utf8"));
+  if (String(data?.algorithm || "").toUpperCase() !== "HMAC-SHA256") {
+    throw new Error(`Unsupported signed_request algorithm: ${data?.algorithm || "missing"}`);
+  }
+  const expectedSig = crypto.createHmac("sha256", appSecret).update(payloadB64).digest();
+  if (sig.length !== expectedSig.length || !crypto.timingSafeEqual(sig, expectedSig)) {
+    throw new Error("Invalid signed_request signature.");
+  }
+  return data;
+}
+
+async function extractSignedRequestFromPost(request) {
+  const ct = String(request.headers.get("content-type") || "").toLowerCase();
+  if (ct.includes("application/json")) {
+    const j = await request.json().catch(() => ({}));
+    return String(j?.signed_request || "");
+  }
+  if (ct.includes("multipart/form-data")) {
+    const fd = await request.formData().catch(() => null);
+    return String(fd?.get("signed_request") || "");
+  }
+  const raw = await request.text().catch(() => "");
+  if (raw.trim().startsWith("{")) {
+    try {
+      return String(JSON.parse(raw)?.signed_request || "");
+    } catch {}
+  }
+  const params = new URLSearchParams(raw);
+  return String(params.get("signed_request") || "");
+}
+
+function buildPublicInstagramOAuthStatus(metaCfg, sessionObj) {
+  const missing = [];
+  if (!metaCfg.appId) missing.push("META_APP_ID");
+  if (!metaCfg.appSecret) missing.push("META_APP_SECRET");
+  return {
+    provider: "meta_instagram_unified",
+    configured: Boolean(metaCfg.appId && metaCfg.appSecret),
+    app_id_configured: Boolean(metaCfg.appId),
+    app_secret_configured: Boolean(metaCfg.appSecret),
+    config_id_configured: Boolean(metaCfg.configId),
+    graph_version: metaCfg.graphVersion,
+    missing_env_vars: missing,
+    redirect_uri: metaCfg.redirectUri,
+    production_redirect_uri: metaCfg.productionRedirectUri,
+    deauthorize_callback_url: metaCfg.deauthorizeCallbackUrl,
+    data_deletion_callback_url: metaCfg.dataDeletionCallbackUrl,
+    connected: Boolean(sessionObj?.access_token),
+    instagram_ig_user_id: String(sessionObj?.ig_user_id || ""),
+    instagram_username: String(sessionObj?.username || ""),
+    instagram_name: String(sessionObj?.name || ""),
+    account_type: String(sessionObj?.account_type || ""),
+    followers_count: sessionObj?.followers_count ?? null,
+    token_expires_at: String(sessionObj?.token_expires_at || ""),
+    connected_at: String(sessionObj?.connected_at || ""),
+    token_masked: maskToken(sessionObj?.access_token || ""),
+  };
+}
+
+function appendQuery(path, params) {
+  const sep = path.includes("?") ? "&" : "?";
+  return `${path}${sep}${new URLSearchParams(params).toString()}`;
+}
+
+function redirectResponse(location, cookies = []) {
+  const headers = new Headers({ Location: location, "Cache-Control": "no-store" });
+  for (const c of cookies) headers.append("Set-Cookie", c);
+  return new Response(null, { status: 302, headers });
+}
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -1493,6 +1727,331 @@ export async function GET(request) {
   const { url, path } = resolvePath(request);
   const cfg = resolveAiConfig(request);
   const oCfg = resolveOutreachConfig(request);
+  const metaCfg = getMetaOAuthConfig(request, url);
+  const cookies = parseCookies(request);
+  const igSession = decryptSessionCookie(metaCfg.stateSecret, cookies[IG_SESSION_COOKIE]);
+
+  if (path === "/api/auth/instagram/status") {
+    return json(buildPublicInstagramOAuthStatus(metaCfg, igSession));
+  }
+
+  if (path === "/api/auth/instagram/start") {
+    const returnTo = sanitizeReturnTo(url.searchParams.get("return_to") || "/");
+    const mode = url.searchParams.get("mode") === "instagram_login" ? "instagram_login" : "unified";
+    const fmt = url.searchParams.get("format") === "json" ? "json" : "redirect";
+
+    if (!metaCfg.appId || !metaCfg.appSecret) {
+      return json(
+        {
+          detail: "META_APP_ID and META_APP_SECRET are not configured in Vercel Environment Variables yet.",
+          missing_env_vars: [!metaCfg.appId && "META_APP_ID", !metaCfg.appSecret && "META_APP_SECRET"].filter(Boolean),
+          redirect_uri: metaCfg.redirectUri,
+        },
+        400
+      );
+    }
+
+    const { stateToken, cookieBinding } = createMetaOAuthState(metaCfg.stateSecret, returnTo, mode);
+    let authorizeUrl = "";
+    if (mode === "instagram_login") {
+      const qs = new URLSearchParams({
+        client_id: metaCfg.appId,
+        redirect_uri: metaCfg.redirectUri,
+        response_type: "code",
+        scope: "instagram_business_basic,instagram_business_content_publish",
+        state: stateToken,
+        enable_fb_login: "0",
+      });
+      authorizeUrl = `https://www.instagram.com/oauth/authorize?${qs.toString()}`;
+    } else {
+      const qs = new URLSearchParams({
+        client_id: metaCfg.appId,
+        redirect_uri: metaCfg.redirectUri,
+        state: stateToken,
+        response_type: "code",
+      });
+      if (metaCfg.configId) {
+        qs.set("config_id", metaCfg.configId);
+        qs.set("override_default_response_type", "true");
+      } else {
+        qs.set("scope", "instagram_basic,instagram_content_publish,pages_show_list,pages_read_engagement,business_management");
+      }
+      authorizeUrl = `https://www.facebook.com/${metaCfg.graphVersion}/dialog/oauth?${qs.toString()}`;
+    }
+
+    const stateCookie = serializeCookie(IG_STATE_COOKIE, cookieBinding, {
+      maxAge: IG_STATE_TTL_S,
+      path: "/api/auth/instagram",
+      httpOnly: true,
+      secure: metaCfg.isHttps,
+      sameSite: "Lax",
+    });
+
+    if (fmt === "json") {
+      return new Response(
+        JSON.stringify({ authorize_url: authorizeUrl, redirect_uri: metaCfg.redirectUri, mode }),
+        {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "no-store",
+            "Set-Cookie": stateCookie,
+          },
+        }
+      );
+    }
+    return redirectResponse(authorizeUrl, [stateCookie]);
+  }
+
+  if (path === "/api/auth/instagram/callback") {
+    const clearStateCookie = serializeCookie(IG_STATE_COOKIE, "", {
+      maxAge: 0,
+      path: "/api/auth/instagram",
+      httpOnly: true,
+      secure: metaCfg.isHttps,
+      sameSite: "Lax",
+    });
+    const code = String(url.searchParams.get("code") || "").replace(/#_$/, "").trim();
+    const state = String(url.searchParams.get("state") || "").trim();
+    const errParam = url.searchParams.get("error");
+    const errDesc = url.searchParams.get("error_description") || url.searchParams.get("error_reason") || errParam;
+    let returnTo = "/";
+
+    if (errParam) {
+      try {
+        if (state) returnTo = verifyMetaOAuthState(metaCfg.stateSecret, state, cookies[IG_STATE_COOKIE]).returnTo;
+      } catch {}
+      return redirectResponse(
+        appendQuery(returnTo, { ig_oauth: "error", ig_error: String(errDesc || "Authorization cancelled").slice(0, 180) }),
+        [clearStateCookie]
+      );
+    }
+
+    let verified;
+    try {
+      verified = verifyMetaOAuthState(metaCfg.stateSecret, state, cookies[IG_STATE_COOKIE]);
+      returnTo = verified.returnTo;
+    } catch (e) {
+      return redirectResponse(appendQuery("/", { ig_oauth: "error", ig_error: String(e.message || "Invalid OAuth state").slice(0, 180) }), [
+        clearStateCookie,
+      ]);
+    }
+
+    if (!code) {
+      return redirectResponse(appendQuery(returnTo, { ig_oauth: "error", ig_error: "Missing authorization code" }), [clearStateCookie]);
+    }
+    if (!metaCfg.appId || !metaCfg.appSecret) {
+      return redirectResponse(
+        appendQuery(returnTo, { ig_oauth: "error", ig_error: "META_APP_ID / META_APP_SECRET missing on server" }),
+        [clearStateCookie]
+      );
+    }
+
+    try {
+      let accessToken = "";
+      let expiresIn = 5184000;
+      let accountInfo = { ig_user_id: "", meta_user_id: "", username: "", name: "Instagram Account", account_type: "BUSINESS", followers_count: null };
+      const ver = metaCfg.graphVersion;
+
+      if (verified.mode === "instagram_login") {
+        const tokRes = await fetch("https://api.instagram.com/oauth/access_token", {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({
+            client_id: metaCfg.appId,
+            client_secret: metaCfg.appSecret,
+            grant_type: "authorization_code",
+            redirect_uri: metaCfg.redirectUri,
+            code,
+          }).toString(),
+          signal: AbortSignal.timeout(15000),
+        });
+        if (!tokRes.ok) throw new Error(`Instagram token exchange HTTP ${tokRes.status}: ${(await tokRes.text()).slice(0, 180)}`);
+        const tokData = await tokRes.json();
+        accessToken = String(tokData.access_token || "");
+        expiresIn = Number(tokData.expires_in || 3600);
+        const rawUserId = String(tokData.user_id || "");
+
+        try {
+          const llQs = new URLSearchParams({ grant_type: "ig_exchange_token", client_secret: metaCfg.appSecret, access_token: accessToken });
+          const llRes = await fetch(`https://graph.instagram.com/access_token?${llQs.toString()}`, { signal: AbortSignal.timeout(12000) });
+          if (llRes.ok) {
+            const llData = await llRes.json();
+            if (llData.access_token) {
+              accessToken = String(llData.access_token);
+              expiresIn = Number(llData.expires_in || 5184000);
+            }
+          }
+        } catch {}
+
+        const meQs = new URLSearchParams({
+          fields: "id,user_id,username,name,account_type,profile_picture_url,followers_count,media_count",
+          access_token: accessToken,
+        });
+        const meRes = await fetch(`https://graph.instagram.com/${ver}/me?${meQs.toString()}`, { signal: AbortSignal.timeout(12000) });
+        const me = meRes.ok ? await meRes.json() : {};
+        accountInfo = {
+          ig_user_id: String(me.user_id || me.id || rawUserId),
+          meta_user_id: "",
+          username: String(me.username || ""),
+          name: String(me.name || me.username || "Instagram Account"),
+          account_type: String(me.account_type || "BUSINESS"),
+          followers_count: me.followers_count ?? null,
+        };
+      } else {
+        const tokQs = new URLSearchParams({
+          client_id: metaCfg.appId,
+          client_secret: metaCfg.appSecret,
+          redirect_uri: metaCfg.redirectUri,
+          code,
+        });
+        const tokRes = await fetch(`https://graph.facebook.com/${ver}/oauth/access_token?${tokQs.toString()}`, {
+          signal: AbortSignal.timeout(15000),
+        });
+        if (!tokRes.ok) throw new Error(`Meta Unified Login token exchange HTTP ${tokRes.status}: ${(await tokRes.text()).slice(0, 200)}`);
+        const tokData = await tokRes.json();
+        accessToken = String(tokData.access_token || "");
+        if (!accessToken) throw new Error("Meta OAuth response did not contain an access_token.");
+        expiresIn = Number(tokData.expires_in || 5184000);
+
+        try {
+          const llQs = new URLSearchParams({
+            grant_type: "fb_exchange_token",
+            client_id: metaCfg.appId,
+            client_secret: metaCfg.appSecret,
+            fb_exchange_token: accessToken,
+          });
+          const llRes = await fetch(`https://graph.facebook.com/${ver}/oauth/access_token?${llQs.toString()}`, { signal: AbortSignal.timeout(12000) });
+          if (llRes.ok) {
+            const llData = await llRes.json();
+            if (llData.access_token) {
+              accessToken = String(llData.access_token);
+              expiresIn = Number(llData.expires_in || expiresIn);
+            }
+          }
+        } catch {}
+
+        // Path A: Connected Facebook Page -> instagram_business_account
+        let resolved = false;
+        try {
+          const accQs = new URLSearchParams({
+            fields: "id,name,instagram_business_account{id,username,name,profile_picture_url,followers_count,media_count}",
+            access_token: accessToken,
+          });
+          const accRes = await fetch(`https://graph.facebook.com/${ver}/me/accounts?${accQs.toString()}`, { signal: AbortSignal.timeout(12000) });
+          if (accRes.ok) {
+            const accData = await accRes.json();
+            for (const pg of accData?.data || []) {
+              const ig = pg?.instagram_business_account;
+              if (ig?.id) {
+                accountInfo = {
+                  ig_user_id: String(ig.id),
+                  meta_user_id: "",
+                  username: String(ig.username || ""),
+                  name: String(ig.name || ig.username || "Instagram Business"),
+                  account_type: "BUSINESS",
+                  followers_count: ig.followers_count ?? null,
+                };
+                resolved = true;
+                break;
+              }
+            }
+          }
+        } catch {}
+
+        // Path B: Unified Login granular_scopes target_ids via debug_token
+        if (!resolved) {
+          let targetIgId = "";
+          let metaUid = "";
+          try {
+            const dbgQs = new URLSearchParams({ input_token: accessToken, access_token: `${metaCfg.appId}|${metaCfg.appSecret}` });
+            const dbgRes = await fetch(`https://graph.facebook.com/${ver}/debug_token?${dbgQs.toString()}`, { signal: AbortSignal.timeout(12000) });
+            if (dbgRes.ok) {
+              const d = (await dbgRes.json())?.data || {};
+              metaUid = String(d.user_id || "");
+              for (const gs of d.granular_scopes || []) {
+                if (String(gs.scope || "").includes("instagram") && Array.isArray(gs.target_ids) && gs.target_ids[0]) {
+                  targetIgId = String(gs.target_ids[0]);
+                  break;
+                }
+              }
+            }
+          } catch {}
+
+          if (targetIgId) {
+            try {
+              const igQs = new URLSearchParams({
+                fields: "id,username,name,profile_picture_url,followers_count,media_count",
+                access_token: accessToken,
+              });
+              const igRes = await fetch(`https://graph.facebook.com/${ver}/${encodeURIComponent(targetIgId)}?${igQs.toString()}`, {
+                signal: AbortSignal.timeout(12000),
+              });
+              const ig = igRes.ok ? await igRes.json() : {};
+              accountInfo = {
+                ig_user_id: String(ig.id || targetIgId),
+                meta_user_id: metaUid,
+                username: String(ig.username || ""),
+                name: String(ig.name || ig.username || "Instagram Business"),
+                account_type: "BUSINESS",
+                followers_count: ig.followers_count ?? null,
+              };
+              resolved = true;
+            } catch {}
+          }
+          if (!resolved) {
+            accountInfo.meta_user_id = metaUid;
+            accountInfo.ig_user_id = metaUid;
+          }
+        }
+      }
+
+      const tokenExpiresAt = new Date(Date.now() + Math.max(0, expiresIn) * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+      const sealed = encryptSessionCookie(metaCfg.stateSecret, {
+        access_token: accessToken,
+        ig_user_id: accountInfo.ig_user_id,
+        meta_user_id: accountInfo.meta_user_id,
+        username: accountInfo.username,
+        name: accountInfo.name,
+        account_type: accountInfo.account_type,
+        followers_count: accountInfo.followers_count,
+        token_expires_at: tokenExpiresAt,
+        connected_at: nowIso(),
+      });
+      const sessCookie = serializeCookie(IG_SESSION_COOKIE, sealed, {
+        maxAge: Math.max(3600, Math.min(5184000, expiresIn)),
+        path: "/api",
+        httpOnly: true,
+        secure: metaCfg.isHttps,
+        sameSite: "Lax",
+      });
+      return redirectResponse(appendQuery(returnTo, { ig_oauth: "connected" }), [clearStateCookie, sessCookie]);
+    } catch (e) {
+      return redirectResponse(appendQuery(returnTo, { ig_oauth: "error", ig_error: String(e.message || "OAuth failed").slice(0, 180) }), [
+        clearStateCookie,
+      ]);
+    }
+  }
+
+  if (path === "/api/auth/instagram/deauthorize") {
+    return json({ ok: true, endpoint: "meta_deauthorize_callback", status: "ready" });
+  }
+
+  if (path === "/api/auth/instagram/data-deletion") {
+    const id = String(url.searchParams.get("id") || "").trim();
+    if (id) {
+      const accept = String(request.headers.get("accept") || "").toLowerCase();
+      if (accept.includes("application/json")) {
+        return json({ confirmation_code: id, status: "completed" });
+      }
+      const safeId = id.replace(/[<>&"']/g, "").slice(0, 48);
+      return new Response(
+        `<!doctype html><html><head><title>Instagram Data Deletion Status</title></head><body style="font-family:system-ui;max-width:600px;margin:40px auto;padding:20px"><h2>Reach Intelligence — Data Deletion Confirmation</h2><p>Confirmation Code: <code>${safeId}</code></p><p>Status: <strong>completed</strong></p><p>All Instagram OAuth session tokens and connected metadata associated with this request have been removed.</p></body></html>`,
+        { status: 200, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } }
+      );
+    }
+    return json({ ok: true, endpoint: "meta_data_deletion_callback", status: "ready" });
+  }
 
   if (path === "/api/health") {
     return json({
@@ -1591,6 +2150,9 @@ export async function GET(request) {
         trend_interval_hours: 6,
         last_autopilot_run: null,
         publisher_webhook_url: "",
+        instagram_ig_user_id: String(igSession?.ig_user_id || ""),
+        instagram_token_configured: Boolean(igSession?.access_token),
+        instagram_access_token_masked: maskToken(igSession?.access_token || ""),
         linkedin_author_urn: "",
       },
       profiles: [],
@@ -1614,7 +2176,73 @@ export async function GET(request) {
 }
 
 export async function POST(request) {
-  const { path } = resolvePath(request);
+  const { url, path } = resolvePath(request);
+  const metaCfg = getMetaOAuthConfig(request, url);
+
+  if (path === "/api/auth/instagram/disconnect") {
+    const clearSess = serializeCookie(IG_SESSION_COOKIE, "", {
+      maxAge: 0,
+      path: "/api",
+      httpOnly: true,
+      secure: metaCfg.isHttps,
+      sameSite: "Lax",
+    });
+    return new Response(JSON.stringify({ ok: true, connected: false }), {
+      status: 200,
+      headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Set-Cookie": clearSess },
+    });
+  }
+
+  if (path === "/api/auth/instagram/deauthorize") {
+    const sr = await extractSignedRequestFromPost(request);
+    try {
+      const data = parseMetaSignedRequest(sr, metaCfg.appSecret);
+      const clearSess = serializeCookie(IG_SESSION_COOKIE, "", {
+        maxAge: 0,
+        path: "/api",
+        httpOnly: true,
+        secure: metaCfg.isHttps,
+        sameSite: "Lax",
+      });
+      return new Response(
+        JSON.stringify({ ok: true, revoked: true, user_id: String(data.user_id || ""), revoked_at: nowIso() }),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Set-Cookie": clearSess },
+        }
+      );
+    } catch (e) {
+      return json({ detail: String(e.message || "Invalid signed_request") }, 400);
+    }
+  }
+
+  if (path === "/api/auth/instagram/data-deletion") {
+    const sr = await extractSignedRequestFromPost(request);
+    try {
+      parseMetaSignedRequest(sr, metaCfg.appSecret);
+      const code = `del_${crypto.randomBytes(8).toString("hex")}`;
+      const clearSess = serializeCookie(IG_SESSION_COOKIE, "", {
+        maxAge: 0,
+        path: "/api",
+        httpOnly: true,
+        secure: metaCfg.isHttps,
+        sameSite: "Lax",
+      });
+      return new Response(
+        JSON.stringify({
+          url: `${metaCfg.dataDeletionCallbackUrl}?id=${code}`,
+          confirmation_code: code,
+        }),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Set-Cookie": clearSess },
+        }
+      );
+    } catch (e) {
+      return json({ detail: String(e.message || "Invalid signed_request") }, 400);
+    }
+  }
+
   const body = await request.json().catch(() => ({}));
   const cfg = resolveAiConfig(request, body);
 

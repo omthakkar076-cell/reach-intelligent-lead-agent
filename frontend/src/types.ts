@@ -463,3 +463,26 @@ export interface SocialAiState {
   creatives: SocialCreative[];
   skills_installed: string[];
 }
+
+export interface InstagramOAuthStatus {
+  provider: string;
+  configured: boolean;
+  app_id_configured: boolean;
+  app_secret_configured: boolean;
+  config_id_configured: boolean;
+  graph_version: string;
+  missing_env_vars: string[];
+  redirect_uri: string;
+  production_redirect_uri: string;
+  deauthorize_callback_url: string;
+  data_deletion_callback_url: string;
+  connected: boolean;
+  instagram_ig_user_id: string;
+  instagram_username: string;
+  instagram_name: string;
+  account_type: string;
+  followers_count?: number | null;
+  token_expires_at: string;
+  connected_at: string;
+  token_masked: string;
+}
