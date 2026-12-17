@@ -39,14 +39,31 @@ PEAK_POST_WINDOWS: dict[str, list[tuple[int, int, str]]] = {
     ],
 }
 
+DEFAULT_CONTENT_DNA = (
+    "CONTENT DNA (Visionary. Reflective. Conviction-driven. Conversational. Thought-provoking):\n"
+    "- Core Philosophy: Don't just tell people what happened. Explain why it matters, what it represents, and what it could mean for the future. Sound like a thoughtful operator/leader reflecting on real lessons, NEVER a marketer pushing a funnel.\n"
+    "- Hook DNA Formulas (zero exaggerated clickbait):\n"
+    "  * Type 1 (Personal Vision): Personal belief + Bigger vision + Present relevance (e.g. 'I've always wanted to see...')\n"
+    "  * Type 2 (Contrarian Opinion): 'Unpopular opinion: [bold belief in brand niche] ... let me explain'\n"
+    "  * Type 3 (Reflective Observation): Real industry experience/news + Personal observation + Broader implication\n"
+    "- Storytelling DNA: Personal/operator context -> Reflection -> Bigger industry meaning -> Future vision.\n"
+    "- Narrative Structures:\n"
+    "  * Structure A (Announcement/Milestone): Personal belief -> Why it matters -> Opportunity -> Brand involvement -> Forward vision.\n"
+    "  * Structure B (Thought Leadership/Unpopular Opinion): Provocative opinion -> Credible external observation -> Strong personal belief -> Underlying problem -> Logical reasoning -> Broader implication -> Progressive repetition close ('Your X is only as good as your Y.').\n"
+    "  * Structure C (Industry News/Reflection): Recent development -> Personal observation -> Past-vs-present contrast -> Significance -> Optimistic human takeaway.\n"
+    "- Writing Rhythm & Vocabulary: Short/medium conversational sentences, standalone punchy single-sentence paragraphs, accessible phrasing ('I believe...', 'I deeply believe...', 'I've been reflecting...', 'The vision is clear.', 'It tends to be the case...').\n"
+    "- STRICTLY AVOID: Excessive corporate jargon, fake billion-dollar/unicorn stories, generic marketing hype, excessive emojis, unnecessary rhetorical questions, predictable AI transitions ('In today's fast-paced world', 'Game-changer', 'Let's dive in')."
+)
+
 DEFAULT_GOALS: dict[str, Any] = {
     "brand_name": "My Brand",
     "niche": "AI Automation & Digital Growth",
     "brand_stage": "Early-Stage Startup",
     "what_we_do": "",
     "real_proof_points": "",
+    "content_dna": DEFAULT_CONTENT_DNA,
     "target_audience": "Indian startup founders, D2C brands, and SMB owners",
-    "voice_persona": "Authentic Early-Stage Indian Operator Voice (crisp, realistic, practical, customer-obsessed storytelling — never fake billionaire humble-bragging)",
+    "voice_persona": "Confident, Reflective, Visionary, Conversational (Content DNA: experienced operator sharing personal convictions & industry reflections, never sounding like a pushy marketer)",
     "brand_primary_hex": "#0f172a",
     "brand_accent_hex": "#6366f1",
     "monthly_followers_goal": 10000,
@@ -74,12 +91,12 @@ def get_social_goals(include_secrets: bool = False) -> dict[str, Any]:
             conn.execute(
                 """
                 INSERT INTO social_goals (
-                    id, brand_name, niche, brand_stage, what_we_do, real_proof_points,
+                    id, brand_name, niche, brand_stage, what_we_do, real_proof_points, content_dna,
                     target_audience, voice_persona, brand_primary_hex, brand_accent_hex,
                     monthly_followers_goal, current_followers, monthly_reach_goal, current_reach, posts_per_week,
                     timezone, autopilot_enabled, trend_interval_hours, last_autopilot_run,
                     publisher_webhook_url, instagram_ig_user_id, instagram_access_token, linkedin_author_urn, linkedin_access_token, updated_at
-                ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '', '', '', '', '', ?)
+                ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '', '', '', '', '', ?)
                 """,
                 (
                     DEFAULT_GOALS["brand_name"],
@@ -87,6 +104,7 @@ def get_social_goals(include_secrets: bool = False) -> dict[str, Any]:
                     DEFAULT_GOALS["brand_stage"],
                     DEFAULT_GOALS["what_we_do"],
                     DEFAULT_GOALS["real_proof_points"],
+                    DEFAULT_GOALS["content_dna"],
                     DEFAULT_GOALS["target_audience"],
                     DEFAULT_GOALS["voice_persona"],
                     DEFAULT_GOALS["brand_primary_hex"],
@@ -105,6 +123,8 @@ def get_social_goals(include_secrets: bool = False) -> dict[str, Any]:
             row = conn.execute("SELECT * FROM social_goals WHERE id = 1").fetchone()
 
     d = dict(row)
+    if not (d.get("content_dna") or "").strip():
+        d["content_dna"] = DEFAULT_CONTENT_DNA
     d["autopilot_enabled"] = bool(d.get("autopilot_enabled"))
     d["publisher_configured"] = bool(
         (d.get("publisher_webhook_url") and is_safe_public_url(d["publisher_webhook_url"]))
@@ -127,6 +147,7 @@ def update_social_goals(patch: dict[str, Any]) -> dict[str, Any]:
         "brand_stage",
         "what_we_do",
         "real_proof_points",
+        "content_dna",
         "target_audience",
         "voice_persona",
         "brand_primary_hex",
@@ -166,7 +187,7 @@ def update_social_goals(patch: dict[str, Any]) -> dict[str, Any]:
         conn.execute(
             """
             UPDATE social_goals SET
-                brand_name = ?, niche = ?, brand_stage = ?, what_we_do = ?, real_proof_points = ?,
+                brand_name = ?, niche = ?, brand_stage = ?, what_we_do = ?, real_proof_points = ?, content_dna = ?,
                 target_audience = ?, voice_persona = ?,
                 brand_primary_hex = ?, brand_accent_hex = ?,
                 monthly_followers_goal = ?, current_followers = ?,
@@ -184,6 +205,7 @@ def update_social_goals(patch: dict[str, Any]) -> dict[str, Any]:
                 merged["brand_stage"],
                 merged["what_we_do"],
                 merged["real_proof_points"],
+                merged["content_dna"],
                 merged["target_audience"],
                 merged["voice_persona"],
                 merged["brand_primary_hex"],
@@ -516,26 +538,50 @@ async def analyze_social_accounts(role_filter: str | None = None) -> dict[str, A
     }
 
 
-async def scan_viral_trends(niche_override: str = "") -> list[dict[str, Any]]:
-    """Scan niche-specific customer pain points, breakdowns, tutorials, and viral formats (never generic billionaire stories)."""
+async def scan_viral_trends(niche_override: str = "", platform_filter: str = "all") -> list[dict[str, Any]]:
+    """Scan channel-specific live trendy insights & breaking industry news for the brand's niche."""
     goals = get_social_goals()
     niche = niche_override.strip() or goals["niche"]
-    queries = [
-        (f'"{niche}" customer mistakes OR workflows OR practical playbook 2026', "linkedin"),
-        (f'site:youtube.com/watch "{niche}" tutorial OR workflow OR honest breakdown', "youtube"),
-        (f'site:reddit.com "{niche}" biggest challenge OR advice OR tool stack', "x"),
-        (f'site:instagram.com "{niche}" checklist OR carousel OR before and after', "instagram"),
-    ]
+    channel_queries: dict[str, list[tuple[str, str]]] = {
+        "linkedin": [
+            (f'"{niche}" industry news shifts trends December 2026', "linkedin"),
+            (f'site:linkedin.com/posts OR "{niche}" operational challenges benchmarks 2026', "linkedin"),
+        ],
+        "instagram": [
+            (f'site:instagram.com "{niche}" reel OR carousel OR tips trending', "instagram"),
+            (f'"{niche}" Instagram reels hooks visual trends 2026', "instagram"),
+        ],
+        "youtube": [
+            (f'site:youtube.com/watch "{niche}" tutorial OR workflow OR honest breakdown 2026', "youtube"),
+            (f'"{niche}" latest industry updates YouTube creator breakdown', "youtube"),
+        ],
+        "x": [
+            (f'site:reddit.com OR site:x.com "{niche}" debate OR problem OR tool stack', "x"),
+            (f'"{niche}" breaking news discussion 2026', "x"),
+        ],
+    }
+    pf = (platform_filter or "all").lower()
+    if pf in channel_queries:
+        queries = channel_queries[pf]
+    else:
+        queries = [
+            channel_queries["linkedin"][0],
+            channel_queries["instagram"][0],
+            channel_queries["youtube"][0],
+            channel_queries["x"][0],
+        ]
+
     async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
-        batches = await asyncio.gather(*(_search_exa(client, q, 4) for q, _ in queries), return_exceptions=True)
+        exa_batches = await asyncio.gather(*(_search_exa(client, q, 4) for q, _ in queries), return_exceptions=True)
+        ddg_batches = await asyncio.gather(*(_search_duckduckgo(client, q, 3) for q, _ in queries[:2]), return_exceptions=True)
 
     discovered: list[dict[str, Any]] = []
     now = utc_now()
     seen_urls: set[str] = set()
-    for idx, batch in enumerate(batches):
+    combined = [(queries[i][1], b) for i, b in enumerate(exa_batches)] + [(queries[i][1], b) for i, b in enumerate(ddg_batches)]
+    for idx, (plat, batch) in enumerate(combined):
         if not isinstance(batch, list):
             continue
-        plat = queries[idx][1]
         for pos, item in enumerate(batch):
             url = str(item.get("url") or "")
             if not url or url in seen_urls or not is_safe_public_url(url):
@@ -544,13 +590,14 @@ async def scan_viral_trends(niche_override: str = "") -> list[dict[str, Any]]:
             title = str(item.get("title") or niche)[:110]
             snippet = str(item.get("snippet") or "")[:240]
             tid = f"tr_{uuid.uuid4().hex[:10]}"
-            score = max(68, 94 - (pos * 5) - (idx * 2))
+            score = max(68, 95 - (pos * 4) - (idx * 2))
+            dom = urlparse(url).hostname or ""
             row_dict = {
                 "id": tid,
                 "topic": title,
                 "platform": plat,
-                "hook_pattern": snippet[:140] or f"Contrarian breakdown on {title[:60]}",
-                "why_viral": f"Breakout engagement signal discovered on {plat} for {niche}.",
+                "hook_pattern": snippet[:150] or f"Reflective take on {title[:60]}",
+                "why_viral": f"Live {plat} signal ({dom.replace('www.', '')}) for {niche}.",
                 "source_title": title,
                 "source_url": url,
                 "published_at": now,
@@ -623,12 +670,19 @@ async def generate_brand_creatives(
     platform: str = "linkedin",
     format_type: str = "carousel",
     topic_override: str = "",
+    dna_structure: str = "auto",
     count: int = 2,
 ) -> list[dict[str, Any]]:
-    """Generate scroll-stopping creatives + graphic briefs + Gemini prompts in Top Indian Founder Voice & queue for Approval."""
+    """Generate realistic, niche-grounded creatives & captions strictly following the Content DNA Report."""
     goals = get_social_goals()
     with get_conn() as conn:
-        trends = [dict(r) for r in conn.execute("SELECT * FROM social_trends ORDER BY virality_score DESC, discovered_at DESC LIMIT 8").fetchall()]
+        trends = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM social_trends ORDER BY CASE WHEN platform = ? THEN 0 ELSE 1 END, virality_score DESC, discovered_at DESC LIMIT 8",
+                (platform.lower(),),
+            ).fetchall()
+        ]
         existing_slots = [
             r["scheduled_for"]
             for r in conn.execute("SELECT scheduled_for FROM social_creatives WHERE status = 'scheduled' AND scheduled_for IS NOT NULL").fetchall()
@@ -639,48 +693,54 @@ async def generate_brand_creatives(
         ]
 
     if not trends and not topic_override:
-        trends = await scan_viral_trends()
+        trends = await scan_viral_trends(platform_filter=platform)
 
     trend_context = (
         [{"topic": topic_override, "url": "", "why": "User requested focus topic"}]
         if topic_override.strip()
         else [{"topic": t["topic"], "url": t["source_url"], "why": t["hook_pattern"]} for t in trends[: max(2, count)]]
     )
-    leader_hints = "; ".join(f"{l['name']} ({l['platform']}): {', '.join(l['top_hooks'][:2])}" for l in leaders) or "Crisp high-signal hooks & carousels"
+    leader_hints = "; ".join(f"{l['name']} ({l['platform']}): {', '.join(l['top_hooks'][:2])}" for l in leaders) or "Conviction-driven storytelling & clean visual clarity"
 
     created: list[dict[str, Any]] = []
     brand_offer = goals.get("what_we_do") or f"solving real customer problems in {goals['niche']}"
     brand_stage = goals.get("brand_stage") or "Early-Stage Startup"
     real_proof = goals.get("real_proof_points") or ""
+    content_dna = goals.get("content_dna") or DEFAULT_CONTENT_DNA
+    structures_cycle = ["structure_b", "structure_c", "structure_a"]
 
     for idx in range(min(4, max(1, count))):
         tr = trend_context[idx % len(trend_context)]
+        chosen_struct = structures_cycle[idx % 3] if dna_structure == "auto" else dna_structure
+        struct_desc = {
+            "structure_a": "Structure A (Personal Vision / Milestone): Personal belief -> Why it matters -> Opportunity -> Brand involvement -> Forward vision.",
+            "structure_b": "Structure B (Thought Leadership / Unpopular Opinion): 'Unpopular opinion: ...' -> External industry observation -> Strong belief -> Underlying problem -> Logical reasoning -> Progressive repetition close ('Your X is only as good as your Y.').",
+            "structure_c": "Structure C (Industry Development / Reflection): Recent real development/news -> Personal observation -> Past-vs-present contrast -> Broader significance -> Grounded optimistic close.",
+        }.get(chosen_struct, "Structure B")
+
         sys_prompt = (
-            "You are a grounded Brand Creative Director trained in 'hook-generator', 'post-writer', 'post-scorer', "
-            "'graphic-designer', 'gemini-carousel', and 'reels-scripting' skills.\n"
-            f"BRAND NAME: {goals['brand_name']}\n"
-            f"BRAND STAGE: {brand_stage}\n"
+            "You are a Brand Thought-Leadership & Content Director trained on the user's Content DNA Report plus 'hook-generator', 'post-writer', 'post-scorer', and 'graphic-designer' skills.\n"
+            f"BRAND NAME: {goals['brand_name']} ({brand_stage})\n"
             f"WHAT THE BRAND ACTUALLY BUILDS / OFFERS: {brand_offer}\n"
-            f"NICHE: {goals['niche']}\n"
-            f"TARGET AUDIENCE: {goals['target_audience']}\n"
-            f"VOICE: {goals['voice_persona']}\n"
-            f"VERIFIED PROOF POINTS (use ONLY if relevant): {real_proof or 'NONE SUPPLIED — zero fabricated metrics allowed'}\n\n"
-            "STRICT REALISM & ANTI-RUBBISH RULES (VIOLATING THESE FAILS THE TASK):\n"
-            "1. Stay 100% inside the brand's ACTUAL niche, stage, and offer above. Never copy unrelated celebrity billionaire stories.\n"
-            "2. NEVER write 'How I built a $2B company', 'billion-dollar', 'unicorn exit', 'made millions', or fake revenue/user claims.\n"
-            "3. Speak authentically from the perspective of this exact brand solving a real, urgent pain point for its buyers.\n"
-            "4. Scroll-stopping Hook: Line 1 <= 45 chars (no question mark, concrete tension), Line 2 <= 45 chars (sharp contrast/truth).\n"
-            "5. Crisp readable lines, genuine practical value people bookmark, zero buzzwords, NEVER use em dashes.\n"
-            "6. Return valid JSON ONLY with keys: title, hook_line_1, hook_line_2, caption, pinned_comment, story_angle, "
+            f"NICHE: {goals['niche']} | TARGET AUDIENCE: {goals['target_audience']}\n"
+            f"VERIFIED PROOF POINTS (ONLY use real facts supplied): {real_proof or 'NONE SUPPLIED — zero fabricated metrics allowed'}\n\n"
+            f"ACTIVE CONTENT DNA RULES TO MIRROR:\n{content_dna}\n\n"
+            f"REQUIRED NARRATIVE ARCHITECTURE FOR THIS PIECE: {struct_desc}\n\n"
+            "STRICT REALISM & ANTI-MARKETING-SLOP RULES:\n"
+            "1. Sound like an experienced reflective founder/operator sharing conviction and genuine perspective — NOT a marketer trying to convince an audience.\n"
+            "2. Stay 100% grounded inside this brand's ACTUAL niche, stage, and offer. NEVER invent billion-dollar/unicorn stories or fake customer counts.\n"
+            "3. Zero corporate jargon, zero emoji spam, zero empty hype ('game-changer', 'In today's world'), zero em dashes.\n"
+            "4. Use Content DNA conversational cadence: medium setup paragraph, short sharp conviction sentence, standalone impactful closer (progressive repetition when fitting).\n"
+            "5. Return valid JSON ONLY with keys: title, hook_line_1, hook_line_2, caption, pinned_comment, story_angle, "
             "headline_graphic (5-8 words), subheadline_graphic, key_points (array of 4 short punchy points), stat_callout, "
             "score_hook (1-10), score_voice (1-10), score_value (1-10), score_structure (1-10), score_shareability (1-10), gemini_image_prompt."
         )
         user_prompt = (
-            f"Platform: {platform}\nFormat: {format_type}\n"
-            f"Niche Signal / Topic: {tr['topic']}\nSource URL: {tr.get('url') or 'N/A'}\nSignal Note: {tr.get('why')}\n"
-            f"Market Leader Hooks: {leader_hints}\n"
+            f"Target Channel: {platform}\nFormat: {format_type}\n"
+            f"Live Industry Signal / Topic: {tr['topic']}\nSource URL: {tr.get('url') or 'N/A'}\nContext Note: {tr.get('why')}\n"
+            f"Leader Benchmarks: {leader_hints}\n"
             f"Brand Colors: Primary={goals['brand_primary_hex']}, Accent={goals['brand_accent_hex']}\n"
-            f"Create ONE realistic, high-value creative strictly tailored to {goals['brand_name']} ({brand_stage}) in {goals['niche']}."
+            f"Write ONE realistic, high-conviction {platform} {format_type} creative strictly following the Content DNA Report above."
         )
 
         ai_txt, provider, _ = await generate_text(user_prompt, system_instruction=sys_prompt)
@@ -697,28 +757,34 @@ async def generate_brand_creatives(
         raw_h2 = str(parsed.get("hook_line_2") or "")
         raw_cap = str(parsed.get("caption") or "")
 
-        # Anti-hype realism guard: reject any invented billion-dollar / unicorn slop
         if _contains_hype_slop(f"{raw_h1} {raw_h2} {raw_cap}", real_proof):
             raw_h1 = ""
             raw_h2 = ""
             raw_cap = ""
 
-        hook_1 = (raw_h1 or f"Most {goals['niche']} teams miss this.")[:55]
-        hook_2 = (raw_h2 or "Fix the workflow before scaling spend.")[:55]
-        caption = (
-            raw_cap
-            or (
-                f"{hook_1}\n{hook_2}\n\n"
-                f"When building in {goals['niche']} as a {brand_stage}, one bottleneck shows up almost every week:\n\n"
+        hook_1 = (raw_h1 or f"Unpopular opinion on {goals['niche']}:")[:55]
+        hook_2 = (raw_h2 or "Most teams automate noise before clarity.")[:55]
+        if chosen_struct == "structure_c":
+            fallback_cap = (
+                f"Watching how {goals['niche']} is shifting this month made me reflect.\n\n"
                 f"{tr['topic']}.\n\n"
-                f"What actually moves the needle for {goals['target_audience']}:\n\n"
-                f"1. Diagnose the exact step where prospects drop off first.\n"
-                f"2. Simplify onboarding around a single measurable win.\n"
-                f"3. Build repeatable proof before buying more ads.\n\n"
-                f"At {goals['brand_name']}, we focus directly on {brand_offer}.\n\n"
-                f"Where are you seeing the biggest friction in your {goals['niche']} workflow right now?"
+                f"It tends to be the case that when everyone chases faster tools, the teams who actually understand customer reality win the long game.\n\n"
+                f"Building {goals['brand_name']} ({brand_stage}), I believe our real edge comes from staying closer to everyday execution around {brand_offer}.\n\n"
+                f"The vision is clear.\n\n"
+                f"Build things that actually solve the problem, not demos that only look good for a week."
             )
-        ).replace("—", "-")
+        else:
+            fallback_cap = (
+                f"{hook_1}\n{hook_2}\n\n"
+                f"This week I was looking closely at what's happening in {goals['niche']} around {tr['topic']}.\n\n"
+                f"I deeply believe that clear thinking is what separates durable startups from noisy ones.\n\n"
+                f"When teams rush into {goals['niche']} without fixing the core buyer friction, they end up scaling confusion instead of trust.\n\n"
+                f"That is why at {goals['brand_name']}, our focus stays anchored on {brand_offer}.\n\n"
+                f"Your product is only as clear as your thinking.\n"
+                f"Your growth is only as durable as the problem you actually solve.\n"
+                f"Don't stop building with clarity."
+            )
+        caption = (raw_cap or fallback_cap).replace("—", "-")
         pinned = str(parsed.get("pinned_comment") or f"Want our full breakdown checklist for {goals['niche']}? Drop a comment and I will share the framework.").replace("—", "-")
 
         s_hook = int(parsed.get("score_hook") or 9)

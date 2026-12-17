@@ -332,6 +332,7 @@ export interface SocialGoals {
   brand_stage?: string;
   what_we_do?: string;
   real_proof_points?: string;
+  content_dna?: string;
   target_audience: string;
   voice_persona: string;
   brand_primary_hex: string;

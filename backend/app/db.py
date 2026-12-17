@@ -158,6 +158,7 @@ def init_db() -> None:
                     brand_stage TEXT NOT NULL DEFAULT 'Early-Stage Startup',
                     what_we_do TEXT NOT NULL DEFAULT '',
                     real_proof_points TEXT NOT NULL DEFAULT '',
+                    content_dna TEXT NOT NULL DEFAULT '',
                     target_audience TEXT NOT NULL,
                     voice_persona TEXT NOT NULL,
                     brand_primary_hex TEXT NOT NULL,
@@ -224,6 +225,7 @@ def init_db() -> None:
                 "ALTER TABLE social_goals ADD COLUMN brand_stage TEXT NOT NULL DEFAULT 'Early-Stage Startup'",
                 "ALTER TABLE social_goals ADD COLUMN what_we_do TEXT NOT NULL DEFAULT ''",
                 "ALTER TABLE social_goals ADD COLUMN real_proof_points TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE social_goals ADD COLUMN content_dna TEXT NOT NULL DEFAULT ''",
                 "ALTER TABLE social_creatives ADD COLUMN production_kit_json TEXT NOT NULL DEFAULT '{}'",
             ):
                 try:

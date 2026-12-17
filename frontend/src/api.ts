@@ -593,14 +593,18 @@ export const api = {
     return res;
   },
 
-  scanSocialTrends: async (niche?: string) => {
+  scanSocialTrends: async (niche?: string, platform: "all" | "linkedin" | "instagram" | "youtube" | "x" = "all") => {
     const res = await request<{ trends: SocialTrend[]; count: number }>("/api/social-ai/trends/scan", {
       method: "POST",
-      body: JSON.stringify({ niche: niche || "" }),
+      body: JSON.stringify({ niche: niche || "", platform }),
     });
     if (runtimeMode === "vercel-cloud") {
       const cur = readCloudSocial();
-      if (cur) writeCloudSocial({ ...cur, trends: res.trends || [] });
+      if (cur) {
+        const incoming = res.trends || [];
+        const kept = platform === "all" ? [] : (cur.trends || []).filter((t) => t.platform !== platform);
+        writeCloudSocial({ ...cur, trends: [...incoming, ...kept].slice(0, 32) });
+      }
     }
     return res;
   },
@@ -609,12 +613,18 @@ export const api = {
     platform: SocialCreative["platform"];
     format_type: "carousel" | "post" | "reel_script" | "thread" | "infographic";
     topic_override?: string;
+    dna_structure?: "auto" | "structure_a" | "structure_b" | "structure_c";
     count?: number;
   }) => {
     const cur = runtimeMode === "vercel-cloud" ? readCloudSocial() : null;
+    const channelTrends = (cur?.trends || []).filter((t) => t.platform === payload.platform);
     const res = await request<{ creatives: SocialCreative[]; count: number }>("/api/social-ai/creatives/generate", {
       method: "POST",
-      body: JSON.stringify({ ...payload, goals: cur?.goals, trends: cur?.trends }),
+      body: JSON.stringify({
+        ...payload,
+        goals: cur?.goals,
+        trends: channelTrends.length ? channelTrends : cur?.trends,
+      }),
     });
     if (runtimeMode === "vercel-cloud" && cur) {
       writeCloudSocial({ ...cur, creatives: [...(res.creatives || []), ...cur.creatives] });

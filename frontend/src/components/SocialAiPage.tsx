@@ -294,11 +294,14 @@ export function SocialAiPage() {
   const [profHandle, setProfHandle] = useState("");
   const [discoverPlat, setDiscoverPlat] = useState<"instagram" | "linkedin" | "youtube" | "x">("linkedin");
 
-  // Creative Studio Form state
+  // Channel & Creative Studio Form state
+  const [activeChannel, setActiveChannel] = useState<"all" | "linkedin" | "instagram" | "youtube" | "x">("linkedin");
   const [genPlatform, setGenPlatform] = useState<SocialCreative["platform"]>("linkedin");
   const [genFormat, setGenFormat] = useState<"carousel" | "post" | "reel_script" | "thread" | "infographic">("carousel");
+  const [dnaStructure, setDnaStructure] = useState<"auto" | "structure_a" | "structure_b" | "structure_c">("auto");
   const [genTopic, setGenTopic] = useState("");
   const [genCount, setGenCount] = useState(2);
+  const [sidebarScanning, setSidebarScanning] = useState(false);
 
   // Approval Queue Filters, Edits & Carousel Studio State
   const [queueFilter, setQueueFilter] = useState<"pending_approval" | "scheduled" | "published" | "all">("pending_approval");
@@ -325,7 +328,21 @@ export function SocialAiPage() {
   };
 
   useEffect(() => {
-    loadState();
+    (async () => {
+      try {
+        const s = await api.getSocialAiState();
+        setState(s);
+        setGoalsDraft(s.goals);
+        setLoading(false);
+        if (!s.trends || s.trends.length === 0) {
+          setSidebarScanning(true);
+          api.scanSocialTrends(s.goals.niche, "all").then(() => api.getSocialAiState().then((fresh) => setState(fresh))).catch(() => {}).finally(() => setSidebarScanning(false));
+        }
+      } catch (e: any) {
+        setError(e?.message || "Failed to load Social AI workspace.");
+        setLoading(false);
+      }
+    })();
   }, []);
 
   // Active client-side scheduler ticker while page is open (also keeps Vercel Cloud mode checking due scheduled posts)
@@ -405,27 +422,50 @@ export function SocialAiPage() {
     }
   };
 
-  const handleScanTrends = async () => {
-    setBusyMsg("Scanning 24/7 viral trend radar across LinkedIn, Instagram, YouTube & X...");
+  const handleScanTrends = async (plat: "all" | "linkedin" | "instagram" | "youtube" | "x" = "all") => {
+    setSidebarScanning(true);
+    setBusyMsg(
+      plat === "all"
+        ? "Scanning live trendy insights & industry news across LinkedIn, Instagram, YouTube & X..."
+        : `Fetching live ${plat.toUpperCase()} trends & industry news for ${state?.goals.niche || "your niche"}...`
+    );
     setError(null);
     try {
-      await api.scanSocialTrends(state?.goals.niche);
+      await api.scanSocialTrends(state?.goals.niche, plat);
       await loadState();
     } catch (e: any) {
       setError(e?.message || "Failed to scan viral trends.");
     } finally {
       setBusyMsg(null);
+      setSidebarScanning(false);
     }
   };
 
-  const handleGenerateCreatives = async (customTopic?: string) => {
-    setBusyMsg("Generating scroll-stopping creatives + 1080x1350 graphics in Top Indian Founder Voice...");
+  const handleSelectChannel = (ch: "all" | "linkedin" | "instagram" | "youtube" | "x") => {
+    setActiveChannel(ch);
+    if (ch !== "all") {
+      setGenPlatform(ch);
+      if (ch === "youtube") setGenFormat("reel_script");
+      else if (ch === "instagram") setGenFormat("carousel");
+      else if (ch === "x") setGenFormat("thread");
+      else setGenFormat("post");
+      const hasChannelTrends = (state?.trends || []).some((t) => t.platform === ch);
+      if (!hasChannelTrends && !sidebarScanning) {
+        api.scanSocialTrends(state?.goals.niche, ch).then(() => loadState()).catch(() => {});
+      }
+    }
+  };
+
+  const handleGenerateCreatives = async (customTopic?: string, platformOverride?: SocialCreative["platform"]) => {
+    const plat = platformOverride || genPlatform;
+    setBusyMsg(`Drafting ${plat.toUpperCase()} creative following your Content DNA Report...`);
     setError(null);
     try {
       await api.generateSocialCreatives({
-        platform: genPlatform,
+        platform: plat,
         format_type: genFormat,
         topic_override: customTopic !== undefined ? customTopic : genTopic,
+        dna_structure: dnaStructure,
         count: customTopic ? 1 : genCount,
       });
       setGenTopic("");
@@ -510,7 +550,11 @@ export function SocialAiPage() {
   const scheduledCount = creatives.filter((c) => c.status === "scheduled").length;
   const publishedCount = creatives.filter((c) => c.status === "published").length;
 
-  const visibleCreatives = creatives.filter((c) => (queueFilter === "all" ? c.status !== "rejected" : c.status === queueFilter));
+  const channelFilteredCreatives = creatives.filter((c) => activeChannel === "all" || c.platform === activeChannel);
+  const visibleCreatives = channelFilteredCreatives.filter((c) =>
+    queueFilter === "all" ? c.status !== "rejected" : c.status === queueFilter
+  );
+  const sidebarTrends = trends.filter((t) => activeChannel === "all" || t.platform === activeChannel);
 
   const followerPct = goals?.monthly_followers_goal ? Math.min(100, Math.round((goals.current_followers / goals.monthly_followers_goal) * 100)) : 0;
   const reachPct = goals?.monthly_reach_goal ? Math.min(100, Math.round((goals.current_reach / goals.monthly_reach_goal) * 100)) : 0;
@@ -641,111 +685,159 @@ export function SocialAiPage() {
         </div>
       )}
 
-      {/* TAB 1: APPROVAL QUEUE & GRAPHIC STUDIO */}
+      {/* TAB 1: APPROVAL QUEUE, CHANNELS & RIGHT SIDEBAR LIVE INDUSTRY TRENDS */}
       {tab === "approval" && (
         <div className="space-y-5">
-          {/* Active Brand Context Strip (Prevents Generic/Off-Niche Ideas) */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-500/30 bg-indigo-500/5 px-4 py-3 text-xs">
-            <div className="space-y-0.5">
-              <div className="font-semibold text-zinc-100">
-                Active Startup Context: <span className="text-indigo-300">{goals?.brand_name}</span> · {goals?.brand_stage || "Early-Stage Startup"} · Niche: <span className="text-emerald-300">{goals?.niche}</span>
-              </div>
-              <div className="text-zinc-400">
-                {goals?.what_we_do
-                  ? `Offer: ${goals.what_we_do}`
-                  : "Tip: Add what your startup actually builds & sells so every creative avoids generic fluff and pitches your real value."}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setTab("goals")}
-              className="rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-3 py-1.5 font-medium text-indigo-200 hover:bg-indigo-500/25"
-            >
-              {goals?.what_we_do ? "Edit Startup Context" : "Set What Startup Builds"}
-            </button>
-          </div>
-
-          {/* Generate Creative Controls */}
-          <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-5 space-y-3">
-            <div className="flex items-center gap-2 text-xs font-semibold text-zinc-100">
-              <Palette className="h-4 w-4 text-indigo-400" />
-              Create Realistic, Niche-Grounded Brand Creatives (Startup Stage · Anti-Hype Guarded)
-            </div>
-            <div className="grid gap-3 md:grid-cols-5 text-xs">
-              <select
-                value={genPlatform}
-                onChange={(e) => setGenPlatform(e.target.value as any)}
-                className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 outline-none"
-              >
-                <option value="linkedin">LinkedIn</option>
-                <option value="instagram">Instagram</option>
-                <option value="x">X / Twitter</option>
-                <option value="youtube">YouTube Shorts</option>
-              </select>
-              <select
-                value={genFormat}
-                onChange={(e) => setGenFormat(e.target.value as any)}
-                className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 outline-none"
-              >
-                <option value="carousel">1080×1350 Carousel + Post</option>
-                <option value="infographic">Whiteboard / Branded Infographic</option>
-                <option value="post">Text Story Post + Card</option>
-                <option value="reel_script">Viral Reel / Short Script + Cover</option>
-                <option value="thread">Viral Thread</option>
-              </select>
-              <input
-                value={genTopic}
-                onChange={(e) => setGenTopic(e.target.value)}
-                placeholder="Optional topic (blank = uses live viral trends)"
-                className="md:col-span-2 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 outline-none focus:border-indigo-500"
-              />
-              <div className="flex gap-2">
-                <select
-                  value={genCount}
-                  onChange={(e) => setGenCount(Number(e.target.value))}
-                  className="w-16 rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-2 outline-none"
-                >
-                  <option value={1}>1x</option>
-                  <option value={2}>2x</option>
-                  <option value={3}>3x</option>
-                </select>
+          {/* Per-Channel Selector Pills (Instagram, YouTube, LinkedIn, X) */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/70 p-3 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="px-2 font-semibold text-zinc-400">Channel:</span>
+              {(
+                [
+                  { id: "linkedin", label: "LinkedIn" },
+                  { id: "instagram", label: "Instagram" },
+                  { id: "youtube", label: "YouTube" },
+                  { id: "x", label: "X / Twitter" },
+                  { id: "all", label: "All Channels" },
+                ] as const
+              ).map((ch) => (
                 <button
+                  key={ch.id}
                   type="button"
-                  disabled={Boolean(busyMsg)}
-                  onClick={() => handleGenerateCreatives()}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                  onClick={() => handleSelectChannel(ch.id)}
+                  className={`rounded-lg px-3 py-1.5 font-medium transition ${
+                    activeChannel === ch.id
+                      ? "bg-indigo-600 text-white"
+                      : "border border-zinc-700/80 text-zinc-300 hover:border-indigo-500/60"
+                  }`}
                 >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  Create
+                  {ch.label}
                 </button>
-              </div>
+              ))}
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
+                Content DNA Active (Vision · Unpopular Opinion · Reflection)
+              </span>
+              <button
+                type="button"
+                onClick={() => setTab("goals")}
+                className="rounded-lg border border-zinc-700 px-2.5 py-1 text-[11px] hover:bg-zinc-800"
+              >
+                Edit DNA / Offer
+              </button>
             </div>
           </div>
 
-          {/* Queue Filter Pills */}
-          <div className="flex flex-wrap gap-2 text-xs">
-            {(
-              [
-                { id: "pending_approval", label: `Pending Approval (${pendingCount})` },
-                { id: "scheduled", label: `Approved & Scheduled (${scheduledCount})` },
-                { id: "published", label: `Published (${publishedCount})` },
-                { id: "all", label: `All Active (${creatives.filter((c) => c.status !== "rejected").length})` },
-              ] as const
-            ).map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                onClick={() => setQueueFilter(f.id)}
-                className={`rounded-lg px-3 py-1.5 font-medium ${
-                  queueFilter === f.id
-                    ? "bg-zinc-100 text-zinc-900"
-                    : "border border-zinc-800 text-zinc-400 hover:text-zinc-200"
-                }`}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
+          <div className="grid gap-5 lg:grid-cols-12 items-start">
+            {/* LEFT / MAIN STUDIO COLUMN */}
+            <div className="lg:col-span-8 space-y-5">
+              {/* Active Brand Context Strip */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-500/30 bg-indigo-500/5 px-4 py-3 text-xs">
+                <div className="space-y-0.5">
+                  <div className="font-semibold text-zinc-100">
+                    Active Brand: <span className="text-indigo-300">{goals?.brand_name}</span> ({goals?.brand_stage || "Early-Stage Startup"}) · Niche: <span className="text-emerald-300">{goals?.niche}</span>
+                  </div>
+                  <div className="text-zinc-400">
+                    {goals?.what_we_do
+                      ? `Offer: ${goals.what_we_do}`
+                      : "Tip: Set what your startup actually builds & sells in Tab 4 so Content DNA ideas fit your exact business."}
+                  </div>
+                </div>
+              </div>
+
+              {/* Generate Creative Controls */}
+              <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-5 space-y-3">
+                <div className="flex items-center gap-2 text-xs font-semibold text-zinc-100">
+                  <Palette className="h-4 w-4 text-indigo-400" />
+                  Create {activeChannel === "all" ? "Multi-Channel" : activeChannel.toUpperCase()} Content Using Your Content DNA Report
+                </div>
+                <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-6 text-xs">
+                  <select
+                    value={genPlatform}
+                    onChange={(e) => setGenPlatform(e.target.value as any)}
+                    className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-2 outline-none"
+                  >
+                    <option value="linkedin">LinkedIn</option>
+                    <option value="instagram">Instagram</option>
+                    <option value="youtube">YouTube</option>
+                    <option value="x">X / Twitter</option>
+                  </select>
+                  <select
+                    value={genFormat}
+                    onChange={(e) => setGenFormat(e.target.value as any)}
+                    className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-2 outline-none"
+                  >
+                    <option value="carousel">1080×1350 Carousel + Caption</option>
+                    <option value="post">Thought Leadership Text Post</option>
+                    <option value="reel_script">Reel / Short Video Script</option>
+                    <option value="infographic">Infographic Card</option>
+                    <option value="thread">Thread</option>
+                  </select>
+                  <select
+                    value={dnaStructure}
+                    onChange={(e) => setDnaStructure(e.target.value as any)}
+                    className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-2 outline-none"
+                    title="Content DNA Narrative Architecture"
+                  >
+                    <option value="auto">Content DNA: Auto (A/B/C)</option>
+                    <option value="structure_b">Structure B: Unpopular Opinion</option>
+                    <option value="structure_c">Structure C: Industry Reflection</option>
+                    <option value="structure_a">Structure A: Personal Vision</option>
+                  </select>
+                  <input
+                    value={genTopic}
+                    onChange={(e) => setGenTopic(e.target.value)}
+                    placeholder="Topic or click news →"
+                    className="lg:col-span-2 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 outline-none focus:border-indigo-500"
+                  />
+                  <div className="flex gap-1.5">
+                    <select
+                      value={genCount}
+                      onChange={(e) => setGenCount(Number(e.target.value))}
+                      className="w-14 rounded-lg border border-zinc-700 bg-zinc-950 px-1.5 py-2 outline-none"
+                    >
+                      <option value={1}>1x</option>
+                      <option value={2}>2x</option>
+                      <option value={3}>3x</option>
+                    </select>
+                    <button
+                      type="button"
+                      disabled={Boolean(busyMsg)}
+                      onClick={() => handleGenerateCreatives()}
+                      className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-indigo-600 px-3 py-2 font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      Create
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Queue Filter Pills */}
+              <div className="flex flex-wrap gap-2 text-xs">
+                {(
+                  [
+                    { id: "pending_approval", label: `Pending Approval (${channelFilteredCreatives.filter((c) => c.status === "pending_approval").length})` },
+                    { id: "scheduled", label: `Approved & Scheduled (${channelFilteredCreatives.filter((c) => c.status === "scheduled").length})` },
+                    { id: "published", label: `Published (${channelFilteredCreatives.filter((c) => c.status === "published").length})` },
+                    { id: "all", label: `All Active (${channelFilteredCreatives.filter((c) => c.status !== "rejected").length})` },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setQueueFilter(f.id)}
+                    className={`rounded-lg px-3 py-1.5 font-medium ${
+                      queueFilter === f.id
+                        ? "bg-zinc-100 text-zinc-900"
+                        : "border border-zinc-800 text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
 
           {/* Creative Cards */}
           <div className="space-y-4">
@@ -1187,9 +1279,84 @@ export function SocialAiPage() {
 
             {visibleCreatives.length === 0 && (
               <div className="rounded-2xl border border-zinc-800 p-10 text-center text-xs text-zinc-500">
-                No creatives in this view yet. Click <strong>Create</strong> above or <strong>Run 24/7 Autopilot Now</strong> to populate your Approval Queue.
+                No {activeChannel === "all" ? "" : activeChannel.toUpperCase()} creatives in this view yet. Click <strong>Create</strong> above or pick any live trend/news item from the Right Sidebar →
               </div>
             )}
+          </div>
+            </div>
+
+            {/* RIGHT SIDEBAR: LIVE CHANNEL TRENDS & INDUSTRY NEWS */}
+            <aside className="lg:col-span-4 lg:sticky lg:top-4 space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4 text-xs">
+              <div className="flex items-start justify-between gap-2 border-b border-zinc-800 pb-3">
+                <div>
+                  <div className="flex items-center gap-1.5 font-semibold text-zinc-100">
+                    <Flame className="h-4 w-4 text-rose-400" />
+                    Live {activeChannel === "all" ? "Industry" : activeChannel.toUpperCase()} Trends & News
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-zinc-500">
+                    Real-time industry signals for <span className="text-zinc-300">{goals?.niche}</span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={sidebarScanning}
+                  onClick={() => handleScanTrends(activeChannel)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                >
+                  {sidebarScanning ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
+                  Refresh
+                </button>
+              </div>
+
+              <div className="max-h-[680px] space-y-3 overflow-y-auto pr-1">
+                {sidebarTrends.map((t) => (
+                  <div key={t.id} className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-bold uppercase text-indigo-400">
+                        {t.platform}
+                      </span>
+                      <span className="text-[10px] font-semibold text-rose-400">Relevance {t.virality_score}%</span>
+                    </div>
+                    <div className="font-semibold leading-snug text-zinc-100">{t.topic}</div>
+                    <p className="text-[11px] leading-relaxed text-zinc-400">{t.hook_pattern}</p>
+                    <div className="flex items-center justify-between border-t border-zinc-800/80 pt-2">
+                      <a
+                        href={t.source_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] text-indigo-400 hover:underline"
+                      >
+                        Read Source <ExternalLink className="h-3 w-3" />
+                      </a>
+                      <button
+                        type="button"
+                        disabled={Boolean(busyMsg)}
+                        onClick={() => handleGenerateCreatives(t.topic, (t.platform as any) || genPlatform)}
+                        className="inline-flex items-center gap-1 rounded-md bg-emerald-600/20 px-2 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-600/35"
+                      >
+                        <Sparkles className="h-3 w-3" /> Draft with Content DNA
+                      </button>
+                    </div>
+                  </div>
+                ))}
+
+                {sidebarTrends.length === 0 && (
+                  <div className="rounded-xl border border-zinc-800 bg-zinc-950/50 p-5 text-center space-y-2.5">
+                    <div className="text-zinc-400">
+                      No live {activeChannel === "all" ? "" : `${activeChannel} `}news scanned yet for <strong>{goals?.niche}</strong>.
+                    </div>
+                    <button
+                      type="button"
+                      disabled={sidebarScanning}
+                      onClick={() => handleScanTrends(activeChannel)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-[11px] font-medium text-white hover:bg-indigo-500"
+                    >
+                      <RefreshCw className="h-3 w-3" /> Scan Live {activeChannel === "all" ? "Industry" : activeChannel.toUpperCase()} News Now
+                    </button>
+                  </div>
+                )}
+              </div>
+            </aside>
           </div>
         </div>
       )}
@@ -1371,7 +1538,7 @@ export function SocialAiPage() {
             <button
               type="button"
               disabled={Boolean(busyMsg)}
-              onClick={handleScanTrends}
+              onClick={() => handleScanTrends("all")}
               className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 font-medium text-white hover:bg-indigo-500"
             >
               <RefreshCw className="h-3.5 w-3.5" />
@@ -1482,12 +1649,23 @@ export function SocialAiPage() {
               />
             </div>
             <div className="md:col-span-3">
-              <label className="mb-1 block font-medium text-zinc-400">Brand Voice Persona (Default: Authentic Operator / Realistic Founder)</label>
+              <label className="mb-1 block font-medium text-zinc-400">Brand Voice Persona (Default: Authentic Operator / Reflective Content DNA)</label>
               <textarea
                 rows={2}
                 value={goalsDraft.voice_persona || ""}
                 onChange={(e) => setGoalsDraft((g) => ({ ...g, voice_persona: e.target.value }))}
                 className="w-full rounded-lg border border-zinc-700 bg-zinc-950 p-2.5"
+              />
+            </div>
+            <div className="md:col-span-3">
+              <label className="mb-1 block font-medium text-indigo-300">
+                Active Content DNA Report Rules (Loaded from your LinkedIn Personal Branding & Thought Leadership PDF — guides every hook, rhythm & caption)
+              </label>
+              <textarea
+                rows={6}
+                value={goalsDraft.content_dna || ""}
+                onChange={(e) => setGoalsDraft((g) => ({ ...g, content_dna: e.target.value }))}
+                className="w-full rounded-lg border border-indigo-500/40 bg-zinc-950 p-3 font-mono text-[11px] leading-relaxed text-zinc-200"
               />
             </div>
           </div>

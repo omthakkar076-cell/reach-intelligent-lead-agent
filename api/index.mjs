@@ -1570,9 +1570,15 @@ export async function GET(request) {
         brand_stage: "Early-Stage Startup",
         what_we_do: "",
         real_proof_points: "",
+        content_dna:
+          "CONTENT DNA (Visionary. Reflective. Conviction-driven. Conversational. Thought-provoking):\n" +
+          "- Philosophy: Don't just tell people what happened. Explain why it matters, what it represents, and what it could mean for the future. Sound like an experienced leader reflecting, NEVER a marketer pushing a funnel.\n" +
+          "- Hooks: Type 1 Personal Vision (Personal belief + Bigger vision), Type 2 Contrarian Opinion ('Unpopular opinion: ... let me explain'), Type 3 Reflective Observation (Real news/event + Personal memory/observation + Industry implication).\n" +
+          "- Structures: A (Announcement/Milestone), B (Unpopular Opinion + Progressive Repetition close), C (Industry Development Reflection).\n" +
+          "- Vocabulary: 'I believe...', 'I deeply believe...', 'I've been reflecting...', 'The vision is clear.' NO corporate jargon, NO emoji spam, NO generic marketing fluff, NO fake $2B claims.",
         target_audience: "Indian startup founders, D2C brands, and SMB owners",
         voice_persona:
-          "Authentic Early-Stage Indian Operator Voice (crisp, realistic, practical, customer-obsessed storytelling — never fake billionaire humble-bragging)",
+          "Confident, Reflective, Visionary, Conversational (Content DNA: experienced operator sharing personal convictions & industry reflections, never sounding like a pushy marketer)",
         brand_primary_hex: "#0f172a",
         brand_accent_hex: "#6366f1",
         monthly_followers_goal: 10000,
@@ -2519,31 +2525,61 @@ export async function POST(request) {
 
   if (path === "/api/social-ai/trends/scan") {
     const niche = String(body.niche || "AI Automation & Digital Growth").trim();
-    const qSpecs = [
-      { q: `"${niche}" customer mistakes OR workflows OR practical playbook 2026`, p: "linkedin" },
-      { q: `site:youtube.com/watch "${niche}" tutorial OR workflow OR honest breakdown`, p: "youtube" },
-      { q: `site:reddit.com "${niche}" biggest challenge OR advice OR tool stack`, p: "x" },
-      { q: `site:instagram.com "${niche}" checklist OR carousel OR before and after`, p: "instagram" },
+    const pf = String(body.platform || "all").toLowerCase();
+    const channelQueries = {
+      linkedin: [
+        { q: `"${niche}" industry news shifts trends December 2026`, p: "linkedin" },
+        { q: `site:linkedin.com/posts OR "${niche}" operational challenges benchmarks 2026`, p: "linkedin" },
+      ],
+      instagram: [
+        { q: `site:instagram.com "${niche}" reel OR carousel OR tips trending`, p: "instagram" },
+        { q: `"${niche}" Instagram reels hooks visual trends 2026`, p: "instagram" },
+      ],
+      youtube: [
+        { q: `site:youtube.com/watch "${niche}" tutorial OR workflow OR honest breakdown 2026`, p: "youtube" },
+        { q: `"${niche}" latest industry updates YouTube creator breakdown`, p: "youtube" },
+      ],
+      x: [
+        { q: `site:reddit.com OR site:x.com "${niche}" debate OR problem OR tool stack`, p: "x" },
+        { q: `"${niche}" breaking news discussion 2026`, p: "x" },
+      ],
+    };
+    const qSpecs = channelQueries[pf] || [
+      channelQueries.linkedin[0],
+      channelQueries.instagram[0],
+      channelQueries.youtube[0],
+      channelQueries.x[0],
     ];
-    const batches = await Promise.all(qSpecs.map((s) => exaSearch(s.q, 4).catch(() => [])));
+    const [exaBatches, ddgBatches] = await Promise.all([
+      Promise.all(qSpecs.map((s) => exaSearch(s.q, 4).catch(() => []))),
+      Promise.all(qSpecs.slice(0, 2).map((s) => duckDuckGoSearch(s.q, 3).catch(() => []))),
+    ]);
     const trends = [];
     const seen = new Set();
     const now = nowIso();
-    batches.forEach((arr, idx) => {
-      arr.forEach((it, pos) => {
+    const merged = [
+      ...exaBatches.map((arr, idx) => ({ p: qSpecs[idx].p, arr })),
+      ...ddgBatches.map((arr, idx) => ({ p: qSpecs[idx].p, arr })),
+    ];
+    merged.forEach(({ p, arr }, idx) => {
+      (arr || []).forEach((it, pos) => {
         if (!it?.url || seen.has(it.url) || !isSafePublicHttpUrl(it.url)) return;
         seen.add(it.url);
         const title = String(it.title || niche).slice(0, 110);
+        let dom = "";
+        try {
+          dom = new URL(it.url).hostname.replace(/^www\./, "");
+        } catch {}
         trends.push({
           id: `tr_${crypto.randomUUID().replace(/-/g, "").slice(0, 10)}`,
           topic: title,
-          platform: qSpecs[idx].p,
-          hook_pattern: String(it.text || "").slice(0, 140) || `Contrarian breakdown on ${title.slice(0, 60)}`,
-          why_viral: `Breakout engagement signal discovered on ${qSpecs[idx].p} for ${niche}.`,
+          platform: p,
+          hook_pattern: String(it.text || it.snippet || "").slice(0, 150) || `Reflective take on ${title.slice(0, 60)}`,
+          why_viral: `Live ${p} signal (${dom || "web"}) for ${niche}.`,
           source_title: title,
           source_url: it.url,
           published_at: now,
-          virality_score: Math.max(68, 94 - pos * 5 - idx * 2),
+          virality_score: Math.max(68, 95 - pos * 4 - idx * 2),
           discovered_at: now,
         });
       });
@@ -2582,20 +2618,33 @@ export async function POST(request) {
       youtube: ["06:00 PM IST — Prime Shorts / Video Discovery Window", "08:30 PM IST — Evening Peak Watch Window"],
     };
 
+    const dnaStructure = String(body.dna_structure || "auto").toLowerCase();
+    const contentDna =
+      goals.content_dna ||
+      "CONTENT DNA: Visionary, Reflective, Conviction-driven, Conversational. Sound like an experienced leader reflecting (NEVER a pushy marketer). " +
+        "Use Type 1 Personal Vision / Type 2 Unpopular Opinion / Type 3 Reflective Observation hooks, Structure A/B/C storytelling, and progressive repetition endings. " +
+        "Avoid corporate jargon, emoji spam, empty hype, and fake $2B claims.";
+    const structCycle = ["structure_b", "structure_c", "structure_a"];
+    const structDescs = {
+      structure_a: "Structure A (Announcement/Milestone): Personal belief -> Why it matters -> Opportunity -> Brand involvement -> Forward vision.",
+      structure_b: "Structure B (Thought Leadership / Unpopular Opinion): 'Unpopular opinion: ...' -> Industry observation -> Conviction -> Problem -> Reasoning -> Progressive repetition closer.",
+      structure_c: "Structure C (Industry News / Reflection): Recent development -> Personal observation -> Past-vs-present contrast -> Significance -> Optimistic human takeaway.",
+    };
+
     const creatives = [];
     for (let i = 0; i < count; i++) {
       const tr = trends[i % trends.length];
       const topic = topicOverride || tr.topic || `${niche} playbook`;
+      const chosenStruct = dnaStructure === "auto" ? structCycle[i % 3] : dnaStructure;
       const sys =
-        `You are a grounded Brand Creative Director using hook-generator, post-writer, post-scorer, graphic-designer & gemini-carousel skills.\n` +
-        `BRAND NAME: ${brandName}\nBRAND STAGE: ${brandStage}\nWHAT BRAND BUILDS / OFFERS: ${brandOffer}\n` +
-        `NICHE: ${niche}\nTARGET AUDIENCE: ${targetAudience}\nVOICE: ${voice}\n` +
-        `VERIFIED PROOF ONLY: ${realProof || "NONE — NEVER invent revenue, valuations, millions of users, or unicorn exits"}\n\n` +
-        `STRICT ANTI-RUBBISH RULES:\n` +
-        `1. Stay 100% inside this brand's ACTUAL niche, stage, and offer. NEVER write billionaire stories ("how I made 2 billion company", unicorn exits, etc.).\n` +
-        `2. Scroll-stopping Hook: Line 1 <=45 chars (concrete tension, no question mark), Line 2 <=45 chars (contrast truth). Zero em dashes.\n` +
+        `You are a Brand Thought-Leadership & Content Director trained on the user's Content DNA Report plus hook-generator, post-writer, post-scorer & graphic-designer skills.\n` +
+        `BRAND NAME: ${brandName} (${brandStage})\nWHAT BRAND BUILDS / OFFERS: ${brandOffer}\n` +
+        `NICHE: ${niche} | TARGET AUDIENCE: ${targetAudience}\nVERIFIED PROOF ONLY: ${realProof || "NONE — NEVER invent revenue/unicorn claims"}\n\n` +
+        `ACTIVE CONTENT DNA RULES:\n${contentDna}\n` +
+        `REQUIRED STRUCTURE: ${structDescs[chosenStruct] || structDescs.structure_b}\n\n` +
+        `STRICT RULES: Sound like a reflective operator sharing conviction (never a marketer pitching a funnel). Zero corporate jargon, zero emoji spam, zero em dashes, zero fake $2B claims.\n` +
         `Return JSON ONLY: title, hook_line_1, hook_line_2, caption, pinned_comment, story_angle, headline_graphic, subheadline_graphic, key_points (4 short strings), stat_callout, score_hook, score_voice, score_value, score_structure, score_shareability, gemini_image_prompt.`;
-      const ai = await generateAiText(cfg, `Platform: ${platform} | Format: ${formatType}\nNiche Signal: ${topic}\nSource URL: ${tr.url || "N/A"}`, sys);
+      const ai = await generateAiText(cfg, `Channel: ${platform} | Format: ${formatType}\nLive Industry Signal: ${topic}\nSource URL: ${tr.url || "N/A"}`, sys);
       let parsed = {};
       if (ai.text) {
         try {
@@ -2610,12 +2659,13 @@ export async function POST(request) {
         rawH2 = "";
         rawCap = "";
       }
-      const h1 = (rawH1 || `Most ${niche} teams miss this.`).slice(0, 55);
-      const h2 = (rawH2 || "Fix the workflow before scaling spend.").slice(0, 55);
-      const caption = (
-        rawCap ||
-        `${h1}\n${h2}\n\nBuilding in ${niche} as a ${brandStage}, one bottleneck shows up almost every week:\n\n${topic}.\n\nWhat actually moves the needle for ${targetAudience}:\n\n1. Diagnose where prospects drop off first.\n2. Simplify around one measurable outcome.\n3. Prove it with real work before buying more ads.\n\nAt ${brandName}, we focus directly on ${brandOffer}.\n\nWhere are you seeing friction in ${niche} right now?`
-      ).replace(/—/g, "-");
+      const h1 = (rawH1 || `Unpopular opinion on ${niche}:`).slice(0, 55);
+      const h2 = (rawH2 || "Most teams automate noise before clarity.").slice(0, 55);
+      const fallbackCap =
+        chosenStruct === "structure_c"
+          ? `Watching how ${niche} is shifting this month made me reflect.\n\n${topic}.\n\nIt tends to be the case that when everyone chases faster tools, the teams who understand customer reality win the long game.\n\nBuilding ${brandName} (${brandStage}), I believe our real edge comes from staying closer to everyday execution around ${brandOffer}.\n\nThe vision is clear.\n\nBuild things that actually solve the problem, not demos that only look good for a week.`
+          : `${h1}\n${h2}\n\nThis week I was looking closely at what's happening in ${niche} around ${topic}.\n\nI deeply believe clear thinking is what separates durable startups from noisy ones.\n\nWhen teams rush into ${niche} without fixing the core friction, they scale confusion instead of trust.\n\nAt ${brandName}, our focus stays anchored on ${brandOffer}.\n\nYour product is only as clear as your thinking.\nYour growth is only as durable as the problem you solve.\nDon't stop building with clarity.`;
+      const caption = (rawCap || fallbackCap).replace(/—/g, "-");
       const sh = Number(parsed.score_hook || 9);
       const sv = Number(parsed.score_voice || 9);
       const sva = Number(parsed.score_value || 9);

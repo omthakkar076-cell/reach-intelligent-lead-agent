@@ -180,12 +180,14 @@ class SocialAnalyzeRequest(BaseModel):
 
 class SocialTrendsRequest(BaseModel):
     niche: str = Field(default="", max_length=200)
+    platform: Literal["all", "linkedin", "instagram", "youtube", "x"] = "all"
 
 
 class SocialGenerateCreativesRequest(BaseModel):
     platform: Literal["linkedin", "instagram", "x", "youtube"] = "linkedin"
     format_type: Literal["carousel", "post", "reel_script", "thread", "infographic"] = "carousel"
     topic_override: str = Field(default="", max_length=300)
+    dna_structure: Literal["auto", "structure_a", "structure_b", "structure_c"] = "auto"
     count: int = Field(default=2, ge=1, le=4)
 
 
@@ -970,7 +972,7 @@ async def social_ai_analyze_route(req: SocialAnalyzeRequest) -> dict[str, Any]:
 
 @app.post("/api/social-ai/trends/scan")
 async def social_ai_trends_route(req: SocialTrendsRequest) -> dict[str, Any]:
-    trends = await scan_viral_trends(req.niche.strip())
+    trends = await scan_viral_trends(req.niche.strip(), platform_filter=req.platform)
     return {"trends": trends, "count": len(trends)}
 
 
@@ -980,6 +982,7 @@ async def social_ai_generate_creatives_route(req: SocialGenerateCreativesRequest
         platform=req.platform,
         format_type=req.format_type,
         topic_override=req.topic_override.strip(),
+        dna_structure=req.dna_structure,
         count=req.count,
     )
     return {"creatives": creatives, "count": len(creatives)}
