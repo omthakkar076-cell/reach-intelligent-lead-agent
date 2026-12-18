@@ -34,11 +34,13 @@ export function Sidebar({
   onSelect,
   collapsed,
   onToggleCollapse,
+  hasFullAccountAccess = false,
 }: {
   active: NavSection;
   onSelect: (id: NavSection) => void;
   collapsed: boolean;
   onToggleCollapse: () => void;
+  hasFullAccountAccess?: boolean;
 }) {
   const renderNavBtn = (item: { id: NavSection; label: string; icon: React.ComponentType<{ className?: string }> }) => {
     const Icon = item.icon;
@@ -115,7 +117,7 @@ export function Sidebar({
               Library & System
             </div>
           )}
-          {SECONDARY_ITEMS.map(renderNavBtn)}
+          {SECONDARY_ITEMS.filter((item) => hasFullAccountAccess || item.id !== "channels").map(renderNavBtn)}
         </div>
       </nav>
 

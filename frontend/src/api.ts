@@ -5,6 +5,7 @@ import type {
   ClientAuthStatus,
   ClientAuthSuccessResponse,
   ClientSessionResponse,
+  ClientUser,
   InstagramOAuthStatus,
   LeadAccuracyMode,
   LeadCandidate,
@@ -989,4 +990,15 @@ export const api = {
     }),
 
   logoutClient: () => request<{ ok: boolean; authenticated: boolean }>("/api/auth/logout", { method: "POST" }),
+
+  listClientUsers: () => request<{ clients: ClientUser[]; count: number }>("/api/auth/clients"),
+
+  updateClientAccess: (
+    clientId: string,
+    payload: { role?: "client" | "admin"; access_level?: "workspace" | "full_account"; is_active?: boolean }
+  ) =>
+    request<{ client: ClientUser }>(`/api/auth/clients/${encodeURIComponent(clientId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
 };

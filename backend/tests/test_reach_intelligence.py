@@ -733,3 +733,124 @@ def test_client_auth_signup_otp_and_login(monkeypatch):
             assert client.get("/api/auth/session").json()["authenticated"] is True
     finally:
         _cleanup()
+
+
+def test_owner_full_account_access_and_client_management(monkeypatch):
+    from app import client_auth
+    from app.db import get_conn
+
+    # Primary owner omthakkar076@gmail.com must always resolve to owner + full_account permissions
+    assert "omthakkar076@gmail.com" in client_auth.get_owner_emails()
+    role, access_level, perms, is_owner = client_auth.resolve_access_profile("omthakkar076@gmail.com")
+    assert role == "owner"
+    assert access_level == "full_account"
+    assert is_owner is True
+    assert "*" in perms
+    assert "clients:manage" in perms
+
+    owner_email = "pytest_owner_admin@example.com"
+    owner_mobile = "+919800000001"
+    client_email = "pytest_std_client@example.com"
+    client_mobile = "+919800000002"
+    monkeypatch.setenv("OWNER_EMAILS", owner_email)
+
+    sent_otps: dict[str, str] = {}
+    monkeypatch.setattr(
+        client_auth,
+        "_resolve_otp_provider_config",
+        lambda: {"email_provider": "resend", "mobile_provider": "twilio"},
+    )
+
+    async def fake_email_otp(email: str, name: str, otp_code: str, cfg: dict) -> str:
+        sent_otps["email"] = otp_code
+        return "resend"
+
+    async def fake_mobile_otp(mobile: str, name: str, otp_code: str, cfg: dict) -> str:
+        sent_otps["mobile"] = otp_code
+        return "twilio"
+
+    monkeypatch.setattr(client_auth, "_dispatch_email_otp", fake_email_otp)
+    monkeypatch.setattr(client_auth, "_dispatch_mobile_otp", fake_mobile_otp)
+
+    def _cleanup():
+        with get_conn() as conn:
+            conn.execute("DELETE FROM client_users WHERE email IN (?, ?)", (owner_email, client_email))
+            conn.execute("DELETE FROM client_otp_challenges WHERE email IN (?, ?)", (owner_email, client_email))
+
+    _cleanup()
+    try:
+        # Unauthenticated / standard client cannot manage client roster
+        with TestClient(app) as std_client:
+            assert std_client.get("/api/auth/clients").status_code == 401
+            r1 = std_client.post(
+                "/api/auth/signup/request-otp",
+                json={
+                    "name": "Standard Client",
+                    "company_name": "Client Co",
+                    "mobile": client_mobile,
+                    "email": client_email,
+                    "password": "ClientPassword!12",
+                },
+            )
+            assert r1.status_code == 200
+            v1 = std_client.post(
+                "/api/auth/signup/verify-otp",
+                json={"challenge_id": r1.json()["challenge_id"], "email_otp": sent_otps["email"], "mobile_otp": sent_otps["mobile"]},
+            )
+            assert v1.status_code == 200
+            u1 = v1.json()["user"]
+            assert u1["role"] == "client"
+            assert u1["access_level"] == "workspace"
+            assert u1["is_owner"] is False
+            assert std_client.get("/api/auth/clients").status_code == 403
+            std_id = u1["id"]
+
+        # Owner account signs up -> full_account access -> can list & manage clients
+        with TestClient(app) as owner_client:
+            r2 = owner_client.post(
+                "/api/auth/signup/request-otp",
+                json={
+                    "name": "Om Thakkar",
+                    "company_name": "Reach HQ",
+                    "mobile": owner_mobile,
+                    "email": owner_email,
+                    "password": "OwnerPassword!99",
+                },
+            )
+            assert r2.status_code == 200
+            v2 = owner_client.post(
+                "/api/auth/signup/verify-otp",
+                json={"challenge_id": r2.json()["challenge_id"], "email_otp": sent_otps["email"], "mobile_otp": sent_otps["mobile"]},
+            )
+            assert v2.status_code == 200
+            u2 = v2.json()["user"]
+            assert u2["role"] == "owner"
+            assert u2["access_level"] == "full_account"
+            assert u2["is_owner"] is True
+
+            roster = owner_client.get("/api/auth/clients")
+            assert roster.status_code == 200
+            emails = {c["email"] for c in roster.json()["clients"]}
+            assert client_email in emails
+            assert owner_email in emails
+
+            # Promote standard client to full_account admin, then revert
+            prom = owner_client.patch(
+                f"/api/auth/clients/{std_id}",
+                json={"role": "admin", "access_level": "full_account"},
+            )
+            assert prom.status_code == 200
+            assert prom.json()["client"]["access_level"] == "full_account"
+            assert prom.json()["client"]["role"] == "admin"
+
+            # Owner account remains protected against deactivation/demotion
+            prot = owner_client.patch(
+                f"/api/auth/clients/{u2['id']}",
+                json={"role": "client", "access_level": "workspace", "is_active": False},
+            )
+            assert prot.status_code == 200
+            assert prot.json()["client"]["role"] == "owner"
+            assert prot.json()["client"]["access_level"] == "full_account"
+            assert prot.json()["client"]["is_active"] is True
+    finally:
+        _cleanup()

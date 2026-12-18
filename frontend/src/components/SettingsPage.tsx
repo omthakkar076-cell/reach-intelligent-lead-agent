@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { CheckCircle2, ExternalLink, Globe, KeyRound, Loader2, Mail, MessageCircle, Moon, Plus, Save, Sparkles, Sun, Trash2, TrendingUp } from "lucide-react";
+import { CheckCircle2, Crown, ExternalLink, Globe, KeyRound, Loader2, Mail, MessageCircle, Moon, Plus, RefreshCw, Save, ShieldCheck, Sparkles, Sun, Trash2, TrendingUp, Users } from "lucide-react";
 import { api, getApiBaseUrl, getLocalAiConfig, getOutreachConfig, saveOutreachConfig, setApiBaseUrl } from "../api";
-import type { AppSettings, BrandStrategy, OutreachConfig, SocialBrand } from "../types";
+import type { AppSettings, BrandStrategy, ClientUser, OutreachConfig, SocialBrand } from "../types";
 
 function wordCount(text: string): number {
   return text.trim() ? text.trim().split(/\s+/).length : 0;
@@ -10,10 +10,73 @@ function wordCount(text: string): number {
 export function SettingsPage({
   theme,
   onToggleTheme,
+  currentUser,
 }: {
   theme: "dark" | "light";
   onToggleTheme: (next: "dark" | "light") => void;
+  currentUser?: ClientUser | null;
 }) {
+  const hasFullAccountAccess =
+    !currentUser ||
+    Boolean(currentUser.is_owner) ||
+    currentUser.role === "owner" ||
+    currentUser.role === "admin" ||
+    currentUser.access_level === "full_account";
+
+  const [clients, setClients] = useState<ClientUser[]>([]);
+  const [clientsLoading, setClientsLoading] = useState(false);
+  const [clientsError, setClientsError] = useState<string | null>(null);
+  const [clientBusyId, setClientBusyId] = useState<string | null>(null);
+
+  const loadClients = async () => {
+    if (!hasFullAccountAccess || !currentUser) return;
+    setClientsLoading(true);
+    setClientsError(null);
+    try {
+      const res = await api.listClientUsers();
+      setClients(res.clients || []);
+    } catch (err: any) {
+      setClientsError(err?.message || "Unable to load client accounts.");
+    } finally {
+      setClientsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (hasFullAccountAccess && currentUser) {
+      loadClients();
+    }
+  }, [hasFullAccountAccess, currentUser?.id]);
+
+  const toggleClientRole = async (c: ClientUser) => {
+    setClientBusyId(c.id);
+    setClientsError(null);
+    try {
+      const nextAdmin = c.role !== "admin" && c.access_level !== "full_account";
+      const res = await api.updateClientAccess(c.id, {
+        role: nextAdmin ? "admin" : "client",
+        access_level: nextAdmin ? "full_account" : "workspace",
+      });
+      setClients((prev) => prev.map((x) => (x.id === c.id ? res.client : x)));
+    } catch (err: any) {
+      setClientsError(err?.message || "Failed to update client role.");
+    } finally {
+      setClientBusyId(null);
+    }
+  };
+
+  const toggleClientActive = async (c: ClientUser) => {
+    setClientBusyId(c.id);
+    setClientsError(null);
+    try {
+      const res = await api.updateClientAccess(c.id, { is_active: !(c.is_active ?? true) });
+      setClients((prev) => prev.map((x) => (x.id === c.id ? res.client : x)));
+    } catch (err: any) {
+      setClientsError(err?.message || "Failed to update account status.");
+    } finally {
+      setClientBusyId(null);
+    }
+  };
   const savedLocal = getLocalAiConfig();
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [apiBase, setApiBase] = useState(() => getApiBaseUrl());
@@ -267,37 +330,37 @@ export function SettingsPage({
         </p>
       </div>
 
-      <form onSubmit={handleSave} className="space-y-5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-5">
-        <div className="flex items-center justify-between">
-          <div>
-            <div className="text-sm font-semibold">Appearance</div>
-            <div className="text-xs text-zinc-500">Default dark theme or light mode</div>
-          </div>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => onToggleTheme("dark")}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium ${
-                theme === "dark" ? "bg-indigo-600 text-white" : "border border-zinc-300 dark:border-zinc-700"
-              }`}
-            >
-              <Moon className="h-3.5 w-3.5" />
-              Dark
-            </button>
-            <button
-              type="button"
-              onClick={() => onToggleTheme("light")}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium ${
-                theme === "light" ? "bg-indigo-600 text-white" : "border border-zinc-300 dark:border-zinc-700"
-              }`}
-            >
-              <Sun className="h-3.5 w-3.5" />
-              Light
-            </button>
-          </div>
+      <div className="flex items-center justify-between rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-5">
+        <div>
+          <div className="text-sm font-semibold">Appearance</div>
+          <div className="text-xs text-zinc-500">Default dark theme or light mode</div>
         </div>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={() => onToggleTheme("dark")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium ${
+              theme === "dark" ? "bg-indigo-600 text-white" : "border border-zinc-300 dark:border-zinc-700"
+            }`}
+          >
+            <Moon className="h-3.5 w-3.5" />
+            Dark
+          </button>
+          <button
+            type="button"
+            onClick={() => onToggleTheme("light")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium ${
+              theme === "light" ? "bg-indigo-600 text-white" : "border border-zinc-300 dark:border-zinc-700"
+            }`}
+          >
+            <Sun className="h-3.5 w-3.5" />
+            Light
+          </button>
+        </div>
+      </div>
 
-        <hr className="border-zinc-200 dark:border-zinc-800" />
+      {hasFullAccountAccess ? (
+        <form onSubmit={handleSave} className="space-y-5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-5">
 
         {/* Quick Free & Popular AI Presets */}
         <div className="space-y-3">
@@ -659,6 +722,14 @@ export function SettingsPage({
           </div>
         </div>
       </form>
+      ) : (
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-5 text-xs text-zinc-300">
+          <div className="font-semibold text-amber-300">Server API Keys &amp; Client Access Admin Locked</div>
+          <p className="mt-1 text-zinc-400">
+            Global AI provider keys, email/WhatsApp outreach credentials, and client directory permissions require full account-level access (<span className="font-mono text-zinc-200">omthakkar076@gmail.com</span>).
+          </p>
+        </div>
+      )}
 
       {/* Social AI Multi-Brand Profiles & <=200-Word Brand Overview */}
       <form
@@ -815,6 +886,124 @@ export function SettingsPage({
           </button>
         </div>
       </form>
+
+      {hasFullAccountAccess && currentUser && (
+        <div className="rounded-2xl border border-amber-500/30 bg-white dark:bg-zinc-900/70 p-5 text-xs space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400">
+                <Crown className="h-4 w-4" />
+              </div>
+              <div>
+                <div className="font-semibold text-sm text-zinc-900 dark:text-zinc-100">
+                  Full Account Owner Access &amp; Client Directory
+                </div>
+                <div className="text-[11px] text-zinc-500">
+                  Primary Owner: <span className="font-mono text-amber-400">omthakkar076@gmail.com</span> · Permanent Client Profiles (never deleted)
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={loadClients}
+              disabled={clientsLoading}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-300 dark:border-zinc-700 px-3 py-1.5 font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${clientsLoading ? "animate-spin" : ""}`} />
+              Refresh Roster ({clients.length})
+            </button>
+          </div>
+
+          {clientsError && (
+            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-rose-300">
+              {clientsError}
+            </div>
+          )}
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-zinc-200 dark:border-zinc-800 text-[11px] text-zinc-500 uppercase">
+                  <th className="py-2 pr-3">Client / Company</th>
+                  <th className="py-2 pr-3">Contact (Verified)</th>
+                  <th className="py-2 pr-3">Access Level</th>
+                  <th className="py-2 pr-3">Status</th>
+                  <th className="py-2 text-right">Owner Controls</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-200/70 dark:divide-zinc-800/70">
+                {clients.map((c) => (
+                  <tr key={c.id} className="align-middle">
+                    <td className="py-2.5 pr-3">
+                      <div className="font-semibold text-zinc-900 dark:text-zinc-100">{c.name}</div>
+                      <div className="text-[11px] text-zinc-500">{c.company_name}</div>
+                    </td>
+                    <td className="py-2.5 pr-3">
+                      <div className="font-mono text-[11px] text-zinc-700 dark:text-zinc-300">{c.email}</div>
+                      <div className="font-mono text-[11px] text-zinc-500">{c.mobile}</div>
+                    </td>
+                    <td className="py-2.5 pr-3">
+                      {c.is_owner ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 border border-amber-500/40 px-2.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                          <Crown className="h-3 w-3" /> Owner · Full Account
+                        </span>
+                      ) : c.access_level === "full_account" ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/40 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                          <ShieldCheck className="h-3 w-3" /> Admin · Full Account
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-zinc-800 border border-zinc-700 px-2.5 py-0.5 text-[10px] text-zinc-300">
+                          <Users className="h-3 w-3" /> Client Workspace
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2.5 pr-3">
+                      <span
+                        className={`text-[11px] font-medium ${
+                          c.is_active !== false ? "text-emerald-400" : "text-rose-400"
+                        }`}
+                      >
+                        {c.is_active !== false ? "Active" : "Paused"}
+                      </span>
+                    </td>
+                    <td className="py-2.5 text-right space-x-2 whitespace-nowrap">
+                      {c.is_owner ? (
+                        <span className="text-[11px] text-zinc-500">Protected Owner</span>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            disabled={clientBusyId === c.id}
+                            onClick={() => toggleClientRole(c)}
+                            className="rounded-lg border border-zinc-700 px-2.5 py-1 text-[11px] hover:bg-zinc-800"
+                          >
+                            {c.access_level === "full_account" ? "Set Client Only" : "Grant Full Access"}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={clientBusyId === c.id}
+                            onClick={() => toggleClientActive(c)}
+                            className="rounded-lg border border-zinc-700 px-2.5 py-1 text-[11px] hover:bg-zinc-800"
+                          >
+                            {c.is_active !== false ? "Pause" : "Activate"}
+                          </button>
+                        </>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+                {!clients.length && !clientsLoading && (
+                  <tr>
+                    <td colSpan={5} className="py-4 text-center text-zinc-500">
+                      No registered client profiles found yet.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {settings && (
         <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-5 text-xs">

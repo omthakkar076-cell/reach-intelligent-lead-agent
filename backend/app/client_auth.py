@@ -25,6 +25,43 @@ SESSION_TTL_SECONDS = 60 * 60 * 24 * 30  # 30 days
 OTP_TTL_SECONDS = 60 * 10  # 10 minutes
 MAX_OTP_ATTEMPTS = 5
 EMAIL_FORMAT_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
+PRIMARY_OWNER_EMAIL = "omthakkar076@gmail.com"
+FULL_ACCOUNT_PERMISSIONS = [
+    "*",
+    "workspace:read",
+    "workspace:write",
+    "reports:export",
+    "settings:admin",
+    "channels:admin",
+    "clients:manage",
+    "billing:admin",
+]
+WORKSPACE_PERMISSIONS = ["workspace:read", "workspace:write", "reports:export"]
+
+
+def get_owner_emails() -> set[str]:
+    owners = {PRIMARY_OWNER_EMAIL}
+    extra = os.environ.get("OWNER_EMAILS", "").strip()
+    for part in extra.split(","):
+        cleaned = part.strip().lower()
+        if cleaned:
+            owners.add(cleaned)
+    return owners
+
+
+def resolve_access_profile(
+    email: str,
+    stored_role: str | None = None,
+    stored_access_level: str | None = None,
+) -> tuple[str, str, list[str], bool]:
+    clean_email = str(email or "").strip().lower()
+    if clean_email in get_owner_emails():
+        return ("owner", "full_account", list(FULL_ACCOUNT_PERMISSIONS), True)
+    role_val = (stored_role or "client").strip().lower()
+    access_val = (stored_access_level or "workspace").strip().lower()
+    if role_val in ("owner", "admin") or access_val == "full_account":
+        return ("admin" if role_val != "owner" else "owner", "full_account", list(FULL_ACCOUNT_PERMISSIONS), role_val == "owner")
+    return ("client", "workspace", list(WORKSPACE_PERMISSIONS), False)
 
 
 class AuthFlowError(Exception):
@@ -107,6 +144,8 @@ def create_client_session_token(user: dict[str, Any]) -> str:
     payload = {
         "uid": user["id"],
         "email": user["email"],
+        "role": user.get("role", "client"),
+        "access_level": user.get("access_level", "workspace"),
         "iat": now_s,
         "exp": now_s + SESSION_TTL_SECONDS,
     }
@@ -132,18 +171,43 @@ def verify_client_session_token(token: str | None) -> dict[str, Any] | None:
             return None
         with get_conn() as conn:
             row = conn.execute("SELECT * FROM client_users WHERE id = ? AND is_active = 1", (uid,)).fetchone()
-        return sanitize_public_user(dict(row)) if row else None
+            if not row:
+                return None
+            user_dict = dict(row)
+            role, access_level, perms, _ = resolve_access_profile(
+                user_dict["email"],
+                user_dict.get("role"),
+                user_dict.get("access_level"),
+            )
+            if user_dict.get("role") != role or user_dict.get("access_level") != access_level:
+                conn.execute(
+                    "UPDATE client_users SET role = ?, access_level = ?, permissions_json = ?, updated_at = ? WHERE id = ?",
+                    (role, access_level, json.dumps(perms), utc_now(), uid),
+                )
+                row = conn.execute("SELECT * FROM client_users WHERE id = ?", (uid,)).fetchone()
+                user_dict = dict(row)
+        return sanitize_public_user(user_dict)
     except Exception:
         return None
 
 
 def sanitize_public_user(row: dict[str, Any]) -> dict[str, Any]:
+    role, access_level, perms, is_owner = resolve_access_profile(
+        str(row.get("email") or ""),
+        row.get("role"),
+        row.get("access_level"),
+    )
     return {
         "id": row["id"],
         "name": row["name"],
         "company_name": row["company_name"],
         "mobile": row["mobile"],
         "email": row["email"],
+        "role": role,
+        "access_level": access_level,
+        "permissions": perms,
+        "is_owner": is_owner,
+        "is_active": bool(row.get("is_active", 1)),
         "email_verified": bool(row.get("email_verified")),
         "mobile_verified": bool(row.get("mobile_verified")),
         "created_at": row["created_at"],
@@ -475,14 +539,29 @@ def verify_signup_otps(
 
         uid = f"usr_{uuid.uuid4().hex[:12]}"
         now_iso = utc_now()
+        role, access_level, perms, _ = resolve_access_profile(ch["email"])
         conn.execute(
             """
             INSERT INTO client_users (
                 id, name, company_name, mobile, email, password_hash,
+                role, access_level, permissions_json,
                 email_verified, mobile_verified, is_active, created_at, updated_at, last_login_at
-            ) VALUES (?, ?, ?, ?, ?, ?, 1, 1, 1, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 1, ?, ?, ?)
             """,
-            (uid, ch["name"], ch["company_name"], ch["mobile"], ch["email"], ch["password_hash"], now_iso, now_iso, now_iso),
+            (
+                uid,
+                ch["name"],
+                ch["company_name"],
+                ch["mobile"],
+                ch["email"],
+                ch["password_hash"],
+                role,
+                access_level,
+                json.dumps(perms),
+                now_iso,
+                now_iso,
+                now_iso,
+            ),
         )
         conn.execute(
             "UPDATE client_otp_challenges SET email_verified = 1, mobile_verified = 1, consumed = 1 WHERE id = ?",
@@ -514,11 +593,85 @@ def authenticate_client_login(*, email: str, password: str) -> dict[str, Any]:
             raise AuthFlowError(401, "INVALID_PASSWORD", "Incorrect password. Please try again.")
         if not bool(u["email_verified"]) or not bool(u["mobile_verified"]):
             raise AuthFlowError(403, "VERIFICATION_INCOMPLETE", "Email & mobile OTP verification is incomplete.")
+        if int(u.get("is_active", 1)) == 0 and clean_email not in get_owner_emails():
+            raise AuthFlowError(403, "ACCOUNT_SUSPENDED", "This client account has been paused by the account owner.")
 
+        role, access_level, perms, _ = resolve_access_profile(clean_email, u.get("role"), u.get("access_level"))
         now_iso = utc_now()
-        conn.execute("UPDATE client_users SET last_login_at = ?, updated_at = ? WHERE id = ?", (now_iso, now_iso, u["id"]))
+        conn.execute(
+            """
+            UPDATE client_users
+            SET role = ?, access_level = ?, permissions_json = ?, is_active = 1, last_login_at = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (role, access_level, json.dumps(perms), now_iso, now_iso, u["id"]),
+        )
         fresh = conn.execute("SELECT * FROM client_users WHERE id = ?", (u["id"],)).fetchone()
 
     user = sanitize_public_user(dict(fresh))
     token = create_client_session_token(user)
     return {"user": user, "session_token": token}
+
+
+def require_full_account_session(token: str | None) -> dict[str, Any]:
+    user = verify_client_session_token(token)
+    if not user:
+        raise AuthFlowError(401, "AUTH_REQUIRED", "Please sign in first.")
+    if user.get("access_level") != "full_account" and user.get("role") not in ("owner", "admin"):
+        raise AuthFlowError(
+            403,
+            "OWNER_ACCESS_REQUIRED",
+            f"Full account-level access is restricted to the workspace owner ({PRIMARY_OWNER_EMAIL}) or granted admins.",
+        )
+    return user
+
+
+def list_client_accounts(acting_user: dict[str, Any]) -> list[dict[str, Any]]:
+    if acting_user.get("access_level") != "full_account" and acting_user.get("role") not in ("owner", "admin"):
+        raise AuthFlowError(403, "OWNER_ACCESS_REQUIRED", "Full account access required.")
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM client_users ORDER BY created_at DESC").fetchall()
+    return [sanitize_public_user(dict(r)) for r in rows]
+
+
+def update_client_account_access(
+    acting_user: dict[str, Any],
+    *,
+    target_user_id: str,
+    role: str | None = None,
+    access_level: str | None = None,
+    is_active: bool | None = None,
+) -> dict[str, Any]:
+    if acting_user.get("access_level") != "full_account" and acting_user.get("role") not in ("owner", "admin"):
+        raise AuthFlowError(403, "OWNER_ACCESS_REQUIRED", "Full account access required.")
+
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM client_users WHERE id = ?", (target_user_id,)).fetchone()
+        if not row:
+            raise AuthFlowError(404, "CLIENT_NOT_FOUND", "Client profile not found.")
+        cur = dict(row)
+        target_email = normalize_email(cur["email"])
+        if target_email in get_owner_emails():
+            # Owner account always keeps full account access & active state
+            next_role, next_access, perms, _ = resolve_access_profile(target_email)
+            next_active = 1
+        else:
+            wanted_role = (role or cur.get("role") or "client").strip().lower()
+            if wanted_role not in ("client", "admin"):
+                wanted_role = "client"
+            wanted_access = (access_level or ("full_account" if wanted_role == "admin" else "workspace")).strip().lower()
+            if wanted_access not in ("workspace", "full_account"):
+                wanted_access = "full_account" if wanted_role == "admin" else "workspace"
+            next_role, next_access, perms, _ = resolve_access_profile(target_email, wanted_role, wanted_access)
+            next_active = cur.get("is_active", 1) if is_active is None else (1 if is_active else 0)
+
+        conn.execute(
+            """
+            UPDATE client_users
+            SET role = ?, access_level = ?, permissions_json = ?, is_active = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (next_role, next_access, json.dumps(perms), next_active, utc_now(), target_user_id),
+        )
+        updated = conn.execute("SELECT * FROM client_users WHERE id = ?", (target_user_id,)).fetchone()
+    return sanitize_public_user(dict(updated))

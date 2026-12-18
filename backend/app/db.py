@@ -291,6 +291,9 @@ def init_db() -> None:
                     mobile TEXT NOT NULL,
                     email TEXT NOT NULL UNIQUE,
                     password_hash TEXT NOT NULL,
+                    role TEXT NOT NULL DEFAULT 'client',
+                    access_level TEXT NOT NULL DEFAULT 'workspace',
+                    permissions_json TEXT NOT NULL DEFAULT '[]',
                     email_verified INTEGER NOT NULL DEFAULT 0,
                     mobile_verified INTEGER NOT NULL DEFAULT 0,
                     is_active INTEGER NOT NULL DEFAULT 1,
@@ -328,6 +331,9 @@ def init_db() -> None:
                 "ALTER TABLE social_goals ADD COLUMN active_brand_id TEXT NOT NULL DEFAULT 'brand_default'",
                 "ALTER TABLE social_trends ADD COLUMN brand_angle TEXT NOT NULL DEFAULT ''",
                 "ALTER TABLE social_creatives ADD COLUMN production_kit_json TEXT NOT NULL DEFAULT '{}'",
+                "ALTER TABLE client_users ADD COLUMN role TEXT NOT NULL DEFAULT 'client'",
+                "ALTER TABLE client_users ADD COLUMN access_level TEXT NOT NULL DEFAULT 'workspace'",
+                "ALTER TABLE client_users ADD COLUMN permissions_json TEXT NOT NULL DEFAULT '[]'",
             ):
                 try:
                     conn.execute(stmt)

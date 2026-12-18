@@ -209,6 +209,11 @@ export default function App() {
   };
 
   const brandInitial = (clientUser?.name || brandProfile?.brand_name || "R").trim().charAt(0).toUpperCase();
+  const hasFullAccountAccess =
+    Boolean(clientUser?.is_owner) ||
+    clientUser?.role === "owner" ||
+    clientUser?.role === "admin" ||
+    clientUser?.access_level === "full_account";
 
   if (sessionChecking) {
     return (
@@ -235,6 +240,7 @@ export default function App() {
         }}
         collapsed={collapsed}
         onToggleCollapse={() => setCollapsed((c) => !c)}
+        hasFullAccountAccess={hasFullAccountAccess}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -315,6 +321,15 @@ export default function App() {
                       </div>
                     </div>
                     <div className="mt-2 flex flex-wrap gap-1.5 text-[10px]">
+                      {hasFullAccountAccess ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 border border-amber-500/40 px-2 py-0.5 font-semibold text-amber-300">
+                          {clientUser.is_owner ? "Account Owner · Full Access" : "Admin · Full Access"}
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/10 border border-indigo-500/30 px-2 py-0.5 text-indigo-300">
+                          Client Workspace
+                        </span>
+                      )}
                       <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 text-emerald-400">
                         Email Verified
                       </span>
@@ -357,17 +372,19 @@ export default function App() {
                       <User className="h-3.5 w-3.5 text-indigo-400" />
                       Brand Profile & Content DNA
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setNav("channels");
-                        setProfileOpen(false);
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                    >
-                      <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
-                      Channel & Meta OAuth Connections
-                    </button>
+                    {hasFullAccountAccess && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNav("channels");
+                          setProfileOpen(false);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                      >
+                        <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+                        Channel & Meta OAuth Connections
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -485,17 +502,32 @@ export default function App() {
             />
           )}
 
-          {nav === "channels" && (
-            <ChannelsPage
-              channels={channels}
-              browser={browser}
-              version={version}
-              tools={tools}
-              onUpdated={refreshData}
+          {nav === "channels" &&
+            (hasFullAccountAccess ? (
+              <ChannelsPage
+                channels={channels}
+                browser={browser}
+                version={version}
+                tools={tools}
+                onUpdated={refreshData}
+              />
+            ) : (
+              <div className="rounded-2xl border border-amber-500/30 bg-amber-500/5 p-6 text-sm text-zinc-300">
+                <div className="font-semibold text-amber-300">Owner / Full Account Access Required</div>
+                <p className="mt-1 text-xs text-zinc-400">
+                  Channel integrations and Meta OAuth server settings require full account-level access granted by{" "}
+                  <span className="font-mono text-zinc-200">omthakkar076@gmail.com</span>.
+                </p>
+              </div>
+            ))}
+
+          {nav === "settings" && (
+            <SettingsPage
+              theme={theme}
+              onToggleTheme={setTheme}
+              currentUser={clientUser}
             />
           )}
-
-          {nav === "settings" && <SettingsPage theme={theme} onToggleTheme={setTheme} />}
         </main>
       </div>
     </div>

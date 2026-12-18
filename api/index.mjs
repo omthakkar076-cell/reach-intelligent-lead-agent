@@ -1843,6 +1843,56 @@ const CLIENT_SESSION_TTL_S = 60 * 60 * 24 * 30;
 const CLIENT_OTP_TTL_S = 60 * 10;
 const MAX_CLIENT_OTP_ATTEMPTS = 5;
 const CLIENT_EMAIL_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
+const PRIMARY_OWNER_EMAIL = "omthakkar076@gmail.com";
+const FULL_ACCOUNT_PERMISSIONS = [
+  "*",
+  "workspace:read",
+  "workspace:write",
+  "reports:export",
+  "settings:admin",
+  "channels:admin",
+  "clients:manage",
+  "billing:admin",
+];
+const WORKSPACE_PERMISSIONS = ["workspace:read", "workspace:write", "reports:export"];
+
+function getCloudOwnerEmails() {
+  const set = new Set([PRIMARY_OWNER_EMAIL]);
+  const extra = String(process.env.OWNER_EMAILS || "").trim();
+  for (const part of extra.split(",")) {
+    const c = part.trim().toLowerCase();
+    if (c) set.add(c);
+  }
+  return set;
+}
+
+function resolveCloudAccessProfile(email, storedRole, storedAccessLevel) {
+  const clean = String(email || "").trim().toLowerCase();
+  if (getCloudOwnerEmails().has(clean)) {
+    return {
+      role: "owner",
+      access_level: "full_account",
+      permissions: [...FULL_ACCOUNT_PERMISSIONS],
+      is_owner: true,
+    };
+  }
+  const r = String(storedRole || "client").trim().toLowerCase();
+  const a = String(storedAccessLevel || "workspace").trim().toLowerCase();
+  if (r === "owner" || r === "admin" || a === "full_account") {
+    return {
+      role: r === "owner" ? "owner" : "admin",
+      access_level: "full_account",
+      permissions: [...FULL_ACCOUNT_PERMISSIONS],
+      is_owner: r === "owner",
+    };
+  }
+  return {
+    role: "client",
+    access_level: "workspace",
+    permissions: [...WORKSPACE_PERMISSIONS],
+    is_owner: false,
+  };
+}
 
 function getCloudAuthEnv() {
   const upstashUrl = String(process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || "").trim().replace(/\/+$/, "");
@@ -1929,12 +1979,18 @@ function buildPublicClientAuthStatus(env) {
 }
 
 function sanitizeClientUser(u) {
+  const access = resolveCloudAccessProfile(u.email, u.role, u.access_level);
   return {
     id: u.id,
     name: u.name,
     company_name: u.company_name,
     mobile: u.mobile,
     email: u.email,
+    role: access.role,
+    access_level: access.access_level,
+    permissions: access.permissions,
+    is_owner: access.is_owner,
+    is_active: u.is_active !== false && u.is_active !== 0,
     email_verified: Boolean(u.email_verified),
     mobile_verified: Boolean(u.mobile_verified),
     created_at: u.created_at,
@@ -1966,7 +2022,15 @@ function hashOtpCode(secret, challengeId, channel, code) {
 
 function signClientSessionToken(secret, user) {
   const nowS = Math.floor(Date.now() / 1000);
-  const payload = { uid: user.id, email: user.email, iat: nowS, exp: nowS + CLIENT_SESSION_TTL_S };
+  const access = resolveCloudAccessProfile(user.email, user.role, user.access_level);
+  const payload = {
+    uid: user.id,
+    email: user.email,
+    role: access.role,
+    access_level: access.access_level,
+    iat: nowS,
+    exp: nowS + CLIENT_SESSION_TTL_S,
+  };
   const pB64 = b64UrlEncode(Buffer.from(JSON.stringify(payload), "utf8"));
   const sig = crypto.createHmac("sha256", secret).update(pB64).digest();
   return `${pB64}.${b64UrlEncode(sig)}`;
@@ -2029,18 +2093,112 @@ async function cloudCreateUserPermanent(env, user) {
 }
 
 async function cloudUpdateUserLogin(env, user, lastLoginAt) {
-  const updated = { ...user, last_login_at: lastLoginAt, updated_at: lastLoginAt };
+  const access = resolveCloudAccessProfile(user.email, user.role, user.access_level);
+  const updated = {
+    ...user,
+    role: access.role,
+    access_level: access.access_level,
+    permissions_json: JSON.stringify(access.permissions),
+    is_active: true,
+    last_login_at: lastLoginAt,
+    updated_at: lastLoginAt,
+  };
   if (env.storageBackend === "upstash_kv") {
     await upstashCmd(env, ["SET", `reach:user:${user.email}`, JSON.stringify(updated)]).catch(() => {});
+    await upstashCmd(env, ["SADD", "reach:users_index", user.email]).catch(() => {});
   } else if (env.storageBackend === "supabase") {
     await fetch(`${env.supaUrl}/rest/v1/client_users?id=eq.${encodeURIComponent(user.id)}`, {
       method: "PATCH",
       headers: { apikey: env.supaKey, Authorization: `Bearer ${env.supaKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ last_login_at: lastLoginAt, updated_at: lastLoginAt }),
+      body: JSON.stringify({
+        role: access.role,
+        access_level: access.access_level,
+        permissions_json: JSON.stringify(access.permissions),
+        last_login_at: lastLoginAt,
+        updated_at: lastLoginAt,
+      }),
       signal: AbortSignal.timeout(10000),
     }).catch(() => {});
   }
   return updated;
+}
+
+async function cloudListAllUsers(env) {
+  if (env.storageBackend === "upstash_kv") {
+    const emails = (await upstashCmd(env, ["SMEMBERS", "reach:users_index"])) || [];
+    const list = [];
+    for (const em of Array.isArray(emails) ? emails : []) {
+      const u = await cloudGetUserByEmail(env, String(em).toLowerCase()).catch(() => null);
+      if (u) list.push(sanitizeClientUser(u));
+    }
+    list.sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+    return list;
+  }
+  if (env.storageBackend === "supabase") {
+    const r = await fetch(`${env.supaUrl}/rest/v1/client_users?select=*&order=created_at.desc`, {
+      headers: { apikey: env.supaKey, Authorization: `Bearer ${env.supaKey}` },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!r.ok) throw new Error(`Supabase list HTTP ${r.status}`);
+    const rows = await r.json();
+    return (Array.isArray(rows) ? rows : []).map((u) => sanitizeClientUser(u));
+  }
+  return [];
+}
+
+async function cloudUpdateUserAccess(env, targetId, patch) {
+  const all = await cloudListAllUsers(env);
+  const foundPub = all.find((u) => u.id === targetId);
+  if (!foundPub) return null;
+  const full = await cloudGetUserByEmail(env, foundPub.email);
+  if (!full) return null;
+
+  const isOwnerEmail = getCloudOwnerEmails().has(String(full.email || "").toLowerCase());
+  let nextRole;
+  let nextAccess;
+  let nextPerms;
+  let nextActive;
+  if (isOwnerEmail) {
+    const resolved = resolveCloudAccessProfile(full.email);
+    nextRole = resolved.role;
+    nextAccess = resolved.access_level;
+    nextPerms = resolved.permissions;
+    nextActive = true;
+  } else {
+    const wantedRole = String(patch.role || full.role || "client").toLowerCase() === "admin" ? "admin" : "client";
+    const wantedAccess = String(patch.access_level || (wantedRole === "admin" ? "full_account" : "workspace")).toLowerCase() === "full_account" ? "full_account" : "workspace";
+    const resolved = resolveCloudAccessProfile(full.email, wantedRole, wantedAccess);
+    nextRole = resolved.role;
+    nextAccess = resolved.access_level;
+    nextPerms = resolved.permissions;
+    nextActive = typeof patch.is_active === "boolean" ? patch.is_active : full.is_active !== false;
+  }
+  const updated = {
+    ...full,
+    role: nextRole,
+    access_level: nextAccess,
+    permissions_json: JSON.stringify(nextPerms),
+    is_active: nextActive,
+    updated_at: nowIso(),
+  };
+  if (env.storageBackend === "upstash_kv") {
+    await upstashCmd(env, ["SET", `reach:user:${full.email}`, JSON.stringify(updated)]);
+  } else if (env.storageBackend === "supabase") {
+    const r = await fetch(`${env.supaUrl}/rest/v1/client_users?id=eq.${encodeURIComponent(full.id)}`, {
+      method: "PATCH",
+      headers: { apikey: env.supaKey, Authorization: `Bearer ${env.supaKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        role: nextRole,
+        access_level: nextAccess,
+        permissions_json: JSON.stringify(nextPerms),
+        is_active: nextActive,
+        updated_at: updated.updated_at,
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!r.ok) throw new Error(`Supabase update HTTP ${r.status}`);
+  }
+  return sanitizeClientUser(updated);
 }
 
 async function cloudSaveOtpChallenge(env, ch) {
@@ -2189,6 +2347,25 @@ export async function GET(request) {
   if (path === "/api/auth/session") {
     const user = await verifyClientSessionFromCookies(authEnv, cookies);
     return json({ authenticated: Boolean(user), user, auth_status: buildPublicClientAuthStatus(authEnv) });
+  }
+
+  if (path === "/api/auth/clients") {
+    if (!authEnv.storageConfigured) {
+      return json({ detail: "Cloud DB not configured.", code: "CLOUD_DB_NOT_CONFIGURED" }, 503);
+    }
+    const acting = await verifyClientSessionFromCookies(authEnv, cookies);
+    if (!acting) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    if (acting.access_level !== "full_account" && acting.role !== "owner" && acting.role !== "admin") {
+      return json(
+        {
+          detail: `Full account-level access is restricted to the workspace owner (${PRIMARY_OWNER_EMAIL}) or granted admins.`,
+          code: "OWNER_ACCESS_REQUIRED",
+        },
+        403
+      );
+    }
+    const clients = await cloudListAllUsers(authEnv);
+    return json({ clients, count: clients.length });
   }
 
   if (path === "/api/auth/instagram/status") {
@@ -2750,6 +2927,9 @@ export async function POST(request) {
     if (!existing.email_verified || !existing.mobile_verified) {
       return json({ detail: "Email & mobile OTP verification is incomplete.", code: "VERIFICATION_INCOMPLETE" }, 403);
     }
+    if (existing.is_active === false && !getCloudOwnerEmails().has(email)) {
+      return json({ detail: "This client account has been paused by the account owner.", code: "ACCOUNT_SUSPENDED" }, 403);
+    }
     const updatedUser = await cloudUpdateUserLogin(authEnv, existing, nowIso());
     const pubUser = sanitizeClientUser(updatedUser);
     const tok = signClientSessionToken(authEnv.authSecret, pubUser);
@@ -2863,6 +3043,7 @@ export async function POST(request) {
     }
 
     const now = nowIso();
+    const access = resolveCloudAccessProfile(ch.email);
     let createdUser;
     try {
       createdUser = await cloudCreateUserPermanent(authEnv, {
@@ -2872,6 +3053,9 @@ export async function POST(request) {
         mobile: ch.mobile,
         email: ch.email,
         password_hash: ch.password_hash,
+        role: access.role,
+        access_level: access.access_level,
+        permissions_json: JSON.stringify(access.permissions),
         email_verified: true,
         mobile_verified: true,
         is_active: true,
@@ -4342,5 +4526,34 @@ export async function PUT(request) {
       bind_port: 443,
     });
   }
+  return json({ detail: "Not found" }, 404);
+}
+
+export async function PATCH(request) {
+  const { path } = resolvePath(request);
+  const cookies = parseCookies(request);
+  const authEnv = getCloudAuthEnv();
+  const body = await request.json().catch(() => ({}));
+
+  const mClient = path.match(/^\/api\/auth\/clients\/([^/]+)$/);
+  if (mClient) {
+    if (!authEnv.storageConfigured) {
+      return json({ detail: "Cloud DB not configured.", code: "CLOUD_DB_NOT_CONFIGURED" }, 503);
+    }
+    const acting = await verifyClientSessionFromCookies(authEnv, cookies);
+    if (!acting) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    if (acting.access_level !== "full_account" && acting.role !== "owner" && acting.role !== "admin") {
+      return json({ detail: "Full account access required.", code: "OWNER_ACCESS_REQUIRED" }, 403);
+    }
+    const targetId = decodeURIComponent(mClient[1]);
+    const updated = await cloudUpdateUserAccess(authEnv, targetId, {
+      role: body.role,
+      access_level: body.access_level,
+      is_active: typeof body.is_active === "boolean" ? body.is_active : undefined,
+    });
+    if (!updated) return json({ detail: "Client profile not found.", code: "CLIENT_NOT_FOUND" }, 404);
+    return json({ client: updated });
+  }
+
   return json({ detail: "Not found" }, 404);
 }

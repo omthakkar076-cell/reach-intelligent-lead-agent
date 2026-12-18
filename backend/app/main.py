@@ -24,7 +24,10 @@ from .client_auth import (
     AuthFlowError,
     authenticate_client_login,
     get_client_auth_status,
+    list_client_accounts,
     request_signup_otps,
+    require_full_account_session,
+    update_client_account_access,
     verify_client_session_token,
     verify_signup_otps,
 )
@@ -1267,6 +1270,42 @@ async def client_logout_route() -> JSONResponse:
     resp = JSONResponse(status_code=200, content={"ok": True, "authenticated": False})
     resp.delete_cookie(key=CLIENT_SESSION_COOKIE, path="/api")
     return resp
+
+
+class ClientAccessUpdateRequest(BaseModel):
+    role: str | None = None
+    access_level: str | None = None
+    is_active: bool | None = None
+
+
+@app.get("/api/auth/clients")
+async def client_auth_list_clients_route(request: Request) -> JSONResponse:
+    try:
+        acting = require_full_account_session(request.cookies.get(CLIENT_SESSION_COOKIE))
+        clients = list_client_accounts(acting)
+        return JSONResponse(status_code=200, content={"clients": clients, "count": len(clients)})
+    except AuthFlowError as exc:
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.message, "code": exc.code})
+
+
+@app.patch("/api/auth/clients/{client_id}")
+async def client_auth_update_client_route(
+    client_id: str,
+    req: ClientAccessUpdateRequest,
+    request: Request,
+) -> JSONResponse:
+    try:
+        acting = require_full_account_session(request.cookies.get(CLIENT_SESSION_COOKIE))
+        updated = update_client_account_access(
+            acting,
+            target_user_id=client_id,
+            role=req.role,
+            access_level=req.access_level,
+            is_active=req.is_active,
+        )
+        return JSONResponse(status_code=200, content={"client": updated})
+    except AuthFlowError as exc:
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.message, "code": exc.code})
 
 
 class MetaOAuthConfigRequest(BaseModel):

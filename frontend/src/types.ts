@@ -537,6 +537,11 @@ export interface ClientUser {
   company_name: string;
   mobile: string;
   email: string;
+  role: "owner" | "admin" | "client";
+  access_level: "full_account" | "workspace";
+  permissions: string[];
+  is_owner: boolean;
+  is_active?: boolean;
   email_verified: boolean;
   mobile_verified: boolean;
   created_at: string;
