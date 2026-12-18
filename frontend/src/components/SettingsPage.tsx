@@ -1,7 +1,11 @@
 import React, { useEffect, useState } from "react";
-import { CheckCircle2, ExternalLink, Globe, KeyRound, Loader2, Mail, MessageCircle, Moon, Save, Sparkles, Sun } from "lucide-react";
+import { CheckCircle2, ExternalLink, Globe, KeyRound, Loader2, Mail, MessageCircle, Moon, Plus, Save, Sparkles, Sun, Trash2, TrendingUp } from "lucide-react";
 import { api, getApiBaseUrl, getLocalAiConfig, getOutreachConfig, saveOutreachConfig, setApiBaseUrl } from "../api";
-import type { AppSettings, OutreachConfig } from "../types";
+import type { AppSettings, BrandStrategy, OutreachConfig, SocialBrand } from "../types";
+
+function wordCount(text: string): number {
+  return text.trim() ? text.trim().split(/\s+/).length : 0;
+}
 
 export function SettingsPage({
   theme,
@@ -43,6 +47,38 @@ export function SettingsPage({
   const [backendStatus, setBackendStatus] = useState<{ ok: boolean; message: string } | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
 
+  // Social AI Multi-Brand & 200-Word Brand Overview State
+  const [brands, setBrands] = useState<SocialBrand[]>([]);
+  const [activeBrandId, setActiveBrandId] = useState<string>("brand_default");
+  const [brandName, setBrandName] = useState("");
+  const [brandNiche, setBrandNiche] = useState("");
+  const [brandStage, setBrandStage] = useState("Early-Stage Startup");
+  const [brandAudience, setBrandAudience] = useState("");
+  const [brandOffer, setBrandOffer] = useState("");
+  const [brandOverview, setBrandOverview] = useState("");
+  const [brandStrategy, setBrandStrategy] = useState<BrandStrategy | null>(null);
+  const [brandBusy, setBrandBusy] = useState(false);
+  const [brandNotice, setBrandNotice] = useState<string | null>(null);
+
+  const syncBrandEditorFromGoals = (g: any, list?: SocialBrand[]) => {
+    setActiveBrandId(g.active_brand_id || "brand_default");
+    setBrandName(g.brand_name || "");
+    setBrandNiche(g.niche || "");
+    setBrandStage(g.brand_stage || "Early-Stage Startup");
+    setBrandAudience(g.target_audience || "");
+    setBrandOffer(g.what_we_do || "");
+    setBrandOverview(g.brand_overview || "");
+    setBrandStrategy(g.brand_strategy || null);
+    if (list) setBrands(list);
+  };
+
+  const loadSocialBrands = () => {
+    api
+      .getSocialAiState()
+      .then((s) => syncBrandEditorFromGoals(s.goals, s.brands || []))
+      .catch(() => {});
+  };
+
   const loadSettings = () => {
     api
       .getSettings()
@@ -69,7 +105,69 @@ export function SettingsPage({
 
   useEffect(() => {
     loadSettings();
+    loadSocialBrands();
   }, []);
+
+  const handleAnalyzeAndSaveBrand = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const words = brandOverview.trim().split(/\s+/).filter(Boolean);
+    const clampedOverview = words.length > 200 ? words.slice(0, 200).join(" ") : brandOverview.trim();
+    setBrandOverview(clampedOverview);
+    setBrandBusy(true);
+    setBrandNotice(null);
+    try {
+      const saved = await api.upsertSocialBrand({
+        id: activeBrandId,
+        brand_name: brandName.trim() || "New Brand",
+        niche: brandNiche.trim() || "AI Automation & Digital Growth",
+        brand_stage: brandStage,
+        target_audience: brandAudience.trim() || "Founders & decision makers",
+        what_we_do: brandOffer.trim(),
+        brand_overview: clampedOverview,
+        activate: true,
+      });
+      const analyzed = await api.analyzeSocialBrand({
+        brand_id: saved.brand.id,
+        brand_overview: clampedOverview,
+      });
+      setBrandStrategy(analyzed.strategy);
+      setBrands(saved.brands);
+      setBrandNotice("Brand saved & deeply analyzed by 15-Year Social Strategist.");
+    } catch (err: any) {
+      setBrandNotice(err?.message || "Failed to analyze brand.");
+    } finally {
+      setBrandBusy(false);
+    }
+  };
+
+  const handleCreateBlankBrand = async () => {
+    setBrandBusy(true);
+    setBrandNotice(null);
+    try {
+      const created = await api.upsertSocialBrand({
+        brand_name: `Brand ${brands.length + 1}`,
+        niche: brandNiche || "AI & Digital Marketing",
+        brand_stage: "Early-Stage Startup",
+        brand_overview: "",
+        activate: true,
+      });
+      syncBrandEditorFromGoals(created.goals, created.brands);
+      setBrandNotice("New brand profile created — enter its <=200-word Brand Overview below and click Analyze.");
+    } finally {
+      setBrandBusy(false);
+    }
+  };
+
+  const handleSwitchBrand = async (bid: string) => {
+    setBrandBusy(true);
+    setBrandNotice(null);
+    try {
+      const res = await api.activateSocialBrand(bid);
+      syncBrandEditorFromGoals(res.goals, res.brands);
+    } finally {
+      setBrandBusy(false);
+    }
+  };
 
   const applyPreset = (preset: "gemini_free" | "groq_free" | "openrouter_free" | "openai" | "claude") => {
     setTestResult(null);
@@ -559,6 +657,162 @@ export function SettingsPage({
               Save Settings
             </button>
           </div>
+        </div>
+      </form>
+
+      {/* Social AI Multi-Brand Profiles & <=200-Word Brand Overview */}
+      <form
+        onSubmit={handleAnalyzeAndSaveBrand}
+        className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-6 space-y-4 text-xs"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+              <TrendingUp className="h-4 w-4 text-indigo-400" />
+              Social AI — Brand Profiles & Brand Overview (Max 200 Words)
+            </div>
+            <p className="mt-0.5 text-xs text-zinc-500">
+              Add 1 or more brands per account. Paste a crisp &le;200-word Brand Overview so the 15-Year Strategist builds out-of-the-box trends &amp; creatives tailored to each brand.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {brands.map((b) => (
+              <button
+                key={b.id}
+                type="button"
+                onClick={() => handleSwitchBrand(b.id)}
+                className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                  b.id === activeBrandId
+                    ? "bg-indigo-600 text-white"
+                    : "border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                }`}
+              >
+                {b.brand_name}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={handleCreateBlankBrand}
+              disabled={brandBusy}
+              className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-2.5 py-1 text-[11px] font-medium text-indigo-400 hover:bg-indigo-500/20"
+            >
+              <Plus className="h-3 w-3" />
+              Add Brand
+            </button>
+            {brands.length > 1 && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await api.deleteSocialBrand(activeBrandId);
+                  syncBrandEditorFromGoals(res.goals, res.brands);
+                }}
+                className="rounded-lg border border-rose-500/30 p-1 text-rose-400 hover:bg-rose-500/10"
+                title="Delete active brand"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="grid gap-3 md:grid-cols-3">
+          <div>
+            <label className="mb-1 block text-zinc-400">Brand Name</label>
+            <input
+              value={brandName}
+              onChange={(e) => setBrandName(e.target.value)}
+              className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-zinc-400">Niche / Category</label>
+            <input
+              value={brandNiche}
+              onChange={(e) => setBrandNiche(e.target.value)}
+              className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-zinc-400">Brand Stage</label>
+            <select
+              value={brandStage}
+              onChange={(e) => setBrandStage(e.target.value)}
+              className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3 py-2"
+            >
+              <option value="Early-Stage Startup">Early-Stage Startup (0–1 Phase)</option>
+              <option value="Bootstrapped SaaS / Agency">Bootstrapped SaaS / Agency</option>
+              <option value="D2C Brand (Pre-Scale)">D2C Consumer Brand</option>
+              <option value="Growth-Stage Startup">Growth-Stage Startup</option>
+              <option value="Personal Brand / Solo Founder">Solo Founder / Consultant</option>
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-zinc-400">Target Audience</label>
+            <input
+              value={brandAudience}
+              onChange={(e) => setBrandAudience(e.target.value)}
+              className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2"
+            />
+          </div>
+          <div className="md:col-span-2">
+            <label className="mb-1 block text-zinc-400">Core Product / Service Offer</label>
+            <input
+              value={brandOffer}
+              onChange={(e) => setBrandOffer(e.target.value)}
+              placeholder="e.g. AI WhatsApp CRM + retention automation for D2C healthcare brands"
+              className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2"
+            />
+          </div>
+        </div>
+
+        <div>
+          <div className="mb-1 flex items-center justify-between">
+            <label className="font-medium text-indigo-400">
+              Brand Overview (Max 200 Words — What you build, who buys it, differentiation &amp; founder truth)
+            </label>
+            <span className={`font-mono text-[11px] ${wordCount(brandOverview) > 200 ? "text-rose-400" : "text-zinc-400"}`}>
+              {wordCount(brandOverview)} / 200 words
+            </span>
+          </div>
+          <textarea
+            rows={4}
+            value={brandOverview}
+            onChange={(e) => {
+              const txt = e.target.value;
+              const w = txt.trim().split(/\s+/).filter(Boolean);
+              setBrandOverview(w.length > 200 ? w.slice(0, 200).join(" ") : txt);
+            }}
+            placeholder="Describe this brand in <=200 words: exact problem solved, ideal customer, pricing/offer edge, why buyers switch to you, and what clichés in your market drive you crazy..."
+            className="w-full rounded-lg border border-indigo-500/40 bg-zinc-50 dark:bg-zinc-950 p-3 leading-relaxed outline-none focus:border-indigo-500"
+          />
+        </div>
+
+        {brandStrategy?.positioning_thesis && (
+          <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3.5 space-y-2">
+            <div className="font-semibold text-emerald-400">15-Year Strategist Deep Brand Analysis</div>
+            <p className="text-zinc-700 dark:text-zinc-200">{brandStrategy.positioning_thesis}</p>
+            {brandStrategy.out_of_box_pillars?.length ? (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {brandStrategy.out_of_box_pillars.map((p, i) => (
+                  <span key={i} className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] text-emerald-300">
+                    {p}
+                  </span>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[11px] text-emerald-400">{brandNotice || ""}</span>
+          <button
+            type="submit"
+            disabled={brandBusy}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+          >
+            {brandBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+            Save &amp; Analyze Brand Overview
+          </button>
         </div>
       </form>
 

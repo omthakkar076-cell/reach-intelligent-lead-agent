@@ -499,3 +499,80 @@ def test_lead_scraper_autosave_and_exclusion():
             conn.execute("DELETE FROM scraped_lead_history WHERE domain = ?", ("unique-alpha-example-xyz123.com",))
             if report_id:
                 conn.execute("DELETE FROM lead_scrape_reports WHERE id = ?", (report_id,))
+
+
+def test_multi_brand_200w_overview_and_html_studio():
+    from app.social_ai import get_social_goals, list_brands, switch_active_brand
+
+    prev_goals = get_social_goals()
+    prev_brand_id = prev_goals.get("active_brand_id") or "brand_default"
+    created_brand_id = None
+    created_creative_id = None
+
+    try:
+        over_200 = " ".join(f"word{i}" for i in range(240))
+        with TestClient(app) as client:
+            b_res = client.post(
+                "/api/social-ai/brands",
+                json={
+                    "brand_name": "ClinicFlowAI",
+                    "niche": "Dental SaaS",
+                    "brand_stage": "Early-Stage Startup",
+                    "brand_overview": over_200,
+                    "activate": True,
+                },
+            )
+            assert b_res.status_code == 200
+            b_data = b_res.json()["brand"]
+            created_brand_id = b_data["id"]
+            assert len(b_data["brand_overview"].split()) == 200
+
+            an_res = client.post(
+                "/api/social-ai/brands/analyze",
+                json={
+                    "brand_id": created_brand_id,
+                    "brand_overview": "ClinicFlowAI cuts missed dental appointments in Mumbai and Bengaluru via smart WhatsApp reminders and automated recall slots.",
+                },
+            )
+            assert an_res.status_code == 200
+            strat = an_res.json()["strategy"]
+            assert strat["positioning_thesis"]
+            assert len(strat["out_of_box_pillars"]) >= 3
+
+            gen = client.post(
+                "/api/social-ai/creatives/generate",
+                json={
+                    "platform": "instagram",
+                    "format_type": "reel_script",
+                    "topic_override": "Why patients forget dental follow-ups",
+                    "count": 1,
+                },
+            )
+            assert gen.status_code == 200
+            cr = gen.json()["creatives"][0]
+            created_creative_id = cr["id"]
+            kit = cr["production_kit"]
+            assert "<!doctype html>" in kit["carousel_html"].lower()
+            assert "<!doctype html>" in kit["video_html"].lower()
+            assert "@keyframes" in kit["video_html"]
+
+            rnd = client.post(
+                "/api/social-ai/creatives/render-html",
+                json={"creative": cr, "theme": "emerald_terminal"},
+            )
+            assert rnd.status_code == 200
+            assert "#10b981" in rnd.json()["carousel_html"]
+            assert "#10b981" in rnd.json()["video_html"]
+
+            # Cleanly restore previous active brand
+            brands = list_brands()
+            if any(b["id"] == prev_brand_id for b in brands):
+                switch_active_brand(prev_brand_id)
+            if created_brand_id and created_brand_id != prev_brand_id:
+                client.delete(f"/api/social-ai/brands/{created_brand_id}")
+            if created_creative_id:
+                client.delete(f"/api/social-ai/creatives/{created_creative_id}")
+    except Exception:
+        if any(b["id"] == prev_brand_id for b in list_brands()):
+            switch_active_brand(prev_brand_id)
+        raise

@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from .ai_provider import generate_text, get_ai_config, mask_secret
+from .creative_renderer import render_carousel_deck_html, render_motion_video_html
 from .db import get_conn, json_dumps, utc_now
 from .lead_scraper import USER_AGENT, _clean_text, _extract_meta, _search_duckduckgo, _search_exa, is_safe_public_url
 
@@ -59,6 +60,9 @@ DEFAULT_GOALS: dict[str, Any] = {
     "brand_name": "My Brand",
     "niche": "AI Automation & Digital Growth",
     "brand_stage": "Early-Stage Startup",
+    "brand_overview": "",
+    "brand_strategy": {},
+    "active_brand_id": "brand_default",
     "what_we_do": "",
     "real_proof_points": "",
     "content_dna": DEFAULT_CONTENT_DNA,
@@ -83,6 +87,54 @@ DEFAULT_GOALS: dict[str, Any] = {
 }
 
 
+def clamp_brand_overview(text: str, max_words: int = 200) -> str:
+    """Enforce a maximum 200-word limit on Brand Overview cleanly."""
+    words = str(text or "").strip().split()
+    return " ".join(words[:max_words]) if len(words) > max_words else str(text or "").strip()
+
+
+def _parse_json_safe(raw: str, fallback: Any) -> Any:
+    try:
+        return json.loads(raw or "")
+    except Exception:
+        return fallback
+
+
+def _sync_active_brand_row(conn: Any, goals_dict: dict[str, Any]) -> None:
+    bid = str(goals_dict.get("active_brand_id") or "brand_default").strip() or "brand_default"
+    now = utc_now()
+    conn.execute(
+        """
+        INSERT OR REPLACE INTO social_brands (
+            id, brand_name, niche, brand_stage, brand_overview, what_we_do, real_proof_points,
+            content_dna, target_audience, voice_persona, brand_primary_hex, brand_accent_hex,
+            brand_strategy_json, created_at, updated_at
+        ) VALUES (
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+            COALESCE((SELECT created_at FROM social_brands WHERE id = ?), ?), ?
+        )
+        """,
+        (
+            bid,
+            goals_dict.get("brand_name") or "My Brand",
+            goals_dict.get("niche") or "AI Automation & Digital Growth",
+            goals_dict.get("brand_stage") or "Early-Stage Startup",
+            clamp_brand_overview(goals_dict.get("brand_overview") or ""),
+            goals_dict.get("what_we_do") or "",
+            goals_dict.get("real_proof_points") or "",
+            goals_dict.get("content_dna") or DEFAULT_CONTENT_DNA,
+            goals_dict.get("target_audience") or "Founders and decision-makers",
+            goals_dict.get("voice_persona") or DEFAULT_GOALS["voice_persona"],
+            goals_dict.get("brand_primary_hex") or "#0f172a",
+            goals_dict.get("brand_accent_hex") or "#6366f1",
+            json_dumps(goals_dict.get("brand_strategy") or {}),
+            bid,
+            now,
+            now,
+        ),
+    )
+
+
 def get_social_goals(include_secrets: bool = False) -> dict[str, Any]:
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM social_goals WHERE id = 1").fetchone()
@@ -92,11 +144,12 @@ def get_social_goals(include_secrets: bool = False) -> dict[str, Any]:
                 """
                 INSERT INTO social_goals (
                     id, brand_name, niche, brand_stage, what_we_do, real_proof_points, content_dna,
+                    brand_overview, brand_strategy_json, active_brand_id,
                     target_audience, voice_persona, brand_primary_hex, brand_accent_hex,
                     monthly_followers_goal, current_followers, monthly_reach_goal, current_reach, posts_per_week,
                     timezone, autopilot_enabled, trend_interval_hours, last_autopilot_run,
                     publisher_webhook_url, instagram_ig_user_id, instagram_access_token, linkedin_author_urn, linkedin_access_token, updated_at
-                ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '', '', '', '', '', ?)
+                ) VALUES (1, ?, ?, ?, ?, ?, ?, '', '{}', 'brand_default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '', '', '', '', '', ?)
                 """,
                 (
                     DEFAULT_GOALS["brand_name"],
@@ -125,6 +178,9 @@ def get_social_goals(include_secrets: bool = False) -> dict[str, Any]:
     d = dict(row)
     if not (d.get("content_dna") or "").strip():
         d["content_dna"] = DEFAULT_CONTENT_DNA
+    d["brand_overview"] = clamp_brand_overview(d.get("brand_overview") or "")
+    d["brand_strategy"] = _parse_json_safe(d.pop("brand_strategy_json", "{}"), {})
+    d["active_brand_id"] = d.get("active_brand_id") or "brand_default"
     d["autopilot_enabled"] = bool(d.get("autopilot_enabled"))
     d["publisher_configured"] = bool(
         (d.get("publisher_webhook_url") and is_safe_public_url(d["publisher_webhook_url"]))
@@ -145,9 +201,11 @@ def update_social_goals(patch: dict[str, Any]) -> dict[str, Any]:
         "brand_name",
         "niche",
         "brand_stage",
+        "brand_overview",
         "what_we_do",
         "real_proof_points",
         "content_dna",
+        "active_brand_id",
         "target_audience",
         "voice_persona",
         "brand_primary_hex",
@@ -172,6 +230,8 @@ def update_social_goals(patch: dict[str, Any]) -> dict[str, Any]:
         val = patch.get(k)
         if val is None:
             merged[k] = cur.get(k)
+        elif k == "brand_overview":
+            merged[k] = clamp_brand_overview(str(val))
         elif k in ("instagram_access_token", "linkedin_access_token"):
             s = str(val).strip()
             merged[k] = cur.get(k) if ("•" in s or not s) else s
@@ -182,12 +242,18 @@ def update_social_goals(patch: dict[str, Any]) -> dict[str, Any]:
         else:
             merged[k] = str(val).strip()
 
+    strat = patch.get("brand_strategy")
+    if not isinstance(strat, dict):
+        strat = cur.get("brand_strategy") or {}
+    merged["brand_strategy"] = strat
+
     now = utc_now()
     with get_conn() as conn:
         conn.execute(
             """
             UPDATE social_goals SET
-                brand_name = ?, niche = ?, brand_stage = ?, what_we_do = ?, real_proof_points = ?, content_dna = ?,
+                brand_name = ?, niche = ?, brand_stage = ?, brand_overview = ?, brand_strategy_json = ?, active_brand_id = ?,
+                what_we_do = ?, real_proof_points = ?, content_dna = ?,
                 target_audience = ?, voice_persona = ?,
                 brand_primary_hex = ?, brand_accent_hex = ?,
                 monthly_followers_goal = ?, current_followers = ?,
@@ -203,6 +269,9 @@ def update_social_goals(patch: dict[str, Any]) -> dict[str, Any]:
                 merged["brand_name"],
                 merged["niche"],
                 merged["brand_stage"],
+                merged["brand_overview"],
+                json_dumps(merged["brand_strategy"]),
+                merged["active_brand_id"] or "brand_default",
                 merged["what_we_do"],
                 merged["real_proof_points"],
                 merged["content_dna"],
@@ -227,7 +296,214 @@ def update_social_goals(patch: dict[str, Any]) -> dict[str, Any]:
                 now,
             ),
         )
+        _sync_active_brand_row(conn, merged)
     return get_social_goals()
+
+
+def list_brands() -> list[dict[str, Any]]:
+    """List all saved brand profiles, ensuring the active brand is always present."""
+    goals = get_social_goals()
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM social_brands ORDER BY updated_at DESC").fetchall()
+        if not rows:
+            _sync_active_brand_row(conn, goals)
+            rows = conn.execute("SELECT * FROM social_brands ORDER BY updated_at DESC").fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        d = dict(r)
+        d["brand_strategy"] = _parse_json_safe(d.pop("brand_strategy_json", "{}"), {})
+        d["is_active"] = d["id"] == goals.get("active_brand_id")
+        out.append(d)
+    return out
+
+
+def upsert_brand(payload: dict[str, Any], activate: bool = True) -> dict[str, Any]:
+    """Create or update a brand profile with <=200-word Brand Overview."""
+    bid = str(payload.get("id") or f"brand_{uuid.uuid4().hex[:8]}").strip()
+    overview = clamp_brand_overview(str(payload.get("brand_overview") or ""))
+    now = utc_now()
+    with get_conn() as conn:
+        existing = conn.execute("SELECT * FROM social_brands WHERE id = ?", (bid,)).fetchone()
+        ex = dict(existing) if existing else {}
+        rec = {
+            "id": bid,
+            "brand_name": str(payload.get("brand_name") or ex.get("brand_name") or "New Brand").strip(),
+            "niche": str(payload.get("niche") or ex.get("niche") or "AI Automation & Digital Growth").strip(),
+            "brand_stage": str(payload.get("brand_stage") or ex.get("brand_stage") or "Early-Stage Startup").strip(),
+            "brand_overview": overview if payload.get("brand_overview") is not None else ex.get("brand_overview", ""),
+            "what_we_do": str(payload.get("what_we_do") if payload.get("what_we_do") is not None else ex.get("what_we_do", "")).strip(),
+            "real_proof_points": str(payload.get("real_proof_points") if payload.get("real_proof_points") is not None else ex.get("real_proof_points", "")).strip(),
+            "content_dna": str(payload.get("content_dna") or ex.get("content_dna") or DEFAULT_CONTENT_DNA),
+            "target_audience": str(payload.get("target_audience") or ex.get("target_audience") or "Founders, D2C & SMB leaders").strip(),
+            "voice_persona": str(payload.get("voice_persona") or ex.get("voice_persona") or DEFAULT_GOALS["voice_persona"]).strip(),
+            "brand_primary_hex": str(payload.get("brand_primary_hex") or ex.get("brand_primary_hex") or "#0f172a").strip(),
+            "brand_accent_hex": str(payload.get("brand_accent_hex") or ex.get("brand_accent_hex") or "#6366f1").strip(),
+            "brand_strategy": payload.get("brand_strategy") if isinstance(payload.get("brand_strategy"), dict) else _parse_json_safe(ex.get("brand_strategy_json", "{}"), {}),
+        }
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO social_brands (
+                id, brand_name, niche, brand_stage, brand_overview, what_we_do, real_proof_points,
+                content_dna, target_audience, voice_persona, brand_primary_hex, brand_accent_hex,
+                brand_strategy_json, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT created_at FROM social_brands WHERE id = ?), ?), ?)
+            """,
+            (
+                rec["id"], rec["brand_name"], rec["niche"], rec["brand_stage"], rec["brand_overview"],
+                rec["what_we_do"], rec["real_proof_points"], rec["content_dna"], rec["target_audience"],
+                rec["voice_persona"], rec["brand_primary_hex"], rec["brand_accent_hex"],
+                json_dumps(rec["brand_strategy"]), rec["id"], now, now,
+            ),
+        )
+    if activate:
+        update_social_goals(
+            {
+                "active_brand_id": rec["id"],
+                "brand_name": rec["brand_name"],
+                "niche": rec["niche"],
+                "brand_stage": rec["brand_stage"],
+                "brand_overview": rec["brand_overview"],
+                "what_we_do": rec["what_we_do"],
+                "real_proof_points": rec["real_proof_points"],
+                "content_dna": rec["content_dna"],
+                "target_audience": rec["target_audience"],
+                "voice_persona": rec["voice_persona"],
+                "brand_primary_hex": rec["brand_primary_hex"],
+                "brand_accent_hex": rec["brand_accent_hex"],
+                "brand_strategy": rec["brand_strategy"],
+            }
+        )
+    return rec
+
+
+def switch_active_brand(brand_id: str) -> dict[str, Any]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM social_brands WHERE id = ?", (brand_id.strip(),)).fetchone()
+        if not row:
+            raise ValueError("Brand not found.")
+        b = dict(row)
+    b["brand_strategy"] = _parse_json_safe(b.pop("brand_strategy_json", "{}"), {})
+    return update_social_goals(
+        {
+            "active_brand_id": b["id"],
+            "brand_name": b["brand_name"],
+            "niche": b["niche"],
+            "brand_stage": b["brand_stage"],
+            "brand_overview": b["brand_overview"],
+            "what_we_do": b["what_we_do"],
+            "real_proof_points": b["real_proof_points"],
+            "content_dna": b["content_dna"],
+            "target_audience": b["target_audience"],
+            "voice_persona": b["voice_persona"],
+            "brand_primary_hex": b["brand_primary_hex"],
+            "brand_accent_hex": b["brand_accent_hex"],
+            "brand_strategy": b["brand_strategy"],
+        }
+    )
+
+
+def delete_brand(brand_id: str) -> bool:
+    brands = list_brands()
+    if len(brands) <= 1:
+        raise ValueError("At least one brand profile must remain active.")
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM social_brands WHERE id = ?", (brand_id.strip(),))
+        deleted = cur.rowcount > 0
+    if deleted and get_social_goals().get("active_brand_id") == brand_id:
+        remaining = [b for b in brands if b["id"] != brand_id]
+        if remaining:
+            switch_active_brand(remaining[0]["id"])
+    return deleted
+
+
+async def analyze_brand_strategy(
+    *,
+    brand_id: str | None = None,
+    brand_overview_override: str | None = None,
+) -> dict[str, Any]:
+    """Think like a 15-Year Veteran Social Media Director: dissect <=200-word Brand Overview into out-of-box content strategy."""
+    goals = get_social_goals()
+    if brand_id and brand_id != goals.get("active_brand_id"):
+        goals = switch_active_brand(brand_id)
+
+    overview = clamp_brand_overview(
+        brand_overview_override if brand_overview_override is not None else (goals.get("brand_overview") or "")
+    )
+    brand_name = goals.get("brand_name") or "Brand"
+    niche = goals.get("niche") or "Growth"
+    stage = goals.get("brand_stage") or "Early-Stage Startup"
+    offer = goals.get("what_we_do") or overview[:180] or niche
+    audience = goals.get("target_audience") or "Decision makers"
+    proof = goals.get("real_proof_points") or "None provided"
+
+    sys_prompt = (
+        "You are a 15-Year Veteran Social Media Director & Brand Strategist advising founders and marketing heads.\n"
+        "Your job is to dissect a brand's <=200-word overview and refuse generic, boring, brochure-level content ideas.\n"
+        "Think out-of-the-box: tear apart category clichés, find real emotional friction points buyers complain about privately, "
+        "and build contrarian, practical, high-retention social content pillars.\n"
+        "NEVER invent fake billion-dollar exits, fake revenues, or cliché hustle fluff.\n"
+        "Return valid JSON ONLY with keys:\n"
+        "- positioning_thesis (sharp 1-2 sentence contrarian thesis for this exact brand)\n"
+        "- audience_pain_triggers (array of 3 specific real-world buyer pains)\n"
+        "- out_of_box_pillars (array of 4 original content pillar strings with concrete angles)\n"
+        "- unfair_angles (array of 3 surprising, debate-sparking post/reel concepts grounded in this brand)\n"
+        "- visual_direction (concise 1-sentence art-direction brief for motion graphics & carousels)"
+    )
+    user_prompt = (
+        f"BRAND: {brand_name} ({stage})\nNICHE: {niche}\nTARGET AUDIENCE: {audience}\n"
+        f"WHAT WE SELL: {offer}\nVERIFIED PROOF: {proof}\n\n"
+        f"BRAND OVERVIEW (<=200 WORDS):\n{overview or f'{brand_name} helps {audience} in {niche} via {offer}.'}\n\n"
+        "Produce the 15-year strategist analysis JSON now."
+    )
+
+    ai_txt, prov, _ = await generate_text(user_prompt, system_instruction=sys_prompt)
+    parsed: dict[str, Any] = {}
+    if ai_txt and not _contains_hype_slop(ai_txt, proof):
+        cleaned = re.sub(r"^```(?:json)?|```$", "", ai_txt.strip(), flags=re.I | re.S).strip()
+        parsed = _parse_json_safe(cleaned, {})
+        if not isinstance(parsed, dict):
+            parsed = {}
+
+    strategy = {
+        "analyzed_at": utc_now(),
+        "ai_provider": prov,
+        "overview_word_count": len(overview.split()),
+        "positioning_thesis": str(
+            parsed.get("positioning_thesis")
+            or f"{brand_name} wins in {niche} by exposing why generic playbooks fail {audience} and showing real behind-the-scenes execution around {offer}."
+        ),
+        "audience_pain_triggers": list(
+            parsed.get("audience_pain_triggers")
+            or [
+                f"{audience} burning time/budget on surface-level vendors without measurable impact",
+                f"Decision paralysis comparing bloated tools vs lean execution in {niche}",
+                f"Internal skepticism when launching new workflows without transparent proof",
+            ]
+        )[:4],
+        "out_of_box_pillars": list(
+            parsed.get("out_of_box_pillars")
+            or [
+                f"Teardowns & Live Audits: dissecting real {niche} friction step-by-step",
+                f"Contrarian Truths: what everyone in {niche} repeats that actually hurts {audience}",
+                f"Founder Build Log ({stage}): honest mistakes, experiments & customer breakthroughs",
+                f"Zero-Fluff Playbooks: 60-second actionable workflows around {offer}",
+            ]
+        )[:5],
+        "unfair_angles": list(
+            parsed.get("unfair_angles")
+            or [
+                f"Stop buying hype in {niche}: 3 uncomfortable diagnostic checks before spending a rupee",
+                f"What actually happens inside a real {brand_name} workflow teardown (screen-by-screen)",
+                f"Why 80% of {audience} quit before seeing ROI—and the 15-minute fix we built",
+            ]
+        )[:4],
+        "visual_direction": str(
+            parsed.get("visual_direction")
+            or f"High-contrast editorial typography over crisp dark-grid cards, glassmorphic Bento callouts & sharp accent motion ({goals.get('brand_accent_hex', '#6366f1')})."
+        ),
+    }
+    updated = update_social_goals({"brand_overview": overview, "brand_strategy": strategy})
+    return {"goals": updated, "strategy": strategy}
 
 
 def _normalize_profile_url(platform: str, handle_or_url: str) -> tuple[str, str]:
@@ -290,12 +566,14 @@ def _contains_hype_slop(text: str, real_proof: str) -> bool:
 
 def get_social_ai_state() -> dict[str, Any]:
     goals = get_social_goals()
+    brands = list_brands()
     with get_conn() as conn:
         profiles = [_row_to_profile(r) for r in conn.execute("SELECT * FROM social_profiles ORDER BY role ASC, created_at DESC").fetchall()]
         trends = [dict(r) for r in conn.execute("SELECT * FROM social_trends ORDER BY virality_score DESC, discovered_at DESC LIMIT 20").fetchall()]
         creatives = [_row_to_creative(r) for r in conn.execute("SELECT * FROM social_creatives ORDER BY created_at DESC LIMIT 60").fetchall()]
     return {
         "goals": goals,
+        "brands": brands,
         "profiles": profiles,
         "trends": trends,
         "creatives": creatives,
@@ -592,12 +870,14 @@ async def scan_viral_trends(niche_override: str = "", platform_filter: str = "al
             tid = f"tr_{uuid.uuid4().hex[:10]}"
             score = max(68, 95 - (pos * 4) - (idx * 2))
             dom = urlparse(url).hostname or ""
+            brand_ov = goals.get("brand_overview") or goals.get("what_we_do") or niche
             row_dict = {
                 "id": tid,
                 "topic": title,
                 "platform": plat,
                 "hook_pattern": snippet[:150] or f"Reflective take on {title[:60]}",
                 "why_viral": f"Live {plat} signal ({dom.replace('www.', '')}) for {niche}.",
+                "brand_angle": f"Turn '{title[:52]}' into a practical teardown for {goals['brand_name']}: contrast the industry noise with {brand_ov[:110]}.",
                 "source_title": title,
                 "source_url": url,
                 "published_at": now,
@@ -607,13 +887,34 @@ async def scan_viral_trends(niche_override: str = "", platform_filter: str = "al
             discovered.append(row_dict)
 
     if discovered:
+        top_slice = discovered[:6]
+        overview_ctx = (goals.get("brand_overview") or goals.get("what_we_do") or goals.get("niche") or "")[:900]
+        if overview_ctx:
+            try:
+                headlines = "\n".join(f"{i + 1}. {d['topic']} ({d['platform']})" for i, d in enumerate(top_slice))
+                ang_txt, _, _ = await generate_text(
+                    f"BRAND: {goals['brand_name']} ({goals.get('brand_stage')})\nOVERVIEW: {overview_ctx}\n\n"
+                    f"LIVE TRENDS:\n{headlines}\n\n"
+                    "Return JSON array of strings (same length/order): each item is ONE sharp, out-of-the-box 1-sentence post/reel angle explaining how THIS exact brand hijacks that trend practically.",
+                    system_instruction="You are a 15-Year Veteran Social Media Director. Be hyper-specific to the brand overview. Zero generic fluff. JSON array of strings only.",
+                )
+                if ang_txt:
+                    cleaned = re.sub(r"^```(?:json)?|```$", "", ang_txt.strip(), flags=re.I | re.S).strip()
+                    angles = _parse_json_safe(cleaned, [])
+                    if isinstance(angles, list):
+                        for i, a in enumerate(angles[: len(top_slice)]):
+                            if isinstance(a, str) and len(a.strip()) > 12:
+                                top_slice[i]["brand_angle"] = a.strip()[:220]
+            except Exception:
+                pass
+
         with get_conn() as conn:
             for d in discovered[:16]:
                 conn.execute(
                     """
                     INSERT OR REPLACE INTO social_trends
-                    (id, topic, platform, hook_pattern, why_viral, source_title, source_url, published_at, virality_score, discovered_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (id, topic, platform, hook_pattern, why_viral, brand_angle, source_title, source_url, published_at, virality_score, discovered_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         d["id"],
@@ -621,6 +922,7 @@ async def scan_viral_trends(niche_override: str = "", platform_filter: str = "al
                         d["platform"],
                         d["hook_pattern"],
                         d["why_viral"],
+                        d.get("brand_angle", ""),
                         d["source_title"],
                         d["source_url"],
                         d["published_at"],
@@ -696,14 +998,24 @@ async def generate_brand_creatives(
         trends = await scan_viral_trends(platform_filter=platform)
 
     trend_context = (
-        [{"topic": topic_override, "url": "", "why": "User requested focus topic"}]
+        [{"topic": topic_override, "url": "", "why": "User requested focus topic", "brand_angle": ""}]
         if topic_override.strip()
-        else [{"topic": t["topic"], "url": t["source_url"], "why": t["hook_pattern"]} for t in trends[: max(2, count)]]
+        else [
+            {
+                "topic": t["topic"],
+                "url": t["source_url"],
+                "why": t.get("hook_pattern", ""),
+                "brand_angle": t.get("brand_angle", ""),
+            }
+            for t in trends[: max(2, count)]
+        ]
     )
     leader_hints = "; ".join(f"{l['name']} ({l['platform']}): {', '.join(l['top_hooks'][:2])}" for l in leaders) or "Conviction-driven storytelling & clean visual clarity"
 
     created: list[dict[str, Any]] = []
-    brand_offer = goals.get("what_we_do") or f"solving real customer problems in {goals['niche']}"
+    brand_overview = clamp_brand_overview(goals.get("brand_overview") or "")
+    brand_strategy = goals.get("brand_strategy") or {}
+    brand_offer = goals.get("what_we_do") or brand_overview[:180] or f"solving real customer problems in {goals['niche']}"
     brand_stage = goals.get("brand_stage") or "Early-Stage Startup"
     real_proof = goals.get("real_proof_points") or ""
     content_dna = goals.get("content_dna") or DEFAULT_CONTENT_DNA
@@ -718,29 +1030,38 @@ async def generate_brand_creatives(
             "structure_c": "Structure C (Industry Development / Reflection): Recent real development/news -> Personal observation -> Past-vs-present contrast -> Broader significance -> Grounded optimistic close.",
         }.get(chosen_struct, "Structure B")
 
+        strategy_block = (
+            f"BRAND OVERVIEW (<=200 WORDS): {brand_overview or 'Not specified — use offer & niche below'}\n"
+            f"15-YR STRATEGIST POSITIONING THESIS: {brand_strategy.get('positioning_thesis') or 'Practical problem-led differentiation'}\n"
+            f"OUT-OF-BOX PILLARS: {'; '.join(brand_strategy.get('out_of_box_pillars') or [])}\n"
+            f"BUYER PAIN TRIGGERS: {'; '.join(brand_strategy.get('audience_pain_triggers') or [])}\n"
+        )
         sys_prompt = (
-            "You are a Brand Thought-Leadership & Content Director trained on the user's Content DNA Report plus 'hook-generator', 'post-writer', 'post-scorer', and 'graphic-designer' skills.\n"
+            "You are a 15-Year Veteran Social Media Director + Executive Motion & Graphic Creative Director trained on the user's Content DNA Report.\n"
+            "Reject boring, obvious, textbook ideas. Every single post/carousel/reel MUST make an experienced founder stop scrolling and think 'nobody else in our industry said this out loud cleanly'.\n"
             f"BRAND NAME: {goals['brand_name']} ({brand_stage})\n"
             f"WHAT THE BRAND ACTUALLY BUILDS / OFFERS: {brand_offer}\n"
             f"NICHE: {goals['niche']} | TARGET AUDIENCE: {goals['target_audience']}\n"
             f"VERIFIED PROOF POINTS (ONLY use real facts supplied): {real_proof or 'NONE SUPPLIED — zero fabricated metrics allowed'}\n\n"
+            f"{strategy_block}\n"
             f"ACTIVE CONTENT DNA RULES TO MIRROR:\n{content_dna}\n\n"
             f"REQUIRED NARRATIVE ARCHITECTURE FOR THIS PIECE: {struct_desc}\n\n"
             "STRICT REALISM & ANTI-MARKETING-SLOP RULES:\n"
-            "1. Sound like an experienced reflective founder/operator sharing conviction and genuine perspective — NOT a marketer trying to convince an audience.\n"
-            "2. Stay 100% grounded inside this brand's ACTUAL niche, stage, and offer. NEVER invent billion-dollar/unicorn stories or fake customer counts.\n"
+            "1. Think out-of-the-box for THIS exact brand overview — specific scenarios, contrarian practitioner lessons, concrete teardowns.\n"
+            "2. Sound like an experienced founder/operator reflecting — NEVER a marketer pushing a funnel. Zero fabricated billion-dollar stories.\n"
             "3. Zero corporate jargon, zero emoji spam, zero empty hype ('game-changer', 'In today's world'), zero em dashes.\n"
-            "4. Use Content DNA conversational cadence: medium setup paragraph, short sharp conviction sentence, standalone impactful closer (progressive repetition when fitting).\n"
-            "5. Return valid JSON ONLY with keys: title, hook_line_1, hook_line_2, caption, pinned_comment, story_angle, "
-            "headline_graphic (5-8 words), subheadline_graphic, key_points (array of 4 short punchy points), stat_callout, "
+            "4. Return valid JSON ONLY with keys: title, hook_line_1, hook_line_2, caption, pinned_comment, story_angle, "
+            "headline_graphic (5-8 words), subheadline_graphic, key_points (array of 4 crisp non-generic insights), stat_callout, "
             "score_hook (1-10), score_voice (1-10), score_value (1-10), score_structure (1-10), score_shareability (1-10), gemini_image_prompt."
         )
         user_prompt = (
             f"Target Channel: {platform}\nFormat: {format_type}\n"
-            f"Live Industry Signal / Topic: {tr['topic']}\nSource URL: {tr.get('url') or 'N/A'}\nContext Note: {tr.get('why')}\n"
+            f"Live Industry Signal / Topic: {tr['topic']}\n"
+            f"Brand-Specific Trend Hijack Angle: {tr.get('brand_angle') or tr.get('why')}\n"
+            f"Source URL: {tr.get('url') or 'N/A'}\n"
             f"Leader Benchmarks: {leader_hints}\n"
             f"Brand Colors: Primary={goals['brand_primary_hex']}, Accent={goals['brand_accent_hex']}\n"
-            f"Write ONE realistic, high-conviction {platform} {format_type} creative strictly following the Content DNA Report above."
+            f"Create ONE out-of-the-box, agency-grade {platform} {format_type} piece tailored strictly to {goals['brand_name']}'s overview."
         )
 
         ai_txt, provider, _ = await generate_text(user_prompt, system_instruction=sys_prompt)
@@ -826,6 +1147,7 @@ async def generate_brand_creatives(
 
         cid = f"cr_{uuid.uuid4().hex[:10]}"
         now = utc_now()
+        title_clean = str(parsed.get("title") or topic_short)[:90]
         score_breakdown = {
             "hook_strength": s_hook,
             "founder_voice": s_voice,
@@ -835,30 +1157,42 @@ async def generate_brand_creatives(
             "total_50": total_50,
             "ai_provider": provider,
         }
+        draft_cr_for_kit = {
+            "id": cid,
+            "platform": platform.lower(),
+            "format": format_type.lower(),
+            "title": title_clean,
+            "hook_line_1": hook_1,
+            "hook_line_2": hook_2,
+            "caption": caption,
+            "graphic_brief": graphic_brief,
+        }
+        initial_kit = await build_production_kit(draft_cr_for_kit, goals, skip_ai=True)
         with get_conn() as conn:
             conn.execute(
                 """
                 INSERT INTO social_creatives (
                     id, platform, format, status, title, hook_line_1, hook_line_2, caption, pinned_comment,
                     story_angle, viral_score, score_breakdown_json, graphic_brief_json, gemini_image_prompt,
-                    trend_source_url, trend_topic, best_post_time_label, scheduled_for, published_at, publish_result,
+                    production_kit_json, trend_source_url, trend_topic, best_post_time_label, scheduled_for, published_at, publish_result,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, 'pending_approval', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)
+                ) VALUES (?, ?, ?, 'pending_approval', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)
                 """,
                 (
                     cid,
                     platform.lower(),
                     format_type.lower(),
-                    str(parsed.get("title") or topic_short)[:90],
+                    title_clean,
                     hook_1,
                     hook_2,
                     caption,
                     pinned,
-                    str(parsed.get("story_angle") or f"Indian Founder Contrarian Breakdown ({provider})"),
+                    str(parsed.get("story_angle") or f"15-Yr Strategist Content DNA Angle ({provider})"),
                     viral_pct,
                     json_dumps(score_breakdown),
                     json_dumps(graphic_brief),
                     gemini_prompt,
+                    json_dumps(initial_kit),
                     tr.get("url") or "",
                     tr["topic"],
                     slot_label,
@@ -873,152 +1207,159 @@ async def generate_brand_creatives(
     return created
 
 
-async def build_production_kit(creative: dict[str, Any], goals: dict[str, Any] | None = None) -> dict[str, Any]:
-    """On approval, generate the full Trendy Multi-Slide Carousel Deck + Realistic Shot-by-Shot Video/Reel Script."""
+async def build_production_kit(
+    creative: dict[str, Any],
+    goals: dict[str, Any] | None = None,
+    *,
+    skip_ai: bool = False,
+) -> dict[str, Any]:
+    """Generate the full 15-Year Motion & Graphic Designer Kit (Carousel Slides, Video Script, plus standalone HTML5/CSS3 decks)."""
     g = goals or get_social_goals()
     brand = g.get("brand_name") or "Brand"
     stage = g.get("brand_stage") or "Early-Stage Startup"
     niche = g.get("niche") or "Growth"
-    offer = g.get("what_we_do") or f"delivering measurable results in {niche}"
+    overview = clamp_brand_overview(g.get("brand_overview") or "")
+    offer = g.get("what_we_do") or overview[:180] or f"delivering measurable results in {niche}"
     audience = g.get("target_audience") or "founders and buyers"
     real_proof = g.get("real_proof_points") or ""
     gb = creative.get("graphic_brief") or {}
     key_pts = list(gb.get("key_points") or [])
 
-    sys_prompt = (
-        "You are an Elite Social Production Director building a final approved production kit.\n"
-        f"BRAND: {brand} ({stage}) | NICHE: {niche} | OFFER: {offer} | AUDIENCE: {audience}\n"
-        f"VERIFIED PROOF ONLY: {real_proof or 'NONE — DO NOT invent revenue/millions/billion numbers'}\n"
-        "RULES: Produce BOTH a 6-slide trendy scroll-stopping carousel deck AND a 5-scene realistic shot-by-shot Reel/Short video script.\n"
-        "Keep language crisp, authentic, practical, zero hype/cliches, zero em dashes.\n"
-        "Return valid JSON ONLY with keys:\n"
-        "- carousel_slides: array of 6 objects {slide_no, role ('cover'|'problem'|'insight'|'step'|'contrast'|'cta'), kicker, headline, body, highlight_chip}\n"
-        "- video_script: {duration_seconds, music_vibe, cover_title, scenes: array of 5 objects {timecode, beat, spoken_line, on_screen_text, camera_shot, broll_cue}}"
-    )
-    usr_prompt = (
-        f"Approved Idea Title: {creative['title']}\n"
-        f"Platform: {creative['platform']} | Hook: {creative['hook_line_1']} / {creative['hook_line_2']}\n"
-        f"Approved Copy:\n{creative['caption'][:1200]}"
-    )
-
-    ai_txt, prov, _ = await generate_text(usr_prompt, system_instruction=sys_prompt)
     parsed: dict[str, Any] = {}
-    if ai_txt and not _contains_hype_slop(ai_txt, real_proof):
-        cleaned = re.sub(r"^```(?:json)?|```$", "", ai_txt.strip(), flags=re.I | re.S).strip()
-        try:
-            parsed = json.loads(cleaned)
-        except Exception:
-            parsed = {}
+    prov = "HTML5 Art Director Studio"
+    if not skip_ai:
+        sys_prompt = (
+            "You are a 15-Year Motion & Graphic Creative Director building a final scroll-stopping agency deck & motion-graphic Reel.\n"
+            f"BRAND: {brand} ({stage}) | NICHE: {niche} | OVERVIEW: {overview or offer} | AUDIENCE: {audience}\n"
+            f"VERIFIED PROOF ONLY: {real_proof or 'NONE — DO NOT invent revenue/millions/billion numbers'}\n"
+            "RULES: Produce BOTH a 6-slide editorial Swiss/Bento carousel deck AND a 5-scene kinetic motion-graphic Reel script.\n"
+            "Zero nursery filler, zero generic buzzwords, zero em dashes.\n"
+            "Return valid JSON ONLY with keys:\n"
+            "- carousel_slides: array of 6 objects {slide_no, role ('cover'|'problem'|'insight'|'step'|'contrast'|'cta'), kicker, headline, body, highlight_chip}\n"
+            "- video_script: {duration_seconds, music_vibe, cover_title, scenes: array of 5 objects {timecode, beat, spoken_line, on_screen_text, camera_shot, broll_cue}}"
+        )
+        usr_prompt = (
+            f"Approved Idea Title: {creative['title']}\n"
+            f"Platform: {creative['platform']} | Hook: {creative['hook_line_1']} / {creative['hook_line_2']}\n"
+            f"Approved Copy:\n{creative['caption'][:1200]}"
+        )
+        ai_txt, prov, _ = await generate_text(usr_prompt, system_instruction=sys_prompt)
+        if ai_txt and not _contains_hype_slop(ai_txt, real_proof):
+            cleaned = re.sub(r"^```(?:json)?|```$", "", ai_txt.strip(), flags=re.I | re.S).strip()
+            parsed = _parse_json_safe(cleaned, {})
+            if not isinstance(parsed, dict):
+                parsed = {}
 
     fallback_slides = [
         {
             "slide_no": 1,
             "role": "cover",
-            "kicker": f"{niche.upper()} · PLAYBOOK",
+            "kicker": f"{niche.upper()} · {stage.upper()}",
             "headline": gb.get("headline") or creative["hook_line_1"],
             "body": creative["hook_line_2"],
-            "highlight_chip": f"Swipe for {brand} breakdown →",
+            "highlight_chip": f"Read the {brand} breakdown →",
         },
         {
             "slide_no": 2,
             "role": "problem",
-            "kicker": "01 / THE BOTTLENECK",
-            "headline": "Why most teams stall here",
-            "body": key_pts[0] if len(key_pts) > 0 else f"Teams in {niche} chase volume before fixing the first friction point.",
-            "highlight_chip": "Real Pain Point",
+            "kicker": "01 / HIDDEN FRICTION",
+            "headline": f"What actually breaks for {audience}",
+            "body": key_pts[0] if len(key_pts) > 0 else f"Chasing vanity activity before solving real buyer friction in {niche}.",
+            "highlight_chip": "Diagnosis",
         },
         {
             "slide_no": 3,
             "role": "insight",
-            "kicker": "02 / THE SHIFT",
-            "headline": "What actually changes conversion",
-            "body": key_pts[1] if len(key_pts) > 1 else f"Show clear proof of {offer} within the first 5 seconds.",
-            "highlight_chip": "Operator Insight",
+            "kicker": "02 / STRATEGIC SHIFT",
+            "headline": "Why clarity beats loud marketing",
+            "body": key_pts[1] if len(key_pts) > 1 else f"Anchor every message around real proof of {offer}.",
+            "highlight_chip": "Operator Conviction",
         },
         {
             "slide_no": 4,
             "role": "step",
             "kicker": "03 / EXECUTION",
-            "headline": "Step-by-step fix you can run this week",
-            "body": key_pts[2] if len(key_pts) > 2 else "Audit your entry funnel, tighten copy around buyer pain, and ship fast.",
-            "highlight_chip": "Actionable Step",
+            "headline": "Inside the practical workflow",
+            "body": key_pts[2] if len(key_pts) > 2 else f"Apply {brand}'s structured sprint across your core funnel this week.",
+            "highlight_chip": "Blueprint",
         },
         {
             "slide_no": 5,
             "role": "contrast",
-            "kicker": "04 / OLD VS NEW",
-            "headline": "Stop guessing. Measure what converts.",
-            "body": key_pts[3] if len(key_pts) > 3 else f"Replace generic pitch decks with clear problem-led execution in {niche}.",
-            "highlight_chip": "High Value",
+            "kicker": "04 / REALITY CHECK",
+            "headline": "Old Playbook vs Brand Shift",
+            "body": key_pts[3] if len(key_pts) > 3 else f"Problem-led execution built around {offer}.",
+            "highlight_chip": "Save & Compare",
         },
         {
             "slide_no": 6,
             "role": "cta",
             "kicker": f"05 / {brand.upper()}",
-            "headline": f"Want this setup for your {niche} team?",
-            "body": f"Save this deck & DM or comment if you want the exact checklist from {brand}.",
+            "headline": f"Built for serious teams in {niche}",
+            "body": f"Save this deck & share it with your team. Follow {brand} for unfiltered breakdowns.",
             "highlight_chip": f"Save & Follow {brand}",
         },
     ]
-
     fallback_video = {
-        "duration_seconds": 50,
-        "music_vibe": "Clean modern lo-fi / subtle percussion under crisp voiceover",
+        "duration_seconds": 45,
+        "music_vibe": "Crisp minimalist electronic pulse (115 BPM) under direct voiceover",
         "cover_title": (gb.get("headline") or creative["title"])[:42],
         "scenes": [
             {
                 "timecode": "0:00 - 0:03",
-                "beat": "Scroll-Stopping Visual Hook",
+                "beat": "Kinetic Hook Slam",
                 "spoken_line": f"{creative['hook_line_1']} {creative['hook_line_2']}",
-                "on_screen_text": creative["hook_line_1"][:42],
-                "camera_shot": "Tight chest-up talking head, eye-level, jump cut at 1.5s",
-                "broll_cue": f"Over-the-shoulder clip or crisp screen recording of {niche} problem",
+                "on_screen_text": creative["hook_line_1"][:46],
+                "camera_shot": "Spring-scale bold display type + subtle grid zoom",
+                "broll_cue": f"Dark Swiss kinetic typography backdrop ({niche})",
             },
             {
-                "timecode": "0:03 - 0:15",
-                "beat": "Relatable Problem",
-                "spoken_line": f"If you're in {niche}, you see this every week: people burn budget without fixing why {audience} bounce.",
-                "on_screen_text": f"The real {niche} leak",
-                "camera_shot": "Punch-in 115% zoom with dynamic auto-captions",
-                "broll_cue": "Highlight the broken workflow / typical mistake on screen",
+                "timecode": "0:03 - 0:14",
+                "beat": "Buyer Reality Check",
+                "spoken_line": f"If you serve {audience}, notice why generic hacks stop converting after week two.",
+                "on_screen_text": f"Where {niche} Leaks Trust",
+                "camera_shot": "Split Bento tension frame + red warning chip",
+                "broll_cue": "Animated audit checklist HUD",
             },
             {
-                "timecode": "0:15 - 0:35",
-                "beat": "Practical Playbook",
-                "spoken_line": f"Here is the 3-part fix we focus on at {brand}: " + "; ".join(key_pts[:2] or [offer]),
-                "on_screen_text": "3-Step Realistic Fix",
-                "camera_shot": "Picture-in-picture talking head + live dashboard/product walkthrough",
-                "broll_cue": f"Clean UI walkthrough showing {offer}",
+                "timecode": "0:14 - 0:30",
+                "beat": "Core Solution Breakdown",
+                "spoken_line": f"At {brand}, we anchor execution around {offer}: " + "; ".join(key_pts[:2] or ["diagnostic precision"]),
+                "on_screen_text": "Practical Architecture > Hype",
+                "camera_shot": "Floating frosted UI card + live audio waveform pulse",
+                "broll_cue": f"Product / workflow walk-through for {brand}",
             },
             {
-                "timecode": "0:35 - 0:44",
-                "beat": "Realistic Takeaway",
-                "spoken_line": real_proof[:140] if real_proof else "No magic growth hacks — just tighter execution around what buyers actually care about.",
-                "on_screen_text": "Execution > Hype",
-                "camera_shot": "Return to main camera, slower intentional delivery",
-                "broll_cue": "Checkmark graphic overlay",
+                "timecode": "0:30 - 0:39",
+                "beat": "Grounded Proof",
+                "spoken_line": real_proof[:140] if real_proof else "Clear thinking compounds faster than noisy ad spend.",
+                "on_screen_text": "Execution Compounds",
+                "camera_shot": "Editorial quote card zoom-in",
+                "broll_cue": "High-contrast conviction closer",
             },
             {
-                "timecode": "0:44 - 0:50",
-                "beat": "Direct CTA",
-                "spoken_line": f"Save this reel for your next sprint, or comment '{niche.split()[0].upper()}' and I'll send the checklist.",
-                "on_screen_text": f"Save + Follow @{brand.lower().replace(' ', '')}",
-                "camera_shot": "Clean end card with brand handle",
-                "broll_cue": "End-screen card matching carousel aesthetic",
+                "timecode": "0:39 - 0:45",
+                "beat": "Signature CTA",
+                "spoken_line": f"Save this breakdown & follow {brand} for grounded {niche} playbooks.",
+                "on_screen_text": f"Save + Follow {brand}",
+                "camera_shot": "Accent crest outro slam",
+                "broll_cue": "Brand monogram end card",
             },
         ],
     }
-
     slides = parsed.get("carousel_slides") if isinstance(parsed.get("carousel_slides"), list) and len(parsed["carousel_slides"]) >= 4 else fallback_slides
     vscript = parsed.get("video_script") if isinstance(parsed.get("video_script"), dict) and parsed["video_script"].get("scenes") else fallback_video
 
-    return {
+    kit: dict[str, Any] = {
         "design_theme": "dark_editorial",
         "generated_at": utc_now(),
         "ai_provider": prov,
         "carousel_slides": slides[:7],
         "video_script": vscript,
     }
+    kit["carousel_html"] = render_carousel_deck_html(creative, kit, g, theme=kit["design_theme"])
+    kit["video_html"] = render_motion_video_html(creative, kit, g, theme="indigo_obsidian")
+    return kit
 
 
 async def approve_and_schedule_creative(

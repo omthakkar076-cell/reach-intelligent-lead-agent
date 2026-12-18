@@ -54,18 +54,24 @@ from .outreach import (
 )
 from .reach_runner import ALLOWED_CHANNELS, build_channel_command, run_agent_reach
 from .research_engine import execute_research_task, subscribe_task, unsubscribe_task
+from .creative_renderer import render_carousel_deck_html, render_motion_video_html
 from .social_ai import (
+    analyze_brand_strategy,
     analyze_social_accounts,
     approve_and_schedule_creative,
+    delete_brand,
     delete_creative,
     delete_social_profile,
     discover_market_leaders,
     generate_brand_creatives,
     get_social_ai_state,
     get_social_goals,
+    list_brands,
     run_autopilot_cycle,
     scan_viral_trends,
+    switch_active_brand,
     update_social_goals,
+    upsert_brand,
     upsert_social_profile,
 )
 
@@ -1084,6 +1090,64 @@ async def social_ai_delete_creative_route(creative_id: str) -> dict[str, Any]:
 @app.post("/api/social-ai/autopilot-tick")
 async def social_ai_autopilot_tick_route(force: bool = Query(default=True)) -> dict[str, Any]:
     return await run_autopilot_cycle(force=force)
+
+
+@app.get("/api/social-ai/brands")
+async def social_ai_list_brands_route() -> dict[str, Any]:
+    return {"brands": list_brands()}
+
+
+@app.post("/api/social-ai/brands")
+async def social_ai_upsert_brand_route(request: Request) -> dict[str, Any]:
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Invalid brand payload.")
+    brand = upsert_brand(body, activate=bool(body.get("activate", True)))
+    return {"brand": brand, "goals": get_social_goals(), "brands": list_brands()}
+
+
+@app.post("/api/social-ai/brands/{brand_id}/activate")
+async def social_ai_activate_brand_route(brand_id: str) -> dict[str, Any]:
+    try:
+        goals = switch_active_brand(brand_id)
+        return {"goals": goals, "brands": list_brands()}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.delete("/api/social-ai/brands/{brand_id}")
+async def social_ai_delete_brand_route(brand_id: str) -> dict[str, Any]:
+    try:
+        delete_brand(brand_id)
+        return {"ok": True, "goals": get_social_goals(), "brands": list_brands()}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/social-ai/brands/analyze")
+async def social_ai_analyze_brand_route(request: Request) -> dict[str, Any]:
+    body = await request.json()
+    if not isinstance(body, dict):
+        body = {}
+    return await analyze_brand_strategy(
+        brand_id=body.get("brand_id"),
+        brand_overview_override=body.get("brand_overview"),
+    )
+
+
+@app.post("/api/social-ai/creatives/render-html")
+async def social_ai_render_html_route(request: Request) -> dict[str, Any]:
+    body = await request.json()
+    cr = body.get("creative") if isinstance(body, dict) else None
+    if not isinstance(cr, dict):
+        raise HTTPException(status_code=400, detail="Missing creative payload.")
+    goals = get_social_goals()
+    kit = cr.get("production_kit") or {}
+    theme = str(body.get("theme") or kit.get("design_theme") or "dark_editorial")
+    return {
+        "carousel_html": render_carousel_deck_html(cr, kit, goals, theme=theme),
+        "video_html": render_motion_video_html(cr, kit, goals, theme=theme),
+    }
 
 
 class MetaOAuthConfigRequest(BaseModel):

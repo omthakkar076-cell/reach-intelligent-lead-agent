@@ -335,10 +335,41 @@ export interface OutreachStatusResponse {
   whatsapp: OutreachChannelStatus;
 }
 
+export interface BrandStrategy {
+  analyzed_at?: string;
+  ai_provider?: string;
+  overview_word_count?: number;
+  positioning_thesis?: string;
+  audience_pain_triggers?: string[];
+  out_of_box_pillars?: string[];
+  unfair_angles?: string[];
+  visual_direction?: string;
+}
+
+export interface SocialBrand {
+  id: string;
+  brand_name: string;
+  niche: string;
+  brand_stage?: string;
+  brand_overview?: string;
+  what_we_do?: string;
+  real_proof_points?: string;
+  content_dna?: string;
+  target_audience: string;
+  voice_persona: string;
+  brand_primary_hex: string;
+  brand_accent_hex: string;
+  brand_strategy?: BrandStrategy;
+  is_active?: boolean;
+}
+
 export interface SocialGoals {
   brand_name: string;
   niche: string;
   brand_stage?: string;
+  brand_overview?: string;
+  brand_strategy?: BrandStrategy;
+  active_brand_id?: string;
   what_we_do?: string;
   real_proof_points?: string;
   content_dna?: string;
@@ -388,6 +419,7 @@ export interface SocialTrend {
   platform: string;
   hook_pattern: string;
   why_viral: string;
+  brand_angle?: string;
   source_title: string;
   source_url: string;
   published_at: string;
@@ -429,9 +461,11 @@ export interface SocialCreative {
   };
   gemini_image_prompt: string;
   production_kit?: {
-    design_theme?: "dark_editorial" | "glass_indigo" | "warm_editorial";
+    design_theme?: "dark_editorial" | "indigo_obsidian" | "warm_editorial" | "emerald_terminal";
     generated_at?: string;
     ai_provider?: string;
+    carousel_html?: string;
+    video_html?: string;
     carousel_slides?: Array<{
       slide_no: number;
       role: string;
@@ -467,6 +501,7 @@ export interface SocialCreative {
 export interface SocialAiState {
   runtime?: string;
   goals: SocialGoals;
+  brands?: SocialBrand[];
   profiles: SocialProfile[];
   trends: SocialTrend[];
   creatives: SocialCreative[];

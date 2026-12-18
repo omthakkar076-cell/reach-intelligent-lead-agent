@@ -159,6 +159,9 @@ def init_db() -> None:
                     what_we_do TEXT NOT NULL DEFAULT '',
                     real_proof_points TEXT NOT NULL DEFAULT '',
                     content_dna TEXT NOT NULL DEFAULT '',
+                    brand_overview TEXT NOT NULL DEFAULT '',
+                    brand_strategy_json TEXT NOT NULL DEFAULT '{}',
+                    active_brand_id TEXT NOT NULL DEFAULT 'brand_default',
                     target_audience TEXT NOT NULL,
                     voice_persona TEXT NOT NULL,
                     brand_primary_hex TEXT NOT NULL,
@@ -186,6 +189,7 @@ def init_db() -> None:
                     platform TEXT NOT NULL,
                     hook_pattern TEXT,
                     why_viral TEXT,
+                    brand_angle TEXT NOT NULL DEFAULT '',
                     source_title TEXT,
                     source_url TEXT,
                     published_at TEXT,
@@ -252,6 +256,24 @@ def init_db() -> None:
                     created_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS social_brands (
+                    id TEXT PRIMARY KEY,
+                    brand_name TEXT NOT NULL,
+                    niche TEXT NOT NULL,
+                    brand_stage TEXT NOT NULL DEFAULT 'Early-Stage Startup',
+                    brand_overview TEXT NOT NULL DEFAULT '',
+                    what_we_do TEXT NOT NULL DEFAULT '',
+                    real_proof_points TEXT NOT NULL DEFAULT '',
+                    content_dna TEXT NOT NULL DEFAULT '',
+                    target_audience TEXT NOT NULL,
+                    voice_persona TEXT NOT NULL,
+                    brand_primary_hex TEXT NOT NULL,
+                    brand_accent_hex TEXT NOT NULL,
+                    brand_strategy_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS scraped_lead_history (
                     lead_key TEXT PRIMARY KEY,
                     domain TEXT NOT NULL,
@@ -269,6 +291,10 @@ def init_db() -> None:
                 "ALTER TABLE social_goals ADD COLUMN what_we_do TEXT NOT NULL DEFAULT ''",
                 "ALTER TABLE social_goals ADD COLUMN real_proof_points TEXT NOT NULL DEFAULT ''",
                 "ALTER TABLE social_goals ADD COLUMN content_dna TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE social_goals ADD COLUMN brand_overview TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE social_goals ADD COLUMN brand_strategy_json TEXT NOT NULL DEFAULT '{}'",
+                "ALTER TABLE social_goals ADD COLUMN active_brand_id TEXT NOT NULL DEFAULT 'brand_default'",
+                "ALTER TABLE social_trends ADD COLUMN brand_angle TEXT NOT NULL DEFAULT ''",
                 "ALTER TABLE social_creatives ADD COLUMN production_kit_json TEXT NOT NULL DEFAULT '{}'",
             ):
                 try:

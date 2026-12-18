@@ -1,6 +1,7 @@
 import type {
   AppSettings,
   ChannelInfo,
+  BrandStrategy,
   InstagramOAuthStatus,
   LeadAccuracyMode,
   LeadCandidate,
@@ -19,6 +20,7 @@ import type {
   SavedLeadReport,
   ScrapedLead,
   SocialAiState,
+  SocialBrand,
   SocialCreative,
   SocialGoals,
   SocialProfile,
@@ -606,10 +608,114 @@ export const api = {
     if (res.runtime === "vercel-cloud") runtimeMode = "vercel-cloud";
     if (runtimeMode === "vercel-cloud") {
       const local = readCloudSocial();
-      if (local) return local;
-      writeCloudSocial(res);
+      if (local) {
+        const mergedGoals = { ...res.goals, ...local.goals };
+        const syncedBrands = local.brands?.length
+          ? local.brands
+          : [{ ...mergedGoals, id: mergedGoals.active_brand_id || "brand_default", is_active: true }];
+        return { ...local, goals: mergedGoals, brands: syncedBrands };
+      }
+      const seeded: SocialAiState = {
+        ...res,
+        brands: [{ ...res.goals, id: res.goals.active_brand_id || "brand_default", is_active: true }],
+      };
+      writeCloudSocial(seeded);
+      return seeded;
     }
     return res;
+  },
+
+  upsertSocialBrand: async (payload: Partial<SocialBrand> & { activate?: boolean }): Promise<{ brand: SocialBrand; goals: SocialGoals; brands: SocialBrand[] }> => {
+    if (runtimeMode === "vercel-cloud") {
+      const cur = await api.getSocialAiState();
+      const bid = payload.id || `brand_${Date.now().toString(36)}`;
+      const existing = (cur.brands || []).find((b) => b.id === bid);
+      const brand: SocialBrand = {
+        id: bid,
+        brand_name: payload.brand_name || existing?.brand_name || "New Brand",
+        niche: payload.niche || existing?.niche || cur.goals.niche,
+        brand_stage: payload.brand_stage || existing?.brand_stage || "Early-Stage Startup",
+        brand_overview: payload.brand_overview ?? existing?.brand_overview ?? "",
+        what_we_do: payload.what_we_do ?? existing?.what_we_do ?? "",
+        real_proof_points: payload.real_proof_points ?? existing?.real_proof_points ?? "",
+        content_dna: payload.content_dna || existing?.content_dna || cur.goals.content_dna,
+        target_audience: payload.target_audience || existing?.target_audience || cur.goals.target_audience,
+        voice_persona: payload.voice_persona || existing?.voice_persona || cur.goals.voice_persona,
+        brand_primary_hex: payload.brand_primary_hex || existing?.brand_primary_hex || "#0f172a",
+        brand_accent_hex: payload.brand_accent_hex || existing?.brand_accent_hex || "#6366f1",
+        brand_strategy: payload.brand_strategy || existing?.brand_strategy || {},
+        is_active: payload.activate !== false,
+      };
+      const otherBrands = (cur.brands || []).filter((b) => b.id !== bid).map((b) => ({ ...b, is_active: payload.activate === false ? b.is_active : false }));
+      const nextBrands = [brand, ...otherBrands];
+      const nextGoals: SocialGoals = payload.activate === false ? cur.goals : { ...cur.goals, ...brand, active_brand_id: bid };
+      writeCloudSocial({ ...cur, goals: nextGoals, brands: nextBrands });
+      return { brand, goals: nextGoals, brands: nextBrands };
+    }
+    return request<{ brand: SocialBrand; goals: SocialGoals; brands: SocialBrand[] }>("/api/social-ai/brands", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  activateSocialBrand: async (brandId: string): Promise<{ goals: SocialGoals; brands: SocialBrand[] }> => {
+    if (runtimeMode === "vercel-cloud") {
+      const cur = await api.getSocialAiState();
+      const target = (cur.brands || []).find((b) => b.id === brandId);
+      if (!target) throw new Error("Brand not found.");
+      const nextBrands = (cur.brands || []).map((b) => ({ ...b, is_active: b.id === brandId }));
+      const nextGoals: SocialGoals = { ...cur.goals, ...target, active_brand_id: target.id };
+      writeCloudSocial({ ...cur, goals: nextGoals, brands: nextBrands });
+      return { goals: nextGoals, brands: nextBrands };
+    }
+    return request<{ goals: SocialGoals; brands: SocialBrand[] }>(`/api/social-ai/brands/${encodeURIComponent(brandId)}/activate`, {
+      method: "POST",
+    });
+  },
+
+  deleteSocialBrand: async (brandId: string): Promise<{ ok: boolean; goals: SocialGoals; brands: SocialBrand[] }> => {
+    if (runtimeMode === "vercel-cloud") {
+      const cur = await api.getSocialAiState();
+      const rem = (cur.brands || []).filter((b) => b.id !== brandId);
+      if (!rem.length) throw new Error("Keep at least one brand profile.");
+      const active = rem[0];
+      const nextBrands = rem.map((b, i) => ({ ...b, is_active: i === 0 }));
+      const nextGoals: SocialGoals = { ...cur.goals, ...active, active_brand_id: active.id };
+      writeCloudSocial({ ...cur, goals: nextGoals, brands: nextBrands });
+      return { ok: true, goals: nextGoals, brands: nextBrands };
+    }
+    return request<{ ok: boolean; goals: SocialGoals; brands: SocialBrand[] }>(`/api/social-ai/brands/${encodeURIComponent(brandId)}`, {
+      method: "DELETE",
+    });
+  },
+
+  analyzeSocialBrand: async (payload?: { brand_id?: string; brand_overview?: string }): Promise<{ goals: SocialGoals; strategy: BrandStrategy }> => {
+    if (runtimeMode === "vercel-cloud") {
+      const cur = await api.getSocialAiState();
+      const res = await request<{ goals: SocialGoals; strategy: BrandStrategy }>("/api/social-ai/brands/analyze", {
+        method: "POST",
+        body: JSON.stringify({ ...payload, goals: cur.goals }),
+      });
+      const bid = cur.goals.active_brand_id || "brand_default";
+      const nextGoals: SocialGoals = { ...cur.goals, ...res.goals, brand_strategy: res.strategy };
+      const nextBrands = (cur.brands || []).map((b) =>
+        b.id === bid ? { ...b, brand_overview: nextGoals.brand_overview, brand_strategy: res.strategy } : b
+      );
+      writeCloudSocial({ ...cur, goals: nextGoals, brands: nextBrands });
+      return { goals: nextGoals, strategy: res.strategy };
+    }
+    return request<{ goals: SocialGoals; strategy: BrandStrategy }>("/api/social-ai/brands/analyze", {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+    });
+  },
+
+  renderCreativeHtml: async (creative: SocialCreative, theme?: string): Promise<{ carousel_html: string; video_html: string }> => {
+    const cur = runtimeMode === "vercel-cloud" ? readCloudSocial() : null;
+    return request<{ carousel_html: string; video_html: string }>("/api/social-ai/creatives/render-html", {
+      method: "POST",
+      body: JSON.stringify({ creative, theme, goals: cur?.goals }),
+    });
   },
 
   updateSocialGoals: async (patch: Partial<SocialGoals> & { linkedin_access_token?: string; instagram_access_token?: string }) => {
@@ -717,9 +823,10 @@ export const api = {
   },
 
   scanSocialTrends: async (niche?: string, platform: "all" | "linkedin" | "instagram" | "youtube" | "x" = "all") => {
+    const curGoals = runtimeMode === "vercel-cloud" ? readCloudSocial()?.goals : undefined;
     const res = await request<{ trends: SocialTrend[]; count: number }>("/api/social-ai/trends/scan", {
       method: "POST",
-      body: JSON.stringify({ niche: niche || "", platform }),
+      body: JSON.stringify({ niche: niche || "", platform, goals: curGoals }),
     });
     if (runtimeMode === "vercel-cloud") {
       const cur = readCloudSocial();

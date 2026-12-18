@@ -1760,6 +1760,84 @@ async function synthesizeCloud(cfg, query, mode, items, channelRuns, limitations
   };
 }
 
+function escHtml(v) {
+  return String(v || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function safeHexColor(val, fallback) {
+  const s = String(val || "").trim();
+  return /^#[0-9a-fA-F]{6}$/.test(s) ? s : fallback;
+}
+
+function htmlThemeTokens(theme, primaryHex, accentHex) {
+  const t = String(theme || "dark_editorial").toLowerCase();
+  const p = safeHexColor(primaryHex, "#070709");
+  const a = safeHexColor(accentHex, "#6366f1");
+  if (t === "warm_editorial") {
+    return { bg: "#faf6ef", bg2: "#efe7da", surface: "rgba(255,255,255,0.82)", text: "#18181b", muted: "#52525b", accent: "#c2410c", accentSoft: "rgba(194,65,12,0.12)", border: "rgba(24,24,27,0.12)", grid: "rgba(24,24,27,0.05)", badgeText: "#9a3412" };
+  }
+  if (t === "emerald_terminal") {
+    return { bg: "#03120e", bg2: "#072019", surface: "rgba(6,78,59,0.22)", text: "#ecfdf5", muted: "#a7f3d0", accent: "#10b981", accentSoft: "rgba(16,185,129,0.16)", border: "rgba(16,185,129,0.28)", grid: "rgba(16,185,129,0.07)", badgeText: "#6ee7b7" };
+  }
+  if (t === "indigo_obsidian") {
+    return { bg: "#0b0d1f", bg2: "#131735", surface: "rgba(255,255,255,0.05)", text: "#f8fafc", muted: "#cbd5e1", accent: a, accentSoft: "rgba(99,102,241,0.18)", border: "rgba(129,140,248,0.25)", grid: "rgba(255,255,255,0.05)", badgeText: "#c7d2fe" };
+  }
+  return { bg: p === "#0f172a" ? "#070709" : p, bg2: "#111116", surface: "rgba(255,255,255,0.045)", text: "#fafafa", muted: "#a1a1aa", accent: a, accentSoft: "rgba(99,102,241,0.16)", border: "rgba(255,255,255,0.11)", grid: "rgba(255,255,255,0.045)", badgeText: "#e0e7ff" };
+}
+
+function renderCarouselDeckHtml(creative, productionKit, goals, themeOverride) {
+  const slides = Array.isArray(productionKit?.carousel_slides) ? productionKit.carousel_slides : [];
+  const chosenTheme = themeOverride || productionKit?.design_theme || "dark_editorial";
+  const tok = htmlThemeTokens(chosenTheme, goals?.brand_primary_hex, goals?.brand_accent_hex);
+  const brand = escHtml(goals?.brand_name || "Brand");
+  const platform = escHtml(String(creative?.platform || "LINKEDIN").toUpperCase());
+  const niche = escHtml(goals?.niche || "Growth");
+  const handle = escHtml(String(goals?.brand_name || "brand").toLowerCase().replace(/[^a-z0-9_]/g, "") || "brand");
+  const total = Math.max(1, slides.length);
+  const cards = slides.map((sl, idx) => {
+    const role = String(sl.role || (idx === 0 ? "cover" : "insight")).toLowerCase();
+    const kicker = escHtml(sl.kicker || `0${idx + 1} / ${niche.toUpperCase()}`);
+    const headline = escHtml(sl.headline || creative?.title || "");
+    const body = escHtml(sl.body || "");
+    const chip = escHtml(sl.highlight_chip || "");
+    const numStr = String(idx + 1).padStart(2, "0");
+    let roleBody = `<div class="editorial-body"><p class="body-copy">${body}</p>${chip ? `<div class="glass-callout"><span class="pulse-dot"></span><span>${chip}</span></div>` : ""}</div>`;
+    if (role === "contrast") {
+      roleBody = `<div class="compare-grid"><div class="compare-col"><div class="col-pill old-pill">OLD PLAYBOOK ✕</div><p>Generic claims, copy-paste templates, surface clicks without buyer clarity.</p></div><div class="compare-col new-col"><div class="col-pill new-pill">${brand} SHIFT ✓</div><p>${body}</p></div></div>`;
+    } else if (role === "step") {
+      roleBody = `<div class="bento-box"><div class="bento-step-row"><span class="step-dot">01</span><span>Audit where buyers lose conviction</span></div><div class="bento-step-row"><span class="step-dot">02</span><span>${body}</span></div><div class="bento-step-row"><span class="step-dot">03</span><span>Track save rate & inbound reply quality</span></div></div>`;
+    } else if (role === "cta") {
+      roleBody = `<div class="cta-card"><p class="body-copy">${body}</p><div class="cta-button-row"><span class="cta-btn">${chip || `Follow @${handle}`}</span><span class="cta-meta">Save this deck for your sprint →</span></div></div>`;
+    }
+    return `<section class="slide${idx === 0 ? " active" : ""}" data-idx="${idx}"><div class="mesh-orb orb-1"></div><div class="mesh-orb orb-2"></div><div class="watermark-num">${numStr}</div><header class="slide-head"><div class="brand-crest"><span class="crest-badge">${escHtml((goals?.brand_name || "B").slice(0, 1).toUpperCase())}</span><div><div class="crest-name">${brand}</div><div class="crest-sub">@${handle} · ${platform}</div></div></div><span class="slide-counter">${numStr} / ${String(total).padStart(2, "0")}</span></header><main class="slide-main"><div class="kicker">${kicker}</div><h1 class="headline${idx === 0 ? " hero-h" : ""}">${headline}</h1><div class="accent-bar"></div>${roleBody}</main><footer class="slide-foot"><span>${niche}</span><span>Swipe ${idx + 1}/${total} →</span></footer></section>`;
+  });
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>${escHtml(creative?.title || "Carousel")} — ${brand}</title><style>*{box-sizing:border-box;margin:0;padding:0}:root{--bg:${tok.bg};--bg2:${tok.bg2};--surface:${tok.surface};--text:${tok.text};--muted:${tok.muted};--accent:${tok.accent};--accent-soft:${tok.accentSoft};--border:${tok.border};--grid:${tok.grid};--badge-text:${tok.badgeText}}body{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#050507;color:var(--text);display:flex;flex-direction:column;align-items:center;min-height:100vh;padding:10px 8px 18px}.toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;max-width:440px;margin-bottom:10px;padding:6px 10px;border-radius:12px;background:rgba(24,24,27,0.92);border:1px solid rgba(255,255,255,0.1);color:#e4e4e7;font-size:11px}.toolbar button{background:rgba(255,255,255,0.08);color:#fff;border:1px solid rgba(255,255,255,0.12);border-radius:8px;padding:4px 9px;font-size:11px;font-weight:600;cursor:pointer}.toolbar button:hover{background:var(--accent);border-color:var(--accent)}.deck{width:100%;max-width:440px}.deck.grid-mode{max-width:940px;display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px}.slide{display:none;position:relative;aspect-ratio:4/5;width:100%;border-radius:20px;overflow:hidden;background:linear-gradient(to right,var(--grid) 1px,transparent 1px),linear-gradient(to bottom,var(--grid) 1px,transparent 1px),linear-gradient(155deg,var(--bg) 0%,var(--bg2) 100%);background-size:28px 28px,28px 28px,100% 100%;border:1px solid var(--border);box-shadow:0 24px 60px rgba(0,0,0,0.45);padding:24px 24px 18px;flex-direction:column;justify-content:space-between;page-break-after:always}.slide.active,.deck.grid-mode .slide{display:flex;animation:slideIn .4s cubic-bezier(.16,1,.3,1)}@keyframes slideIn{from{opacity:0;transform:translateY(10px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}.mesh-orb{position:absolute;border-radius:999px;filter:blur(55px);pointer-events:none;z-index:0}.orb-1{width:240px;height:240px;top:-90px;right:-70px;background:var(--accent);opacity:.24}.orb-2{width:180px;height:180px;bottom:-70px;left:-60px;background:var(--accent);opacity:.14}.watermark-num{position:absolute;right:16px;bottom:24px;font-size:112px;font-weight:900;letter-spacing:-.06em;line-height:.85;color:var(--text);opacity:.045;pointer-events:none;user-select:none}.slide-head,.slide-main,.slide-foot{position:relative;z-index:2}.slide-head{display:flex;align-items:center;justify-content:space-between;gap:10px}.brand-crest{display:flex;align-items:center;gap:9px}.crest-badge{width:28px;height:28px;border-radius:9px;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:13px}.crest-name{font-size:12px;font-weight:700}.crest-sub{font-size:10px;color:var(--muted)}.slide-counter{font-family:ui-monospace,monospace;font-size:10px;font-weight:700;padding:4px 9px;border-radius:999px;background:var(--surface);border:1px solid var(--border);color:var(--muted)}.slide-main{margin:auto 0;display:flex;flex-direction:column;gap:12px}.kicker{display:inline-block;align-self:flex-start;font-family:ui-monospace,monospace;font-size:10px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;padding:4px 10px;border-radius:999px;background:var(--accent-soft);border:1px solid var(--border);color:var(--badge-text)}.headline{font-size:24px;line-height:1.14;font-weight:800;letter-spacing:-.03em}.headline.hero-h{font-size:27px}.accent-bar{width:52px;height:4px;border-radius:99px;background:var(--accent)}.body-copy{font-size:14px;line-height:1.55;color:var(--muted);font-weight:500}.editorial-body{display:flex;flex-direction:column;gap:14px}.glass-callout{display:inline-flex;align-items:center;gap:8px;padding:10px 13px;border-radius:12px;background:var(--surface);border:1px solid var(--border);backdrop-filter:blur(12px);font-size:12px;font-weight:600;color:var(--text)}.pulse-dot{width:8px;height:8px;border-radius:999px;background:var(--accent);box-shadow:0 0 0 4px var(--accent-soft);flex-shrink:0}.compare-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.compare-col{padding:12px;border-radius:14px;background:var(--surface);border:1px solid var(--border);font-size:11.5px;line-height:1.45;color:var(--muted)}.compare-col.new-col{border-color:var(--accent);background:var(--accent-soft);color:var(--text)}.col-pill{font-size:9.5px;font-weight:800;letter-spacing:.06em;margin-bottom:6px}.old-pill{color:#fb7185}.new-pill{color:#34d399}.bento-box{display:flex;flex-direction:column;gap:8px}.bento-step-row{display:flex;align-items:flex-start;gap:10px;padding:9px 11px;border-radius:12px;background:var(--surface);border:1px solid var(--border);font-size:12px;line-height:1.38;color:var(--text)}.step-dot{font-family:ui-monospace,monospace;font-size:10px;font-weight:800;padding:2px 6px;border-radius:6px;background:var(--accent);color:#fff;flex-shrink:0}.cta-card{display:flex;flex-direction:column;gap:14px}.cta-button-row{display:flex;flex-direction:column;gap:8px;align-items:flex-start}.cta-btn{padding:10px 16px;border-radius:12px;background:var(--accent);color:#fff;font-weight:700;font-size:13px}.cta-meta{font-size:11px;color:var(--muted)}.slide-foot{display:flex;align-items:center;justify-content:space-between;border-top:1px solid var(--border);padding-top:10px;font-size:10.5px;font-weight:600;color:var(--muted)}@media print{body{background:#fff;padding:0}.toolbar{display:none!important}.deck{max-width:none;display:grid;grid-template-columns:1fr;gap:12px}.slide{display:flex!important;box-shadow:none}}</style></head><body><div class="toolbar"><div style="display:flex;gap:6px;align-items:center"><button id="prevBtn" type="button">← Prev</button><span id="idxLbl">1 / ${total}</span><button id="nextBtn" type="button">Next →</button></div><div style="display:flex;gap:6px"><button id="gridBtn" type="button">All ${total} Slides</button><button id="printBtn" type="button">Export PDF</button></div></div><div id="deck" class="deck">${cards.join("")}</div><script>(function(){var s=[].slice.call(document.querySelectorAll('.slide')),d=document.getElementById('deck'),l=document.getElementById('idxLbl'),i=0;function show(n){i=(n+s.length)%s.length;s.forEach(function(e,k){e.classList.toggle('active',k===i)});l.textContent=(i+1)+' / '+s.length}document.getElementById('prevBtn').onclick=function(){d.classList.remove('grid-mode');show(i-1)};document.getElementById('nextBtn').onclick=function(){d.classList.remove('grid-mode');show(i+1)};document.getElementById('gridBtn').onclick=function(){d.classList.toggle('grid-mode')};document.getElementById('printBtn').onclick=function(){window.print()}})();</script></body></html>`;
+}
+
+function renderMotionVideoHtml(creative, productionKit, goals, themeOverride) {
+  const vs = productionKit?.video_script || {};
+  const scenes = Array.isArray(vs.scenes) && vs.scenes.length ? vs.scenes : [{ timecode: "0:00 - 0:04", beat: "Hook", spoken_line: creative?.hook_line_1 || "", on_screen_text: creative?.hook_line_1 || "", camera_shot: "Kinetic Slam", broll_cue: "Motion HUD" }];
+  const chosenTheme = themeOverride || productionKit?.design_theme || "indigo_obsidian";
+  const tok = htmlThemeTokens(chosenTheme, goals?.brand_primary_hex, goals?.brand_accent_hex);
+  const brand = escHtml(goals?.brand_name || "Brand");
+  const niche = escHtml(goals?.niche || "Growth");
+  const handle = escHtml(String(goals?.brand_name || "brand").toLowerCase().replace(/[^a-z0-9_]/g, "") || "brand");
+  const totalScenes = scenes.length;
+  const segs = scenes.map((_, i) => `<div class="seg"><div class="seg-fill" data-seg="${i}"></div></div>`).join("");
+  const sceneDoms = scenes.map((sc, i) => `<article class="scene${i === 0 ? " active" : ""}" data-scene="${i}"><div class="beat-row"><span class="beat-pill"><span class="rec-dot"></span>SCENE ${String(i + 1).padStart(2, "0")} · ${escHtml(sc.beat || `Scene ${i + 1}`)}</span><span class="tc-pill">${escHtml(sc.timecode || "")}</span></div><div class="kinetic-stage"><h2 class="kinetic-title">${escHtml(sc.on_screen_text || sc.spoken_line || "")}</h2><div class="motion-card"><div class="mc-label">${escHtml(sc.broll_cue || niche)}</div><div class="mc-shot">${escHtml(sc.camera_shot || "")}</div><div class="waveform"><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div></div></div><div class="subtitle-box"><div class="sub-tag">VOICEOVER / KINETIC CAPTION</div><p class="sub-line">“${escHtml(sc.spoken_line || "")}”</p></div></article>`).join("");
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>${escHtml(vs.cover_title || creative?.title || "Motion Reel")} — ${brand}</title><style>*{box-sizing:border-box;margin:0;padding:0}:root{--bg:${tok.bg};--bg2:${tok.bg2};--surface:${tok.surface};--text:${tok.text};--muted:${tok.muted};--accent:${tok.accent};--accent-soft:${tok.accentSoft};--border:${tok.border};--grid:${tok.grid}}body{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#050507;color:var(--text);display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;padding:8px}.phone-frame{position:relative;width:100%;max-width:340px;aspect-ratio:9/16;border-radius:26px;overflow:hidden;background:linear-gradient(to right,var(--grid) 1px,transparent 1px),linear-gradient(to bottom,var(--grid) 1px,transparent 1px),radial-gradient(circle at 20% 15%,var(--accent-soft),transparent 55%),linear-gradient(165deg,var(--bg) 0%,var(--bg2) 100%);background-size:26px 26px,26px 26px,100% 100%,100% 100%;border:1px solid var(--border);box-shadow:0 28px 70px rgba(0,0,0,.6);display:flex;flex-direction:column;padding:14px 16px;animation:bgDrift 12s ease-in-out infinite alternate}@keyframes bgDrift{0%{background-position:0 0,0 0,0% 0%,0 0}100%{background-position:26px 26px,26px 26px,100% 80%,0 0}}.top-hud{position:relative;z-index:4;display:flex;flex-direction:column;gap:8px}.seg-bars{display:grid;grid-template-columns:repeat(${totalScenes},1fr);gap:5px}.seg{height:3.5px;border-radius:99px;background:rgba(255,255,255,.16);overflow:hidden}.seg-fill{height:100%;width:0%;background:var(--accent);border-radius:99px;transition:width .25s linear}.brand-row{display:flex;align-items:center;justify-content:space-between;font-size:11px}.brand-left{display:flex;align-items:center;gap:7px;font-weight:700}.av{width:22px;height:22px;border-radius:999px;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:800}.audio-chip{font-size:9.5px;color:var(--muted);max-width:140px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.scene{display:none;flex:1;flex-direction:column;justify-content:space-between;padding-top:14px;position:relative;z-index:3}.scene.active{display:flex}.beat-row{display:flex;align-items:center;justify-content:space-between;gap:6px}.beat-pill{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:999px;background:var(--accent-soft);border:1px solid var(--border);font-size:9.5px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#e0e7ff}.rec-dot{width:6px;height:6px;border-radius:999px;background:#fb7185;animation:blink 1s infinite}@keyframes blink{50%{opacity:.25}}.tc-pill{font-family:ui-monospace,monospace;font-size:10px;color:var(--muted)}.kinetic-stage{margin:auto 0;display:flex;flex-direction:column;gap:14px}.scene.active .kinetic-title{font-size:26px;line-height:1.08;font-weight:900;letter-spacing:-.035em;animation:slamIn .55s cubic-bezier(.16,1,.3,1) both}@keyframes slamIn{0%{opacity:0;transform:translateY(22px) scale(.92);filter:blur(6px)}100%{opacity:1;transform:translateY(0) scale(1);filter:blur(0)}}.scene.active .motion-card{padding:12px;border-radius:16px;background:var(--surface);border:1px solid var(--border);backdrop-filter:blur(14px);animation:cardSlide .65s .12s cubic-bezier(.16,1,.3,1) both}@keyframes cardSlide{0%{opacity:0;transform:translateX(-16px)}100%{opacity:1;transform:translateX(0)}}.mc-label{font-size:10.5px;font-weight:700;color:var(--accent);text-transform:uppercase;letter-spacing:.04em}.mc-shot{font-size:11px;color:var(--muted);margin-top:3px;line-height:1.35}.waveform{display:flex;align-items:flex-end;gap:4px;height:18px;margin-top:8px}.waveform span{width:4px;border-radius:4px;background:var(--accent);opacity:.85;animation:eq .9s ease-in-out infinite alternate}.waveform span:nth-child(2){animation-delay:.12s}.waveform span:nth-child(3){animation-delay:.25s}.waveform span:nth-child(4){animation-delay:.08s}.waveform span:nth-child(5){animation-delay:.34s}.waveform span:nth-child(6){animation-delay:.18s}.waveform span:nth-child(7){animation-delay:.42s}@keyframes eq{from{height:4px}to{height:17px}}.scene.active .subtitle-box{padding:10px 12px;border-radius:14px;background:rgba(9,9,11,.78);border:1px solid rgba(255,255,255,.14);animation:subFade .45s .08s ease-out both}@keyframes subFade{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}.sub-tag{font-size:8.5px;font-weight:700;letter-spacing:.08em;color:var(--accent);margin-bottom:3px}.sub-line{font-size:12px;line-height:1.4;font-weight:600;color:#fafafa}.player-bar{position:relative;z-index:5;display:flex;align-items:center;justify-content:space-between;margin-top:10px;padding-top:8px;border-top:1px solid var(--border)}.player-bar button{background:rgba(255,255,255,.1);color:#fff;border:1px solid rgba(255,255,255,.15);border-radius:8px;padding:4px 10px;font-size:10.5px;font-weight:600;cursor:pointer}.player-bar button:hover{background:var(--accent);border-color:var(--accent)}</style></head><body><div class="phone-frame"><div class="top-hud"><div class="seg-bars">${segs}</div><div class="brand-row"><div class="brand-left"><span class="av">${escHtml((goals?.brand_name || "B").slice(0, 1).toUpperCase())}</span><span>@${handle}</span></div><span class="audio-chip">♪ ${escHtml(vs.music_vibe || "Minimal crisp beat")}</span></div></div>${sceneDoms}<div class="player-bar"><button id="playBtn" type="button">Pause Motion</button><span id="scLbl" style="font-size:10px;color:var(--muted)">Scene 1 / ${totalScenes}</span><button id="nextScBtn" type="button">Next Scene →</button></div></div><script>(function(){var sc=[].slice.call(document.querySelectorAll('.scene')),f=[].slice.call(document.querySelectorAll('.seg-fill')),l=document.getElementById('scLbl'),pb=document.getElementById('playBtn'),i=0,p=0,play=true;function act(n){i=(n+sc.length)%sc.length;p=0;sc.forEach(function(e,k){e.classList.toggle('active',k===i)});f.forEach(function(e,k){e.style.width=k<i?'100%':'0%'});l.textContent='Scene '+(i+1)+' / '+sc.length}setInterval(function(){if(!play)return;p+=3.5;if(f[i])f[i].style.width=Math.min(100,p)+'%';if(p>=100)act(i+1)},140);pb.onclick=function(){play=!play;pb.textContent=play?'Pause Motion':'Play Motion'};document.getElementById('nextScBtn').onclick=function(){act(i+1)}})();</script></body></html>`;
+}
+
+function clamp200Words(text) {
+  const words = String(text || "").trim().split(/\s+/).filter(Boolean);
+  return words.length > 200 ? words.slice(0, 200).join(" ") : String(text || "").trim();
+}
+
 export async function GET(request) {
   const { url, path } = resolvePath(request);
   const cfg = resolveAiConfig(request);
@@ -2166,6 +2244,9 @@ export async function GET(request) {
         brand_name: "My Brand",
         niche: "AI Automation & Digital Growth",
         brand_stage: "Early-Stage Startup",
+        brand_overview: "",
+        brand_strategy: {},
+        active_brand_id: "brand_default",
         what_we_do: "",
         real_proof_points: "",
         content_dna:
@@ -3226,8 +3307,82 @@ export async function POST(request) {
     });
   }
 
+  if (path === "/api/social-ai/brands/analyze") {
+    const goals = body.goals || {};
+    const overview = clamp200Words(body.brand_overview ?? goals.brand_overview ?? "");
+    const brandName = goals.brand_name || body.brand_name || "My Brand";
+    const niche = goals.niche || body.niche || "Growth";
+    const stage = goals.brand_stage || "Early-Stage Startup";
+    const offer = goals.what_we_do || overview.slice(0, 180) || niche;
+    const audience = goals.target_audience || "founders and buyers";
+    const proof = goals.real_proof_points || "None provided";
+    const sys =
+      `You are a 15-Year Veteran Social Media Director & Brand Strategist.\n` +
+      `Dissect the brand's <=200-word overview and refuse generic brochure ideas. Build contrarian, practical, out-of-the-box angles.\n` +
+      `Return JSON ONLY with keys: positioning_thesis, audience_pain_triggers (array of 3), out_of_box_pillars (array of 4), unfair_angles (array of 3), visual_direction.`;
+    const ai = await generateAiText(
+      cfg,
+      `BRAND: ${brandName} (${stage})\nNICHE: ${niche}\nAUDIENCE: ${audience}\nOFFER: ${offer}\nPROOF: ${proof}\nOVERVIEW (<=200 words):\n${overview}`,
+      sys
+    );
+    let parsed = {};
+    if (ai.text) {
+      try {
+        parsed = JSON.parse(ai.text.replace(/^```(?:json)?|```$/gi, "").trim());
+      } catch {}
+    }
+    const strategy = {
+      analyzed_at: nowIso(),
+      ai_provider: ai.label,
+      overview_word_count: overview ? overview.split(/\s+/).length : 0,
+      positioning_thesis:
+        parsed.positioning_thesis ||
+        `${brandName} wins in ${niche} by exposing why generic playbooks fail ${audience} and showing unfiltered execution around ${offer}.`,
+      audience_pain_triggers: Array.isArray(parsed.audience_pain_triggers)
+        ? parsed.audience_pain_triggers.slice(0, 4)
+        : [
+            `${audience} burning budget on noisy tactics with zero conversion clarity`,
+            `Decision paralysis comparing bloated solutions vs lean workflows in ${niche}`,
+            `Skepticism when launching new systems without transparent proof`,
+          ],
+      out_of_box_pillars: Array.isArray(parsed.out_of_box_pillars)
+        ? parsed.out_of_box_pillars.slice(0, 5)
+        : [
+            `Teardowns & Live Audits: exposing real ${niche} friction`,
+            `Contrarian Truths: questioning tired assumptions in ${niche}`,
+            `Founder Build Log (${stage}): unfiltered lessons & buyer breakthroughs`,
+            `Zero-Fluff Playbooks around ${offer}`,
+          ],
+      unfair_angles: Array.isArray(parsed.unfair_angles)
+        ? parsed.unfair_angles.slice(0, 4)
+        : [
+            `Stop buying hype in ${niche}: 3 diagnostic checks before paying any vendor`,
+            `Inside a real ${brandName} workflow teardown`,
+            `Why most teams fail at ${niche} in week two — and our practical fix`,
+          ],
+      visual_direction:
+        parsed.visual_direction ||
+        `Editorial typography over dark architectural grids, frosted Bento cards & sharp accent motion (${goals.brand_accent_hex || "#6366f1"}).`,
+    };
+    return json({ goals: { ...goals, brand_overview: overview, brand_strategy: strategy }, strategy });
+  }
+
+  if (path === "/api/social-ai/creatives/render-html") {
+    const cr = body.creative || {};
+    const goals = body.goals || {};
+    const kit = cr.production_kit || {};
+    const theme = body.theme || kit.design_theme || "dark_editorial";
+    return json({
+      carousel_html: renderCarouselDeckHtml(cr, kit, goals, theme),
+      video_html: renderMotionVideoHtml(cr, kit, goals, theme),
+    });
+  }
+
   if (path === "/api/social-ai/trends/scan") {
     const niche = String(body.niche || "AI Automation & Digital Growth").trim();
+    const goals = body.goals || {};
+    const brandName = goals.brand_name || "My Brand";
+    const overviewCtx = clamp200Words(goals.brand_overview || goals.what_we_do || niche);
     const pf = String(body.platform || "all").toLowerCase();
     const channelQueries = {
       linkedin: [
@@ -3279,6 +3434,7 @@ export async function POST(request) {
           platform: p,
           hook_pattern: String(it.text || it.snippet || "").slice(0, 150) || `Reflective take on ${title.slice(0, 60)}`,
           why_viral: `Live ${p} signal (${dom || "web"}) for ${niche}.`,
+          brand_angle: `Turn '${title.slice(0, 52)}' into a practical teardown for ${brandName}: contrast industry noise with ${overviewCtx.slice(0, 110)}.`,
           source_title: title,
           source_url: it.url,
           published_at: now,
@@ -3287,6 +3443,24 @@ export async function POST(request) {
         });
       });
     });
+    if (trends.length && overviewCtx) {
+      try {
+        const top = trends.slice(0, 6);
+        const aiAng = await generateAiText(
+          cfg,
+          `BRAND: ${brandName}\nOVERVIEW: ${overviewCtx}\nTRENDS:\n${top.map((t, i) => `${i + 1}. ${t.topic} (${t.platform})`).join("\n")}\nReturn JSON array of strings: 1 sharp out-of-box post/reel angle per trend tailored to this brand.`,
+          "You are a 15-Year Social Media Director. JSON array of strings only."
+        );
+        if (aiAng.text) {
+          const arr = JSON.parse(aiAng.text.replace(/^```(?:json)?|```$/gi, "").trim());
+          if (Array.isArray(arr)) {
+            arr.forEach((a, i) => {
+              if (top[i] && typeof a === "string" && a.trim().length > 10) top[i].brand_angle = a.trim().slice(0, 220);
+            });
+          }
+        }
+      } catch {}
+    }
     return json({ trends: trends.slice(0, 16), count: trends.length });
   }
 
@@ -3299,7 +3473,9 @@ export async function POST(request) {
     const niche = goals.niche || "AI Automation & Digital Growth";
     const brandName = goals.brand_name || "My Brand";
     const brandStage = goals.brand_stage || "Early-Stage Startup";
-    const brandOffer = goals.what_we_do || `solving real customer problems in ${niche}`;
+    const brandOverview = clamp200Words(goals.brand_overview || "");
+    const brandStrategy = goals.brand_strategy || {};
+    const brandOffer = goals.what_we_do || brandOverview.slice(0, 180) || `solving real customer problems in ${niche}`;
     const realProof = goals.real_proof_points || "";
     const targetAudience = goals.target_audience || "startup founders and buyers";
     const voice =
@@ -3340,14 +3516,22 @@ export async function POST(request) {
       const topic = topicOverride || tr.topic || `${niche} playbook`;
       const chosenStruct = dnaStructure === "auto" ? structCycle[i % 3] : dnaStructure;
       const sys =
-        `You are a Brand Thought-Leadership & Content Director trained on the user's Content DNA Report plus hook-generator, post-writer, post-scorer & graphic-designer skills.\n` +
-        `BRAND NAME: ${brandName} (${brandStage})\nWHAT BRAND BUILDS / OFFERS: ${brandOffer}\n` +
+        `You are a 15-Year Veteran Social Media Director + Motion & Graphic Creative Director trained on the Content DNA Report.\n` +
+        `Reject boring brochure ideas. Every post/carousel/reel must feel fresh, sharp, and grounded in this exact brand overview.\n` +
+        `BRAND NAME: ${brandName} (${brandStage})\nBRAND OVERVIEW (<=200 WORDS): ${brandOverview || brandOffer}\n` +
+        `STRATEGIST THESIS: ${brandStrategy.positioning_thesis || "Problem-led clarity"}\n` +
+        `OUT-OF-BOX PILLARS: ${(brandStrategy.out_of_box_pillars || []).join("; ")}\n` +
+        `WHAT BRAND BUILDS / OFFERS: ${brandOffer}\n` +
         `NICHE: ${niche} | TARGET AUDIENCE: ${targetAudience}\nVERIFIED PROOF ONLY: ${realProof || "NONE — NEVER invent revenue/unicorn claims"}\n\n` +
         `ACTIVE CONTENT DNA RULES:\n${contentDna}\n` +
         `REQUIRED STRUCTURE: ${structDescs[chosenStruct] || structDescs.structure_b}\n\n` +
         `STRICT RULES: Sound like a reflective operator sharing conviction (never a marketer pitching a funnel). Zero corporate jargon, zero emoji spam, zero em dashes, zero fake $2B claims.\n` +
-        `Return JSON ONLY: title, hook_line_1, hook_line_2, caption, pinned_comment, story_angle, headline_graphic, subheadline_graphic, key_points (4 short strings), stat_callout, score_hook, score_voice, score_value, score_structure, score_shareability, gemini_image_prompt.`;
-      const ai = await generateAiText(cfg, `Channel: ${platform} | Format: ${formatType}\nLive Industry Signal: ${topic}\nSource URL: ${tr.url || "N/A"}`, sys);
+        `Return JSON ONLY: title, hook_line_1, hook_line_2, caption, pinned_comment, story_angle, headline_graphic, subheadline_graphic, key_points (4 crisp non-generic insights), stat_callout, score_hook, score_voice, score_value, score_structure, score_shareability, gemini_image_prompt.`;
+      const ai = await generateAiText(
+        cfg,
+        `Channel: ${platform} | Format: ${formatType}\nLive Industry Signal: ${topic}\nBrand-Specific Trend Hijack Angle: ${tr.brand_angle || tr.hook_pattern || ""}\nSource URL: ${tr.url || "N/A"}`,
+        sys
+      );
       let parsed = {};
       if (ai.text) {
         try {
@@ -3390,8 +3574,39 @@ export async function POST(request) {
           : ["Lead with a 2-line pattern interrupt", "Back every insight with clear logic", "Keep frames scannable on mobile", `Build long-term brand moat (${brandName})`],
         footer: `${brandName} · Founder Playbook`,
       };
+      const crId = `cr_${crypto.randomUUID().replace(/-/g, "").slice(0, 10)}`;
+      const initSlides = [
+        { slide_no: 1, role: "cover", kicker: `${niche.toUpperCase()} · ${brandStage.toUpperCase()}`, headline: graphicBrief.headline, body: h2, highlight_chip: `Read the ${brandName} breakdown →` },
+        { slide_no: 2, role: "problem", kicker: "01 / HIDDEN FRICTION", headline: `What actually breaks for ${targetAudience}`, body: graphicBrief.key_points[0] || `Chasing activity before solving real friction in ${niche}.`, highlight_chip: "Diagnosis" },
+        { slide_no: 3, role: "insight", kicker: "02 / STRATEGIC SHIFT", headline: "Why clarity beats loud marketing", body: graphicBrief.key_points[1] || `Anchor messaging around real proof of ${brandOffer}.`, highlight_chip: "Operator Conviction" },
+        { slide_no: 4, role: "step", kicker: "03 / EXECUTION", headline: "Inside the practical workflow", body: graphicBrief.key_points[2] || `Apply ${brandName}'s structured sprint across your core funnel.`, highlight_chip: "Blueprint" },
+        { slide_no: 5, role: "contrast", kicker: "04 / REALITY CHECK", headline: "Old Playbook vs Brand Shift", body: graphicBrief.key_points[3] || `Problem-led execution built around ${brandOffer}.`, highlight_chip: "Save & Compare" },
+        { slide_no: 6, role: "cta", kicker: `05 / ${brandName.toUpperCase()}`, headline: `Built for serious teams in ${niche}`, body: `Save this deck & share with your team. Follow ${brandName}.`, highlight_chip: `Save & Follow ${brandName}` },
+      ];
+      const initVideo = {
+        duration_seconds: 45,
+        music_vibe: "Crisp minimalist electronic pulse (115 BPM) under direct voiceover",
+        cover_title: graphicBrief.headline.slice(0, 42),
+        scenes: [
+          { timecode: "0:00 - 0:03", beat: "Kinetic Hook Slam", spoken_line: `${h1} ${h2}`, on_screen_text: h1.slice(0, 46), camera_shot: "Spring-scale bold display type + subtle grid zoom", broll_cue: `Dark Swiss kinetic backdrop (${niche})` },
+          { timecode: "0:03 - 0:14", beat: "Buyer Reality Check", spoken_line: `If you serve ${targetAudience}, notice why generic hacks fail by week two.`, on_screen_text: `Where ${niche} Leaks Trust`, camera_shot: "Split Bento tension frame + warning chip", broll_cue: "Animated audit checklist HUD" },
+          { timecode: "0:14 - 0:30", beat: "Core Solution Breakdown", spoken_line: `At ${brandName}, we anchor execution around ${brandOffer}.`, on_screen_text: "Practical Architecture > Hype", camera_shot: "Floating frosted UI card + audio waveform", broll_cue: `Workflow walk-through for ${brandName}` },
+          { timecode: "0:30 - 0:39", beat: "Grounded Proof", spoken_line: realProof.slice(0, 140) || "Clear thinking compounds faster than noisy ad spend.", on_screen_text: "Execution Compounds", camera_shot: "Editorial quote card zoom", broll_cue: "High-contrast closer" },
+          { timecode: "0:39 - 0:45", beat: "Signature CTA", spoken_line: `Save this breakdown & follow ${brandName}.`, on_screen_text: `Save + Follow ${brandName}`, camera_shot: "Accent crest outro slam", broll_cue: "Brand monogram end card" },
+        ],
+      };
+      const initKit = {
+        design_theme: "dark_editorial",
+        generated_at: nowIso(),
+        ai_provider: ai.label,
+        carousel_slides: initSlides,
+        video_script: initVideo,
+      };
+      initKit.carousel_html = renderCarouselDeckHtml({ id: crId, platform, format: formatType, title: topic, hook_line_1: h1, hook_line_2: h2 }, initKit, goals, "dark_editorial");
+      initKit.video_html = renderMotionVideoHtml({ id: crId, platform, format: formatType, title: topic, hook_line_1: h1, hook_line_2: h2 }, initKit, goals, "indigo_obsidian");
+
       creatives.push({
-        id: `cr_${crypto.randomUUID().replace(/-/g, "").slice(0, 10)}`,
+        id: crId,
         platform,
         format: formatType,
         status: "pending_approval",
@@ -3400,13 +3615,14 @@ export async function POST(request) {
         hook_line_2: h2,
         caption,
         pinned_comment: String(parsed.pinned_comment || `Want our checklist on ${niche}? Comment below.`).replace(/—/g, "-"),
-        story_angle: String(parsed.story_angle || `Indian Founder Contrarian Breakdown (${ai.label})`),
+        story_angle: String(parsed.story_angle || `15-Yr Strategist Content DNA Angle (${ai.label})`),
         viral_score: Math.min(98, Math.round((total50 / 50) * 100)),
         score_breakdown: { hook_strength: sh, founder_voice: sv, value_density: sva, scroll_structure: ss, shareability: ssh, total_50: total50, ai_provider: ai.label },
         graphic_brief: graphicBrief,
         gemini_image_prompt:
           parsed.gemini_image_prompt ||
           `Create a crisp 1080x1350 graphic for ${platform}. Primary: ${graphicBrief.primary_hex}, Accent: ${graphicBrief.accent_hex}. Headline: "${graphicBrief.headline}". Points: ${graphicBrief.key_points.join(" | ")}. Footer: ${graphicBrief.footer}.`,
+        production_kit: initKit,
         trend_source_url: tr.source_url || tr.url || "",
         trend_topic: topic,
         best_post_time_label: winLabels[i % winLabels.length],
@@ -3487,6 +3703,11 @@ export async function POST(request) {
         carousel_slides: Array.isArray(kParsed.carousel_slides) && kParsed.carousel_slides.length >= 4 ? kParsed.carousel_slides.slice(0, 7) : fallbackSlides,
         video_script: kParsed.video_script?.scenes?.length ? kParsed.video_script : fallbackVideo,
       };
+      prodKit.carousel_html = renderCarouselDeckHtml(cr, prodKit, goals, prodKit.design_theme);
+      prodKit.video_html = renderMotionVideoHtml(cr, prodKit, goals, "indigo_obsidian");
+    } else if (!prodKit.carousel_html || !prodKit.video_html) {
+      prodKit.carousel_html = renderCarouselDeckHtml(cr, prodKit, goals, prodKit.design_theme || "dark_editorial");
+      prodKit.video_html = renderMotionVideoHtml(cr, prodKit, goals, "indigo_obsidian");
     }
 
     if (action === "build_kit" || action === "approve_schedule") {

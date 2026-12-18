@@ -165,19 +165,19 @@ function downloadGraphicPng(cr: SocialCreative) {
   link.click();
 }
 
-type CarouselTheme = "dark_editorial" | "glass_indigo" | "warm_editorial";
+type CarouselTheme = "dark_editorial" | "indigo_obsidian" | "warm_editorial" | "emerald_terminal";
 
 const THEME_PALETTES: Record<CarouselTheme, { bg: string; cardBg: string; border: string; title: string; body: string; accentDefault: string }> = {
   dark_editorial: {
-    bg: "#09090b",
+    bg: "#070709",
     cardBg: "rgba(255,255,255,0.05)",
     border: "rgba(255,255,255,0.14)",
     title: "#fafafa",
     body: "#d4d4d8",
     accentDefault: "#6366f1",
   },
-  glass_indigo: {
-    bg: "#0f172a",
+  indigo_obsidian: {
+    bg: "#0b0d1f",
     cardBg: "rgba(99,102,241,0.12)",
     border: "rgba(129,140,248,0.35)",
     title: "#ffffff",
@@ -185,14 +185,34 @@ const THEME_PALETTES: Record<CarouselTheme, { bg: string; cardBg: string; border
     accentDefault: "#818cf8",
   },
   warm_editorial: {
-    bg: "#fafaf9",
+    bg: "#faf6ef",
     cardBg: "#ffffff",
     border: "#e7e5e4",
     title: "#18181b",
     body: "#3f3f46",
-    accentDefault: "#ea580c",
+    accentDefault: "#c2410c",
+  },
+  emerald_terminal: {
+    bg: "#03120e",
+    cardBg: "rgba(6,78,59,0.22)",
+    border: "rgba(16,185,129,0.28)",
+    title: "#ecfdf5",
+    body: "#a7f3d0",
+    accentDefault: "#10b981",
   },
 };
+
+function downloadHtmlFile(filename: string, htmlContent: string) {
+  const blob = new Blob([htmlContent], { type: "text/html;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
 
 function downloadCarouselSlidePng(cr: SocialCreative, slideIdx: number, theme: CarouselTheme) {
   const slides = cr.production_kit?.carousel_slides || [];
@@ -315,6 +335,12 @@ export function SocialAiPage() {
   const [slideIndexMap, setSlideIndexMap] = useState<Record<string, number>>({});
   const [themeMap, setThemeMap] = useState<Record<string, CarouselTheme>>({});
   const [studioTabMap, setStudioTabMap] = useState<Record<string, "carousel" | "video">>({});
+  const [htmlOverrideMap, setHtmlOverrideMap] = useState<Record<string, { carousel_html?: string; video_html?: string }>>({});
+  const [brandModalOpen, setBrandModalOpen] = useState(false);
+  const [newBrandName, setNewBrandName] = useState("");
+  const [newBrandNiche, setNewBrandNiche] = useState("");
+  const [newBrandStage, setNewBrandStage] = useState("Early-Stage Startup");
+  const [newBrandOverview, setNewBrandOverview] = useState("");
 
   // Goals Form draft
   const [goalsDraft, setGoalsDraft] = useState<Partial<SocialGoals> & { linkedin_access_token?: string; instagram_access_token?: string }>({});
@@ -584,6 +610,36 @@ export function SocialAiPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {(state?.brands || []).length > 0 && (
+              <select
+                value={goals?.active_brand_id || state?.brands?.[0]?.id || "brand_default"}
+                onChange={async (e) => {
+                  setBusyMsg("Switching active brand...");
+                  try {
+                    await api.activateSocialBrand(e.target.value);
+                    await loadState();
+                  } finally {
+                    setBusyMsg(null);
+                  }
+                }}
+                className="rounded-xl border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-3 py-2 text-xs font-medium outline-none"
+                title="Active Brand Profile"
+              >
+                {(state?.brands || []).map((b) => (
+                  <option key={b.id} value={b.id}>
+                    Brand: {b.brand_name} ({b.niche})
+                  </option>
+                ))}
+              </select>
+            )}
+            <button
+              type="button"
+              onClick={() => setBrandModalOpen(true)}
+              className="inline-flex items-center gap-1 rounded-xl border border-indigo-500/40 bg-indigo-500/10 px-3 py-2 text-xs font-medium text-indigo-400 hover:bg-indigo-500/20"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add Brand
+            </button>
             <button
               type="button"
               onClick={handleRunAutopilot}
@@ -595,6 +651,95 @@ export function SocialAiPage() {
             </button>
           </div>
         </div>
+
+        {/* Brand Overview Quick Modal */}
+        {brandModalOpen && (
+          <div className="rounded-2xl border border-indigo-500/40 bg-zinc-950/90 p-4 space-y-3 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-indigo-300">
+                Add New Brand &amp; Analyze Overview (Max 200 Words — 15-Year Social Media Director)
+              </span>
+              <button type="button" onClick={() => setBrandModalOpen(false)} className="text-zinc-400 hover:text-white">
+                Close
+              </button>
+            </div>
+            <div className="grid gap-2.5 sm:grid-cols-3">
+              <input
+                value={newBrandName}
+                onChange={(e) => setNewBrandName(e.target.value)}
+                placeholder="Brand Name (e.g. FlowPilot AI)"
+                className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2"
+              />
+              <input
+                value={newBrandNiche}
+                onChange={(e) => setNewBrandNiche(e.target.value)}
+                placeholder="Exact Niche (e.g. D2C Skincare / SaaS)"
+                className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2"
+              />
+              <select
+                value={newBrandStage}
+                onChange={(e) => setNewBrandStage(e.target.value)}
+                className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2"
+              >
+                <option value="Early-Stage Startup">Early-Stage Startup</option>
+                <option value="Bootstrapped SaaS / Agency">Bootstrapped SaaS / Agency</option>
+                <option value="D2C Brand">D2C Consumer Brand</option>
+                <option value="Growth-Stage Startup">Growth-Stage Startup</option>
+              </select>
+            </div>
+            <div>
+              <div className="mb-1 flex justify-between text-[11px] text-zinc-400">
+                <span>Brand Overview (Max 200 Words)</span>
+                <span>{(newBrandOverview.trim() ? newBrandOverview.trim().split(/\s+/).length : 0)} / 200 words</span>
+              </div>
+              <textarea
+                rows={3}
+                value={newBrandOverview}
+                onChange={(e) => {
+                  const w = e.target.value.trim().split(/\s+/).filter(Boolean);
+                  setNewBrandOverview(w.length > 200 ? w.slice(0, 200).join(" ") : e.target.value);
+                }}
+                placeholder="Explain what this brand does, target buyers, real differentiation, and contrarian truths..."
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-900 p-2.5"
+              />
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                disabled={!newBrandName.trim() || Boolean(busyMsg)}
+                onClick={async () => {
+                  setBusyMsg("Saving brand & running 15-Year Strategist deep analysis...");
+                  try {
+                    const created = await api.upsertSocialBrand({
+                      brand_name: newBrandName.trim(),
+                      niche: newBrandNiche.trim() || "Growth",
+                      brand_stage: newBrandStage,
+                      brand_overview: newBrandOverview.trim(),
+                      activate: true,
+                    });
+                    await api.analyzeSocialBrand({
+                      brand_id: created.brand.id,
+                      brand_overview: newBrandOverview.trim(),
+                    });
+                    setNewBrandName("");
+                    setNewBrandNiche("");
+                    setNewBrandOverview("");
+                    setBrandModalOpen(false);
+                    await loadState();
+                  } catch (err: any) {
+                    setError(err?.message || "Failed to add brand.");
+                  } finally {
+                    setBusyMsg(null);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                Save &amp; Deep-Analyze Brand
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Monthly Goal Telemetry Cards */}
         <div className="grid gap-3 md:grid-cols-4 text-xs">
@@ -1079,23 +1224,32 @@ export function SocialAiPage() {
                     </div>
                   </div>
 
-                  {/* Approved / Built Scroll-Stopping Carousel Deck & Realistic Video Studio */}
+                  {/* Approved / Built 15-Year Motion & Graphic Designer HTML5 Studio */}
                   {cr.production_kit?.carousel_slides && cr.production_kit.carousel_slides.length > 0 && (() => {
                     const slides = cr.production_kit.carousel_slides || [];
                     const curSlideIdx = Math.min(slides.length - 1, slideIndexMap[cr.id] || 0);
                     const slide = slides[curSlideIdx];
-                    const curTheme: CarouselTheme = themeMap[cr.id] || cr.production_kit.design_theme || "dark_editorial";
-                    const pal = THEME_PALETTES[curTheme];
-                    const activeAccent = curTheme === "warm_editorial" ? pal.accentDefault : g.accent_hex || pal.accentDefault;
+                    const rawTheme = (themeMap[cr.id] || cr.production_kit.design_theme || "dark_editorial") as string;
+                    const curTheme: CarouselTheme = (rawTheme === "glass_indigo" ? "indigo_obsidian" : rawTheme) as CarouselTheme;
                     const studioMode = studioTabMap[cr.id] || (cr.format === "reel_script" ? "video" : "carousel");
                     const vscript = cr.production_kit.video_script;
+                    const renderedCarouselHtml = htmlOverrideMap[cr.id]?.carousel_html || cr.production_kit.carousel_html || "";
+                    const renderedVideoHtml = htmlOverrideMap[cr.id]?.video_html || cr.production_kit.video_html || "";
+
+                    const handleSwitchHtmlTheme = async (nextTheme: CarouselTheme) => {
+                      setThemeMap((m) => ({ ...m, [cr.id]: nextTheme }));
+                      try {
+                        const rendered = await api.renderCreativeHtml(cr, nextTheme);
+                        setHtmlOverrideMap((prev) => ({ ...prev, [cr.id]: rendered }));
+                      } catch {}
+                    };
 
                     return (
-                      <div className="mt-2 rounded-2xl border border-emerald-500/30 bg-zinc-950/80 p-4 space-y-4">
+                      <div className="mt-2 rounded-2xl border border-emerald-500/30 bg-zinc-950/85 p-4 space-y-4">
                         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-3">
                           <div className="flex items-center gap-2 text-xs font-semibold text-emerald-300">
                             <Sparkles className="h-4 w-4" />
-                            Approved Production Studio · Scroll-Stopping Carousel & Realistic Video Script
+                            15-Yr Motion &amp; Graphic Designer HTML5 Studio
                           </div>
                           <div className="flex flex-wrap items-center gap-1.5 text-xs">
                             <button
@@ -1105,7 +1259,7 @@ export function SocialAiPage() {
                                 studioMode === "carousel" ? "bg-indigo-600 text-white" : "border border-zinc-700 text-zinc-400"
                               }`}
                             >
-                              <Layers className="h-3.5 w-3.5" /> Trendy Carousel ({slides.length} Slides)
+                              <Layers className="h-3.5 w-3.5" /> HTML5 Carousel ({slides.length} Slides)
                             </button>
                             <button
                               type="button"
@@ -1114,120 +1268,119 @@ export function SocialAiPage() {
                                 studioMode === "video" ? "bg-indigo-600 text-white" : "border border-zinc-700 text-zinc-400"
                               }`}
                             >
-                              <Film className="h-3.5 w-3.5" /> Video / Reel Script ({vscript?.duration_seconds || 50}s)
+                              <Film className="h-3.5 w-3.5" /> Motion Graphic Reel ({vscript?.duration_seconds || 45}s)
                             </button>
                           </div>
                         </div>
 
-                        {studioMode === "carousel" && slide && (
-                          <div className="grid gap-5 lg:grid-cols-2 items-center">
-                            {/* Trendy Slide Preview */}
-                            <div
-                              className="mx-auto w-full max-w-sm rounded-2xl border p-5 shadow-xl space-y-4"
-                              style={{ backgroundColor: pal.bg, borderColor: pal.border }}
-                            >
-                              <div className="flex gap-1.5">
-                                {slides.map((s, idx) => (
-                                  <button
-                                    key={s.slide_no}
-                                    type="button"
-                                    onClick={() => setSlideIndexMap((m) => ({ ...m, [cr.id]: idx }))}
-                                    className="h-1.5 flex-1 rounded-full transition"
-                                    style={{ backgroundColor: idx <= curSlideIdx ? activeAccent : pal.border }}
-                                  />
-                                ))}
-                              </div>
-
-                              <div className="text-[10px] font-extrabold uppercase tracking-widest" style={{ color: activeAccent }}>
-                                {slide.kicker}
-                              </div>
-
-                              <div
-                                className="rounded-xl border p-5 space-y-3"
-                                style={{ backgroundColor: pal.cardBg, borderColor: pal.border }}
+                        {/* Art-Direction Theme Selector */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[11px] font-medium text-zinc-400 mr-1">Design Direction:</span>
+                            {(
+                              [
+                                { id: "dark_editorial", label: "Noir Swiss" },
+                                { id: "indigo_obsidian", label: "Linear Indigo" },
+                                { id: "warm_editorial", label: "Kinfolk Sand" },
+                                { id: "emerald_terminal", label: "Fintech Terminal" },
+                              ] as const
+                            ).map((t) => (
+                              <button
+                                key={t.id}
+                                type="button"
+                                onClick={() => handleSwitchHtmlTheme(t.id)}
+                                className={`rounded-lg px-2.5 py-1 text-[11px] font-medium ${
+                                  curTheme === t.id
+                                    ? "bg-emerald-600 text-white"
+                                    : "border border-zinc-700 text-zinc-400 hover:text-zinc-200"
+                                }`}
                               >
-                                <div className="text-lg font-extrabold leading-tight" style={{ color: pal.title }}>
-                                  {slide.headline}
-                                </div>
-                                <div className="h-1 w-10 rounded-full" style={{ backgroundColor: activeAccent }} />
-                                <p className="text-xs leading-relaxed" style={{ color: pal.body }}>
-                                  {slide.body}
-                                </p>
-                                {slide.highlight_chip && (
-                                  <span
-                                    className="inline-block rounded-full border px-3 py-1 text-[10px] font-bold"
-                                    style={{ borderColor: activeAccent, color: pal.title }}
-                                  >
-                                    {slide.highlight_chip}
-                                  </span>
-                                )}
-                              </div>
+                                {t.label}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            {renderedCarouselHtml && (
+                              <button
+                                type="button"
+                                onClick={() => downloadHtmlFile(`${cr.platform}-carousel-${cr.id}.html`, renderedCarouselHtml)}
+                                className="inline-flex items-center gap-1 rounded-lg bg-zinc-100 px-3 py-1 text-[11px] font-semibold text-zinc-950 hover:bg-white"
+                              >
+                                <Download className="h-3 w-3" /> Download HTML5 Carousel Deck
+                              </button>
+                            )}
+                            {renderedVideoHtml && (
+                              <button
+                                type="button"
+                                onClick={() => downloadHtmlFile(`${cr.platform}-motion-reel-${cr.id}.html`, renderedVideoHtml)}
+                                className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-indigo-500"
+                              >
+                                <Download className="h-3 w-3" /> Download HTML5 Motion Reel
+                              </button>
+                            )}
+                          </div>
+                        </div>
 
-                              <div className="flex items-center justify-between text-[10px]" style={{ color: pal.body }}>
-                                <span>{goals?.brand_name} · {cr.platform.toUpperCase()}</span>
-                                <span style={{ color: activeAccent }}>{curSlideIdx + 1} / {slides.length}</span>
-                              </div>
+                        {studioMode === "carousel" && slide && (
+                          <div className="grid gap-5 lg:grid-cols-12 items-start">
+                            {/* Backend-Rendered Interactive HTML5/CSS3 Carousel Deck */}
+                            <div className="lg:col-span-6">
+                              {renderedCarouselHtml ? (
+                                <iframe
+                                  title={`Carousel Studio ${cr.id}`}
+                                  sandbox="allow-scripts allow-modals"
+                                  srcDoc={renderedCarouselHtml}
+                                  className="h-[580px] w-full rounded-2xl border border-zinc-800 bg-zinc-950"
+                                />
+                              ) : (
+                                <div className="rounded-xl border border-zinc-800 p-6 text-center text-xs text-zinc-500">
+                                  Click Approve / Rebuild Kit to render backend HTML5 deck.
+                                </div>
+                              )}
                             </div>
 
-                            {/* Carousel Design Controls & Export */}
-                            <div className="space-y-4 text-xs">
-                              <div>
-                                <div className="mb-1.5 font-semibold text-zinc-300">Trendy Visual Theme</div>
-                                <div className="flex flex-wrap gap-2">
-                                  {(
-                                    [
-                                      { id: "dark_editorial", label: "Dark Editorial Minimal" },
-                                      { id: "glass_indigo", label: "Founder Glass Indigo" },
-                                      { id: "warm_editorial", label: "Warm Brutalist Paper" },
-                                    ] as const
-                                  ).map((t) => (
+                            {/* Slide Copy & PNG Backup Controls */}
+                            <div className="lg:col-span-6 space-y-3 text-xs">
+                              <div className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-4 space-y-2">
+                                <div className="flex items-center justify-between">
+                                  <span className="font-mono text-[10px] font-bold uppercase text-indigo-400">
+                                    Slide {curSlideIdx + 1} / {slides.length} · {slide.kicker}
+                                  </span>
+                                  <div className="flex gap-1.5">
                                     <button
-                                      key={t.id}
                                       type="button"
-                                      onClick={() => setThemeMap((m) => ({ ...m, [cr.id]: t.id }))}
-                                      className={`rounded-lg px-3 py-1.5 text-[11px] font-medium ${
-                                        curTheme === t.id
-                                          ? "bg-emerald-600 text-white"
-                                          : "border border-zinc-700 text-zinc-400 hover:text-zinc-200"
-                                      }`}
+                                      onClick={() => setSlideIndexMap((m) => ({ ...m, [cr.id]: Math.max(0, curSlideIdx - 1) }))}
+                                      className="rounded border border-zinc-700 p-1 hover:bg-zinc-800"
                                     >
-                                      {t.label}
+                                      <ChevronLeft className="h-3.5 w-3.5" />
                                     </button>
-                                  ))}
+                                    <button
+                                      type="button"
+                                      onClick={() => setSlideIndexMap((m) => ({ ...m, [cr.id]: Math.min(slides.length - 1, curSlideIdx + 1) }))}
+                                      className="rounded border border-zinc-700 p-1 hover:bg-zinc-800"
+                                    >
+                                      <ChevronRight className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
                                 </div>
-                              </div>
-
-                              <div className="flex items-center gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => setSlideIndexMap((m) => ({ ...m, [cr.id]: Math.max(0, curSlideIdx - 1) }))}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 px-3 py-1.5 hover:bg-zinc-800"
-                                >
-                                  <ChevronLeft className="h-3.5 w-3.5" /> Prev Slide
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setSlideIndexMap((m) => ({ ...m, [cr.id]: Math.min(slides.length - 1, curSlideIdx + 1) }))}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 px-3 py-1.5 hover:bg-zinc-800"
-                                >
-                                  Next Slide <ChevronRight className="h-3.5 w-3.5" />
-                                </button>
+                                <div className="text-sm font-bold text-zinc-100">{slide.headline}</div>
+                                <p className="text-zinc-400 leading-relaxed">{slide.body}</p>
                               </div>
 
                               <div className="flex flex-wrap gap-2">
                                 <button
                                   type="button"
                                   onClick={() => downloadCarouselSlidePng(cr, curSlideIdx, curTheme)}
-                                  className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3.5 py-2 font-semibold text-zinc-900 hover:bg-white"
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 px-3 py-2 font-medium text-zinc-200 hover:bg-zinc-800"
                                 >
-                                  <Download className="h-3.5 w-3.5" /> Download Slide {curSlideIdx + 1} PNG (1080×1350)
+                                  <Download className="h-3.5 w-3.5" /> Slide {curSlideIdx + 1} PNG
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => slides.forEach((_, idx) => setTimeout(() => downloadCarouselSlidePng(cr, idx, curTheme), idx * 250))}
-                                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 font-semibold text-white hover:bg-indigo-500"
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 px-3 py-2 font-medium text-zinc-200 hover:bg-zinc-800"
                                 >
-                                  <Download className="h-3.5 w-3.5" /> Download All {slides.length} Slides PNG
+                                  <Download className="h-3.5 w-3.5" /> Export All {slides.length} PNGs
                                 </button>
                               </div>
                             </div>
@@ -1235,44 +1388,63 @@ export function SocialAiPage() {
                         )}
 
                         {studioMode === "video" && vscript && (
-                          <div className="space-y-3 text-xs">
-                            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-900/70 p-3">
-                              <div>
-                                <span className="font-semibold text-zinc-100">Cover Hook:</span> {vscript.cover_title} ·{" "}
-                                <span className="text-zinc-400">Music/Vibe: {vscript.music_vibe}</span>
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  copyText(
-                                    `vid-${cr.id}`,
-                                    (vscript.scenes || [])
-                                      .map((sc) => `[${sc.timecode} | ${sc.beat}]\nSPOKEN: ${sc.spoken_line}\nTEXT OVERLAY: ${sc.on_screen_text}\nSHOT: ${sc.camera_shot}\nB-ROLL: ${sc.broll_cue}`)
-                                      .join("\n\n")
-                                  )
-                                }
-                                className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-3 py-1 text-indigo-300"
-                              >
-                                <Copy className="h-3.5 w-3.5" />
-                                {copiedId === `vid-${cr.id}` ? "Copied Shoot Script!" : "Copy Full Video Script"}
-                              </button>
-                            </div>
-                            <div className="space-y-2">
-                              {(vscript.scenes || []).map((sc, i) => (
-                                <div key={i} className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-3 space-y-1.5">
-                                  <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <span className="font-bold text-indigo-400">{sc.timecode} · {sc.beat}</span>
-                                    <span className="rounded bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
-                                      On Screen: "{sc.on_screen_text}"
-                                    </span>
-                                  </div>
-                                  <div className="text-zinc-100 font-medium">“{sc.spoken_line}”</div>
-                                  <div className="grid gap-1 sm:grid-cols-2 text-[11px] text-zinc-400">
-                                    <div><strong className="text-zinc-300">Camera:</strong> {sc.camera_shot}</div>
-                                    <div><strong className="text-zinc-300">B-Roll / Demo:</strong> {sc.broll_cue}</div>
-                                  </div>
+                          <div className="grid gap-5 lg:grid-cols-12 items-start text-xs">
+                            {/* Live 9:16 HTML5/CSS3 Keyframe Motion Graphic Player */}
+                            <div className="lg:col-span-5">
+                              {renderedVideoHtml ? (
+                                <iframe
+                                  title={`Motion Graphic Reel ${cr.id}`}
+                                  sandbox="allow-scripts"
+                                  srcDoc={renderedVideoHtml}
+                                  className="h-[620px] w-full rounded-2xl border border-zinc-800 bg-zinc-950"
+                                />
+                              ) : (
+                                <div className="rounded-xl border border-zinc-800 p-6 text-center text-zinc-500">
+                                  Click Approve / Rebuild Kit to render motion graphic HTML.
                                 </div>
-                              ))}
+                              )}
+                            </div>
+
+                            {/* Scene-by-Scene Spoken + Motion Breakdown */}
+                            <div className="lg:col-span-7 space-y-3">
+                              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-900/70 p-3">
+                                <div>
+                                  <span className="font-semibold text-zinc-100">Cover Hook:</span> {vscript.cover_title} ·{" "}
+                                  <span className="text-zinc-400">{vscript.music_vibe}</span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    copyText(
+                                      `vid-${cr.id}`,
+                                      (vscript.scenes || [])
+                                        .map((sc) => `[${sc.timecode} | ${sc.beat}]\nSPOKEN: ${sc.spoken_line}\nTEXT OVERLAY: ${sc.on_screen_text}\nSHOT: ${sc.camera_shot}\nB-ROLL: ${sc.broll_cue}`)
+                                        .join("\n\n")
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-3 py-1 text-indigo-300"
+                                >
+                                  <Copy className="h-3.5 w-3.5" />
+                                  {copiedId === `vid-${cr.id}` ? "Copied!" : "Copy Script"}
+                                </button>
+                              </div>
+                              <div className="space-y-2 max-h-[540px] overflow-y-auto pr-1">
+                                {(vscript.scenes || []).map((sc, i) => (
+                                  <div key={i} className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-3 space-y-1.5">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <span className="font-bold text-indigo-400">{sc.timecode} · {sc.beat}</span>
+                                      <span className="rounded bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+                                        On Screen: "{sc.on_screen_text}"
+                                      </span>
+                                    </div>
+                                    <div className="text-zinc-100 font-medium">“{sc.spoken_line}”</div>
+                                    <div className="grid gap-1 sm:grid-cols-2 text-[11px] text-zinc-400">
+                                      <div><strong className="text-zinc-300">Motion / Camera:</strong> {sc.camera_shot}</div>
+                                      <div><strong className="text-zinc-300">B-Roll / HUD:</strong> {sc.broll_cue}</div>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
                             </div>
                           </div>
                         )}
@@ -1325,6 +1497,11 @@ export function SocialAiPage() {
                     </div>
                     <div className="font-semibold leading-snug text-zinc-100">{t.topic}</div>
                     <p className="text-[11px] leading-relaxed text-zinc-400">{t.hook_pattern}</p>
+                    {t.brand_angle && (
+                      <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/10 p-2 text-[11px] text-emerald-200 leading-snug">
+                        <span className="font-semibold text-emerald-400">Angle for {goals?.brand_name}:</span> {t.brand_angle}
+                      </div>
+                    )}
                     <div className="flex items-center justify-between border-t border-zinc-800/80 pt-2">
                       <a
                         href={t.source_url}
@@ -1623,6 +1800,50 @@ export function SocialAiPage() {
                 onChange={(e) => setGoalsDraft((g) => ({ ...g, niche: e.target.value }))}
                 className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2"
               />
+            </div>
+            <div className="md:col-span-3">
+              <div className="mb-1 flex items-center justify-between">
+                <label className="font-medium text-indigo-300">
+                  Brand Overview (Max 200 Words — Dissected by our 15-Year Social Strategist for all trends &amp; creatives)
+                </label>
+                <span className="font-mono text-[11px] text-zinc-400">
+                  {(goalsDraft.brand_overview || "").trim() ? (goalsDraft.brand_overview || "").trim().split(/\s+/).length : 0} / 200 words
+                </span>
+              </div>
+              <textarea
+                rows={4}
+                value={goalsDraft.brand_overview || ""}
+                onChange={(e) => {
+                  const w = e.target.value.trim().split(/\s+/).filter(Boolean);
+                  setGoalsDraft((g) => ({ ...g, brand_overview: w.length > 200 ? w.slice(0, 200).join(" ") : e.target.value }));
+                }}
+                placeholder="Describe your brand in <=200 words: who you serve, core offer, pricing edge, buyer truths, and why competitors fall short..."
+                className="w-full rounded-lg border border-indigo-500/40 bg-zinc-950 p-3 text-xs leading-relaxed"
+              />
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] text-zinc-500">
+                  {goals?.brand_strategy?.positioning_thesis
+                    ? `Active Strategy Thesis: ${goals.brand_strategy.positioning_thesis}`
+                    : "Save & click Analyze Brand to extract contrarian pillars."}
+                </span>
+                <button
+                  type="button"
+                  disabled={Boolean(busyMsg)}
+                  onClick={async () => {
+                    setBusyMsg("Saving Brand Overview & running 15-Yr Strategist deep analysis...");
+                    try {
+                      await api.updateSocialGoals(goalsDraft);
+                      await api.analyzeSocialBrand({ brand_overview: goalsDraft.brand_overview || "" });
+                      await loadState();
+                    } finally {
+                      setBusyMsg(null);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600/20 border border-emerald-500/40 px-3 py-1.5 text-[11px] font-medium text-emerald-300 hover:bg-emerald-600/35"
+                >
+                  <Sparkles className="h-3 w-3" /> Analyze Brand Overview (15-Yr Strategist)
+                </button>
+              </div>
             </div>
             <div className="md:col-span-3">
               <label className="mb-1 block font-medium text-zinc-400">
