@@ -290,7 +290,11 @@ export function AuthGate({ initialStatus, onAuthenticated }: AuthGateProps) {
                           authStatus.storage_configured ? "bg-emerald-400" : "bg-amber-400"
                         }`}
                       />
-                      {authStatus.storage_configured ? authStatus.storage_backend : "Setup Required"}
+                      {authStatus.storage_configured
+                        ? authStatus.storage_backend === "vercel_private_blob"
+                          ? "Vercel Private Blob (Active)"
+                          : authStatus.storage_backend
+                        : "Setup Required"}
                     </span>
                   </div>
                   <div className="flex items-center justify-between">

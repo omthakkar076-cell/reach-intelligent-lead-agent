@@ -4,6 +4,7 @@
  * and AI synthesis/chat using Google Gemini, ChatGPT/OpenAI, Claude, Groq, or OpenRouter.
  */
 import crypto from "node:crypto";
+import { get as blobGet, list as blobList, put as blobPut } from "@vercel/blob";
 
 const EXA_MCP_URL = "https://mcp.exa.ai/mcp";
 const UA = "ReachIntelligence/1.0 (+https://vercel.com)";
@@ -1899,7 +1900,15 @@ function getCloudAuthEnv() {
   const upstashToken = String(process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || "").trim();
   const supaUrl = String(process.env.SUPABASE_URL || "").trim().replace(/\/+$/, "");
   const supaKey = String(process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
-  const storageBackend = upstashUrl && upstashToken ? "upstash_kv" : supaUrl && supaKey ? "supabase" : "none";
+  const blobToken = String(process.env.BLOB_READ_WRITE_TOKEN || "").trim();
+  const storageBackend =
+    upstashUrl && upstashToken
+      ? "upstash_kv"
+      : supaUrl && supaKey
+        ? "supabase"
+        : blobToken
+          ? "vercel_private_blob"
+          : "none";
 
   const resendKey = String(process.env.RESEND_API_KEY || "").trim();
   const fromEmail = String(process.env.AUTH_FROM_EMAIL || process.env.OUTREACH_FROM_EMAIL || "Reach Intelligence <onboarding@resend.dev>").trim();
@@ -1925,12 +1934,16 @@ function getCloudAuthEnv() {
             ? "webhook"
             : null;
 
+  const derivedBlobSecret = blobToken
+    ? crypto.createHmac("sha256", blobToken).update("reach-session-key").digest("hex")
+    : "";
   const authSecret = String(
     process.env.AUTH_SESSION_SECRET ||
       process.env.OAUTH_STATE_SECRET ||
       process.env.META_APP_SECRET ||
       upstashToken ||
       supaKey ||
+      derivedBlobSecret ||
       ""
   ).trim();
 
@@ -1941,6 +1954,7 @@ function getCloudAuthEnv() {
     upstashToken,
     supaUrl,
     supaKey,
+    blobToken,
     emailProvider,
     emailOtpConfigured: Boolean(emailProvider),
     resendKey,
@@ -2048,6 +2062,35 @@ async function upstashCmd(env, cmdArray) {
   return d?.result;
 }
 
+function blobUserPath(email) {
+  return `reach-auth/users/${Buffer.from(String(email || "").trim().toLowerCase(), "utf8").toString("base64url")}.json`;
+}
+
+function blobOtpPath(challengeId) {
+  return `reach-auth/otp/${String(challengeId || "").replace(/[^a-zA-Z0-9_-]/g, "")}.json`;
+}
+
+async function blobReadJson(env, pathname) {
+  try {
+    const res = await blobGet(pathname, { access: "private", useCache: false, token: env.blobToken });
+    if (!res || res.statusCode !== 200 || !res.stream) return null;
+    const text = await new Response(res.stream).text();
+    return text ? JSON.parse(text) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function blobWriteJson(env, pathname, data, allowOverwrite = true) {
+  await blobPut(pathname, JSON.stringify(data), {
+    access: "private",
+    addRandomSuffix: false,
+    allowOverwrite,
+    contentType: "application/json",
+    token: env.blobToken,
+  });
+}
+
 async function cloudGetUserByEmail(env, email) {
   if (env.storageBackend === "upstash_kv") {
     const raw = await upstashCmd(env, ["GET", `reach:user:${email}`]);
@@ -2061,6 +2104,9 @@ async function cloudGetUserByEmail(env, email) {
     if (!r.ok) throw new Error(`Supabase HTTP ${r.status}`);
     const rows = await r.json();
     return rows?.[0] || null;
+  }
+  if (env.storageBackend === "vercel_private_blob") {
+    return await blobReadJson(env, blobUserPath(email));
   }
   return null;
 }
@@ -2088,6 +2134,19 @@ async function cloudCreateUserPermanent(env, user) {
     if (!r.ok) throw new Error(`Supabase insert HTTP ${r.status}`);
     const rows = await r.json();
     return rows?.[0] || user;
+  }
+  if (env.storageBackend === "vercel_private_blob") {
+    const exists = await cloudGetUserByEmail(env, user.email);
+    if (exists) throw new Error("PROFILE_ALREADY_EXISTS");
+    try {
+      await blobWriteJson(env, blobUserPath(user.email), user, false);
+    } catch (e) {
+      if (String(e?.message || "").toLowerCase().includes("exist")) {
+        throw new Error("PROFILE_ALREADY_EXISTS");
+      }
+      throw e;
+    }
+    return user;
   }
   throw new Error("CLOUD_DB_NOT_CONFIGURED");
 }
@@ -2119,6 +2178,8 @@ async function cloudUpdateUserLogin(env, user, lastLoginAt) {
       }),
       signal: AbortSignal.timeout(10000),
     }).catch(() => {});
+  } else if (env.storageBackend === "vercel_private_blob") {
+    await blobWriteJson(env, blobUserPath(user.email), updated, true).catch(() => {});
   }
   return updated;
 }
@@ -2142,6 +2203,16 @@ async function cloudListAllUsers(env) {
     if (!r.ok) throw new Error(`Supabase list HTTP ${r.status}`);
     const rows = await r.json();
     return (Array.isArray(rows) ? rows : []).map((u) => sanitizeClientUser(u));
+  }
+  if (env.storageBackend === "vercel_private_blob") {
+    const res = await blobList({ prefix: "reach-auth/users/", limit: 500, token: env.blobToken });
+    const list = [];
+    for (const item of res?.blobs || []) {
+      const u = await blobReadJson(env, item.pathname);
+      if (u && u.email) list.push(sanitizeClientUser(u));
+    }
+    list.sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+    return list;
   }
   return [];
 }
@@ -2197,6 +2268,8 @@ async function cloudUpdateUserAccess(env, targetId, patch) {
       signal: AbortSignal.timeout(10000),
     });
     if (!r.ok) throw new Error(`Supabase update HTTP ${r.status}`);
+  } else if (env.storageBackend === "vercel_private_blob") {
+    await blobWriteJson(env, blobUserPath(full.email), updated, true);
   }
   return sanitizeClientUser(updated);
 }
@@ -2214,6 +2287,8 @@ async function cloudSaveOtpChallenge(env, ch) {
       signal: AbortSignal.timeout(10000),
     });
     if (!r.ok) throw new Error(`Supabase OTP save HTTP ${r.status}`);
+  } else if (env.storageBackend === "vercel_private_blob") {
+    await blobWriteJson(env, blobOtpPath(ch.id), ch, true);
   }
 }
 
@@ -2230,6 +2305,9 @@ async function cloudGetOtpChallenge(env, id) {
     if (!r.ok) return null;
     const rows = await r.json();
     return rows?.[0] || null;
+  }
+  if (env.storageBackend === "vercel_private_blob") {
+    return await blobReadJson(env, blobOtpPath(id));
   }
   return null;
 }
