@@ -2,12 +2,7 @@ export type NavSection =
   | "overview"
   | "lead-scraper"
   | "social-ai"
-  | "new-research"
-  | "deep-research"
-  | "social-research"
-  | "youtube-research"
-  | "github-research"
-  | "web-research"
+  | "competitor-research"
   | "history"
   | "reports"
   | "channels"
@@ -168,6 +163,8 @@ export interface OverviewResponse {
     available_channels: number;
     login_required_channels: number;
     partial_channels: number;
+    saved_lead_reports?: number;
+    total_scraped_leads?: number;
   };
   channels: ChannelInfo[];
   recent_tasks: Array<{
@@ -257,6 +254,9 @@ export interface LeadDiscoverResponse {
 }
 
 export interface LeadScrapeResponse {
+  id?: string;
+  title?: string;
+  saved_report_id?: string;
   industry: string;
   service_type: string;
   location: string;
@@ -266,8 +266,17 @@ export interface LeadScrapeResponse {
   queries_executed: string[];
   notes: string[];
   total_leads: number;
+  hot_leads?: number;
   leads: ScrapedLead[];
   scraped_at: string;
+  created_at?: string;
+}
+
+export interface SavedLeadReport extends LeadScrapeResponse {
+  id: string;
+  title: string;
+  hot_leads: number;
+  created_at: string;
 }
 
 export interface OutreachConfig {

@@ -21,7 +21,16 @@ from .ai_provider import chat_with_research_context, get_public_ai_status, test_
 from .config import APP_HOST, APP_PORT, FRONTEND_DIST_DIR, resolve_agent_reach_bin
 from .db import get_conn, get_setting, init_db, json_dumps, set_setting, utc_now
 from .exporter import export_json, export_markdown, export_pdf
-from .lead_scraper import discover_lead_candidates, enrich_lead_batch, generate_lead_pitch, run_realtime_lead_scrape
+from .lead_scraper import (
+    delete_lead_scrape_report,
+    discover_lead_candidates,
+    enrich_lead_batch,
+    generate_lead_pitch,
+    get_excluded_lead_count,
+    list_lead_scrape_reports,
+    run_realtime_lead_scrape,
+    save_lead_scrape_report,
+)
 from .meta_oauth import (
     OAUTH_STATE_COOKIE,
     STATE_TTL_SECONDS,
@@ -154,12 +163,16 @@ class LeadScrapeRequest(BaseModel):
     sources: list[str] = Field(default_factory=lambda: ["web"])
     engine: Literal["auto", "google_gemini", "live_web"] = "auto"
     max_results: int = Field(default=25, ge=3, le=100)
+    exclude_domains: list[str] = Field(default_factory=list)
+    exclude_companies: list[str] = Field(default_factory=list)
 
 
 class LeadEnrichBatchRequest(BaseModel):
     candidates: list[dict[str, Any]]
     service_type: str = Field(..., min_length=2, max_length=200)
     accuracy_mode: Literal["standard", "deep"] = "deep"
+    exclude_domains: list[str] = Field(default_factory=list)
+    exclude_companies: list[str] = Field(default_factory=list)
 
 
 class OutreachTriggerRequest(BaseModel):
@@ -503,6 +516,9 @@ async def overview(request: Request) -> dict[str, Any]:
             _row_to_report(r)
             for r in conn.execute("SELECT * FROM reports ORDER BY created_at DESC LIMIT 5").fetchall()
         ]
+        lead_totals = conn.execute(
+            "SELECT COUNT(*) AS batches, COALESCE(SUM(total_leads), 0) AS leads FROM lead_scrape_reports"
+        ).fetchone()
 
     connected = [c for c in channels if c["raw_status"] in ("ready", "unverified")]
     login_req = [c for c in channels if c["raw_status"] == "needs_login"]
@@ -516,6 +532,8 @@ async def overview(request: Request) -> dict[str, Any]:
             "available_channels": len([c for c in channels if c["raw_status"] != "not_added"]),
             "login_required_channels": len(login_req),
             "partial_channels": len(partial),
+            "saved_lead_reports": int(lead_totals["batches"] or 0),
+            "total_scraped_leads": int(lead_totals["leads"] or 0),
         },
         "channels": channels,
         "recent_tasks": recent_tasks,
@@ -829,12 +847,20 @@ async def discover_leads_route(req: LeadScrapeRequest) -> dict[str, Any]:
         sources=req.sources,
         engine=req.engine,
         max_results=req.max_results,
+        exclude_domains=req.exclude_domains,
+        exclude_companies=req.exclude_companies,
     )
 
 
 @app.post("/api/leads/enrich-batch")
 async def enrich_leads_batch_route(req: LeadEnrichBatchRequest) -> dict[str, Any]:
-    leads = await enrich_lead_batch(req.candidates, req.service_type.strip(), accuracy_mode=req.accuracy_mode)
+    leads = await enrich_lead_batch(
+        req.candidates,
+        req.service_type.strip(),
+        accuracy_mode=req.accuracy_mode,
+        exclude_domains=req.exclude_domains,
+        exclude_companies=req.exclude_companies,
+    )
     return {"leads": leads, "count": len(leads)}
 
 
@@ -850,7 +876,36 @@ async def scrape_leads_route(req: LeadScrapeRequest) -> dict[str, Any]:
         sources=req.sources,
         engine=req.engine,
         max_results=req.max_results,
+        exclude_domains=req.exclude_domains,
+        exclude_companies=req.exclude_companies,
     )
+
+
+@app.get("/api/leads/excluded")
+async def lead_excluded_status_route() -> dict[str, Any]:
+    return {"excluded_count": get_excluded_lead_count()}
+
+
+@app.get("/api/leads/reports")
+async def list_lead_reports_route(q: str = Query(default="")) -> dict[str, Any]:
+    return {"reports": list_lead_scrape_reports(q), "excluded_count": get_excluded_lead_count()}
+
+
+@app.post("/api/leads/reports")
+async def save_lead_report_route(request: Request) -> dict[str, Any]:
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Invalid lead report payload.")
+    saved = save_lead_scrape_report(body)
+    return {"report": saved, "excluded_count": get_excluded_lead_count()}
+
+
+@app.delete("/api/leads/reports/{report_id}")
+async def delete_lead_report_route(report_id: str) -> dict[str, Any]:
+    ok = delete_lead_scrape_report(report_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Lead report not found")
+    return {"ok": True, "deleted": report_id}
 
 
 @app.post("/api/outreach/trigger")

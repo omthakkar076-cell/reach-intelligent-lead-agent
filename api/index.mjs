@@ -461,6 +461,43 @@ function candidateDedupeKey(rawUrl) {
   }
 }
 
+function normalizeCompanyKey(name) {
+  const cleaned = String(name || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  return cleaned.length >= 3 ? cleaned : "";
+}
+
+function buildExcludeSets(body) {
+  const doms = new Set();
+  const comps = new Set();
+  for (const d of Array.isArray(body?.exclude_domains) ? body.exclude_domains : []) {
+    const raw = String(d || "").trim().toLowerCase();
+    if (!raw) continue;
+    const k = raw.startsWith("http") ? candidateDedupeKey(raw) : raw.replace(/^www\./, "").replace(/^\/+|\/+$/g, "");
+    if (k) doms.add(k);
+  }
+  for (const c of Array.isArray(body?.exclude_companies) ? body.exclude_companies : []) {
+    const ck = normalizeCompanyKey(c);
+    if (ck) comps.add(ck);
+  }
+  return { doms, comps };
+}
+
+function isExcludedLead({ url = "", domain = "", company_name = "", doms, comps }) {
+  if (url) {
+    const k = candidateDedupeKey(url);
+    if (k && doms.has(k)) return true;
+  }
+  if (domain) {
+    const d = String(domain).toLowerCase().replace(/^www\./, "");
+    if (doms.has(d)) return true;
+  }
+  if (company_name) {
+    const ck = normalizeCompanyKey(company_name);
+    if (ck && comps.has(ck)) return true;
+  }
+  return false;
+}
+
 function isEditorialListicle(rawUrl, title) {
   const lu = String(rawUrl || "").toLowerCase();
   const lt = String(title || "").toLowerCase().trim();
@@ -2119,6 +2156,8 @@ export async function GET(request) {
 
   if (path === "/api/history") return json({ tasks: [] });
   if (path === "/api/reports") return json({ reports: [] });
+  if (path === "/api/leads/reports") return json({ reports: [], excluded_count: 0 });
+  if (path === "/api/leads/excluded") return json({ excluded_count: 0 });
 
   if (path === "/api/social-ai/state") {
     return json({
@@ -2753,6 +2792,8 @@ export async function POST(request) {
       for (const b of batches) if (Array.isArray(b)) rawCandidates.push(...b);
     }
 
+    const { doms: exclDoms, comps: exclComps } = buildExcludeSets(body);
+    let skippedPrevious = 0;
     const seen = new Set();
     const deduped = [];
     for (const c of rawCandidates) {
@@ -2760,9 +2801,16 @@ export async function POST(request) {
       if (isEditorialListicle(c.url, c.title)) continue;
       const key = candidateDedupeKey(c.url);
       if (!key || seen.has(key)) continue;
+      if (isExcludedLead({ url: c.url, company_name: c.title || "", doms: exclDoms, comps: exclComps })) {
+        skippedPrevious += 1;
+        continue;
+      }
       seen.add(key);
       deduped.push(c);
       if (deduped.length >= maxResults) break;
+    }
+    if (skippedPrevious > 0) {
+      notes.push(`Excluded ${skippedPrevious} previously scraped lead(s) already saved in Reports.`);
     }
 
     if (isDiscoverOnly) {
@@ -2776,19 +2824,22 @@ export async function POST(request) {
         notes,
         candidates: deduped,
         total_discovered: deduped.length,
+        excluded_count: skippedPrevious,
       });
     }
 
     const enriched = await Promise.all(deduped.slice(0, 25).map((c) => enrichLeadCandidate(c, serviceType, accuracyMode)));
-    const leads = enriched.filter(Boolean).sort((a, b) => {
-      const ah = a.heat_tier === "hot" ? 1 : 0;
-      const bh = b.heat_tier === "hot" ? 1 : 0;
-      if (ah !== bh) return bh - ah;
-      const ae = a.emails?.length ? 1 : 0;
-      const be = b.emails?.length ? 1 : 0;
-      if (ae !== be) return be - ae;
-      return (b.fit_score || 0) - (a.fit_score || 0);
-    });
+    const leads = enriched
+      .filter((l) => l && !isExcludedLead({ url: l.website, domain: l.domain, company_name: l.company_name, doms: exclDoms, comps: exclComps }))
+      .sort((a, b) => {
+        const ah = a.heat_tier === "hot" ? 1 : 0;
+        const bh = b.heat_tier === "hot" ? 1 : 0;
+        if (ah !== bh) return bh - ah;
+        const ae = a.emails?.length ? 1 : 0;
+        const be = b.emails?.length ? 1 : 0;
+        if (ae !== be) return be - ae;
+        return (b.fit_score || 0) - (a.fit_score || 0);
+      });
 
     return json({
       industry,
@@ -2809,9 +2860,33 @@ export async function POST(request) {
     const candidates = Array.isArray(body.candidates) ? body.candidates.slice(0, 20) : [];
     const serviceType = String(body.service_type || "Digital Marketing").trim();
     const accuracyMode = String(body.accuracy_mode || "deep").trim() || "deep";
+    const { doms: exclDoms, comps: exclComps } = buildExcludeSets(body);
     const rows = await Promise.all(candidates.map((c) => enrichLeadCandidate(c, serviceType, accuracyMode)));
-    const leads = rows.filter(Boolean);
+    const leads = rows.filter(
+      (l) => l && !isExcludedLead({ url: l.website, domain: l.domain, company_name: l.company_name, doms: exclDoms, comps: exclComps })
+    );
     return json({ leads, count: leads.length });
+  }
+
+  if (path === "/api/leads/reports") {
+    const leads = Array.isArray(body.leads) ? body.leads : [];
+    const report = {
+      id: body.id || `leadrep_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`,
+      title: body.title || `${body.industry || "General"} · ${body.service_type || "Outreach"} (${body.location || "Global"})`,
+      industry: body.industry || "General",
+      service_type: body.service_type || "Outreach",
+      location: body.location || "Global",
+      company_type: body.company_type || "all",
+      accuracy_mode: body.accuracy_mode || "deep",
+      engine_used: body.engine_used || "Live Scraper",
+      queries_executed: body.queries_executed || [],
+      notes: body.notes || [],
+      total_leads: leads.length,
+      hot_leads: leads.filter((l) => l.heat_tier === "hot").length,
+      leads,
+      created_at: body.scraped_at || nowIso(),
+    };
+    return json({ report, excluded_count: leads.length });
   }
 
   if (path === "/api/outreach/trigger") {

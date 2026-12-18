@@ -417,3 +417,85 @@ def test_meta_instagram_unified_oauth_and_callbacks():
         set_setting("meta_app_id", prev_id)
         set_setting("meta_app_secret", prev_sec)
         set_setting("meta_login_config_id", prev_cfg)
+
+
+def test_lead_scraper_autosave_and_exclusion():
+    from app.db import get_conn
+    from app.lead_scraper import get_excluded_lead_sets
+
+    report_id = None
+    try:
+        with TestClient(app) as client:
+            save_res = client.post(
+                "/api/leads/reports",
+                json={
+                    "industry": "TestSaaS",
+                    "service_type": "SEO",
+                    "location": "India",
+                    "company_type": "startup",
+                    "accuracy_mode": "deep",
+                    "engine_used": "UnitTest Scraper",
+                    "queries_executed": ["test saas query"],
+                    "notes": [],
+                    "leads": [
+                        {
+                            "company_name": "UniqueAlphaExampleCo",
+                            "domain": "unique-alpha-example-xyz123.com",
+                            "website": "https://unique-alpha-example-xyz123.com",
+                            "heat_tier": "hot",
+                            "fit_score": 92,
+                            "emails": ["hello@unique-alpha-example-xyz123.com"],
+                            "phones": [],
+                            "gaps": ["Missing analytics"],
+                            "tech_stack": [],
+                            "socials": {},
+                            "description": "Test company",
+                            "source_engine": "UnitTest",
+                            "scrape_status": "scraped",
+                            "scraped_at": "2026-12-18T18:00:00Z",
+                        }
+                    ],
+                },
+            )
+            assert save_res.status_code == 200
+            rep = save_res.json()["report"]
+            report_id = rep["id"]
+            assert rep["total_leads"] == 1
+            assert rep["hot_leads"] == 1
+
+            # Verify it appears under Saved Reports -> Leads Scraper API
+            list_res = client.get("/api/leads/reports?q=TestSaaS")
+            assert list_res.status_code == 200
+            assert any(r["id"] == report_id for r in list_res.json()["reports"])
+
+            # Verify persisted exclusion sets block that domain and company name from reappearing in enrich-batch
+            dom_excl, comp_excl = get_excluded_lead_sets()
+            assert "unique-alpha-example-xyz123.com" in dom_excl
+            assert "uniquealphaexampleco" in comp_excl
+
+            batch_res = client.post(
+                "/api/leads/enrich-batch",
+                json={
+                    "candidates": [
+                        {
+                            "title": "UniqueAlphaExampleCo",
+                            "url": "https://unique-alpha-example-xyz123.com",
+                            "snippet": "Test company",
+                            "source_engine": "UnitTest",
+                        }
+                    ],
+                    "service_type": "SEO",
+                },
+            )
+            assert batch_res.status_code == 200
+            assert batch_res.json()["leads"] == []
+
+            # Delete test report cleanly
+            if report_id:
+                del_res = client.delete(f"/api/leads/reports/{report_id}")
+                assert del_res.status_code == 200
+    finally:
+        with get_conn() as conn:
+            conn.execute("DELETE FROM scraped_lead_history WHERE domain = ?", ("unique-alpha-example-xyz123.com",))
+            if report_id:
+                conn.execute("DELETE FROM lead_scrape_reports WHERE id = ?", (report_id,))

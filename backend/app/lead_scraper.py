@@ -8,13 +8,14 @@ import ipaddress
 import json
 import re
 import socket
+import uuid
 from typing import Any
 from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
 import httpx
 
 from .ai_provider import _call_anthropic, _call_gemini, _call_openai_compatible, get_ai_config
-from .db import utc_now
+from .db import get_conn, json_dumps, utc_now
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -349,6 +350,210 @@ def _candidate_dedupe_key(url: str) -> str:
         path = "/".join(p for p in parsed.path.split("/") if p)[:80].lower()
         return f"{host}/{path}" if path else host
     return host
+
+
+def normalize_company_key(name: str) -> str:
+    """Normalize a company name for strict cross-run deduplication."""
+    cleaned = re.sub(r"[^a-z0-9]", "", str(name or "").lower())
+    return cleaned if len(cleaned) >= 3 else ""
+
+
+def _normalize_exclude_entry(raw: str) -> str:
+    s = str(raw or "").strip().lower()
+    if not s:
+        return ""
+    if s.startswith("http://") or s.startswith("https://"):
+        return _candidate_dedupe_key(s)
+    return s.lstrip("www.").strip("/")
+
+
+def get_excluded_lead_sets(
+    extra_domains: list[str] | None = None,
+    extra_companies: list[str] | None = None,
+) -> tuple[set[str], set[str]]:
+    """Return persistent sets of previously scraped domain/listing keys and normalized company keys."""
+    dom_keys: set[str] = set()
+    comp_keys: set[str] = set()
+    try:
+        with get_conn() as conn:
+            rows = conn.execute("SELECT lead_key, domain, company_key FROM scraped_lead_history").fetchall()
+            for r in rows:
+                if r["lead_key"]:
+                    dom_keys.add(str(r["lead_key"]).lower())
+                if r["domain"]:
+                    dom_keys.add(str(r["domain"]).lower().lstrip("www."))
+                if r["company_key"]:
+                    comp_keys.add(str(r["company_key"]).lower())
+    except Exception:
+        pass
+    for d in extra_domains or []:
+        nd = _normalize_exclude_entry(d)
+        if nd:
+            dom_keys.add(nd)
+    for c in extra_companies or []:
+        nc = normalize_company_key(c)
+        if nc:
+            comp_keys.add(nc)
+    return dom_keys, comp_keys
+
+
+def get_excluded_lead_count() -> int:
+    try:
+        with get_conn() as conn:
+            row = conn.execute("SELECT COUNT(*) AS c FROM scraped_lead_history").fetchone()
+            return int(row["c"] or 0)
+    except Exception:
+        return 0
+
+
+def _is_excluded_lead(
+    *,
+    url: str = "",
+    domain: str = "",
+    company_name: str = "",
+    dom_keys: set[str],
+    comp_keys: set[str],
+) -> bool:
+    if url:
+        k = _candidate_dedupe_key(url)
+        if k and k in dom_keys:
+            return True
+    if domain:
+        d = domain.lower().lstrip("www.")
+        if d in dom_keys:
+            return True
+    if company_name:
+        ck = normalize_company_key(company_name)
+        if ck and ck in comp_keys:
+            return True
+    return False
+
+
+def save_lead_scrape_report(payload: dict[str, Any]) -> dict[str, Any]:
+    """Persist a Lead Scraper batch under Saved Reports -> Leads Scraper and register all scraped leads to exclude from future runs."""
+    leads = list(payload.get("leads") or [])
+    industry = str(payload.get("industry") or "General").strip() or "General"
+    service_type = str(payload.get("service_type") or "Outreach").strip() or "Outreach"
+    location = str(payload.get("location") or "Global").strip() or "Global"
+    company_type = str(payload.get("company_type") or "all").strip() or "all"
+    accuracy_mode = str(payload.get("accuracy_mode") or "deep").strip() or "deep"
+    engine_used = str(payload.get("engine_used") or "Live Scraper").strip()
+    queries = list(payload.get("queries_executed") or [])
+    notes = list(payload.get("notes") or [])
+    created_at = str(payload.get("scraped_at") or utc_now())
+    report_id = str(payload.get("id") or f"leadrep_{uuid.uuid4().hex[:12]}")
+    title = str(payload.get("title") or f"{industry} · {service_type} ({location})")
+    hot_count = sum(1 for l in leads if l.get("heat_tier") == "hot")
+
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO lead_scrape_reports
+            (id, title, industry, service_type, location, company_type, accuracy_mode, engine_used, queries_json, notes_json, total_leads, hot_leads, leads_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                report_id,
+                title,
+                industry,
+                service_type,
+                location,
+                company_type,
+                accuracy_mode,
+                engine_used,
+                json_dumps(queries),
+                json_dumps(notes),
+                len(leads),
+                hot_count,
+                json_dumps(leads),
+                created_at,
+            ),
+        )
+        for lead in leads:
+            website = str(lead.get("website") or lead.get("listing_url") or "").strip()
+            domain = str(lead.get("domain") or "").lower().lstrip("www.")
+            lkey = _candidate_dedupe_key(website) if website else domain
+            if not lkey:
+                lkey = normalize_company_key(str(lead.get("company_name") or ""))
+            if not lkey:
+                continue
+            comp_key = normalize_company_key(str(lead.get("company_name") or domain))
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO scraped_lead_history
+                (lead_key, domain, company_key, website, company_name, report_id, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    lkey,
+                    domain or lkey,
+                    comp_key,
+                    website,
+                    str(lead.get("company_name") or domain)[:120],
+                    report_id,
+                    created_at,
+                ),
+            )
+
+    return {
+        "id": report_id,
+        "title": title,
+        "industry": industry,
+        "service_type": service_type,
+        "location": location,
+        "company_type": company_type,
+        "accuracy_mode": accuracy_mode,
+        "engine_used": engine_used,
+        "queries_executed": queries,
+        "notes": notes,
+        "total_leads": len(leads),
+        "hot_leads": hot_count,
+        "leads": leads,
+        "created_at": created_at,
+    }
+
+
+def list_lead_scrape_reports(q: str = "") -> list[dict[str, Any]]:
+    term = f"%{q.strip()}%"
+    with get_conn() as conn:
+        if q.strip():
+            rows = conn.execute(
+                """
+                SELECT * FROM lead_scrape_reports
+                WHERE title LIKE ? OR industry LIKE ? OR service_type LIKE ? OR location LIKE ?
+                ORDER BY created_at DESC LIMIT 100
+                """,
+                (term, term, term, term),
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM lead_scrape_reports ORDER BY created_at DESC LIMIT 100").fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        out.append(
+            {
+                "id": r["id"],
+                "title": r["title"],
+                "industry": r["industry"],
+                "service_type": r["service_type"],
+                "location": r["location"],
+                "company_type": r["company_type"],
+                "accuracy_mode": r["accuracy_mode"],
+                "engine_used": r["engine_used"],
+                "queries_executed": json.loads(r["queries_json"]),
+                "notes": json.loads(r["notes_json"]),
+                "total_leads": int(r["total_leads"]),
+                "hot_leads": int(r["hot_leads"]),
+                "leads": json.loads(r["leads_json"]),
+                "created_at": r["created_at"],
+            }
+        )
+    return out
+
+
+def delete_lead_scrape_report(report_id: str) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM lead_scrape_reports WHERE id = ?", (report_id,))
+        return cur.rowcount > 0
 
 
 def _is_editorial_listicle(url: str, title: str) -> bool:
@@ -707,8 +912,10 @@ async def discover_lead_candidates(
     sources: list[str] | None = None,
     engine: str = "auto",
     max_results: int = 25,
+    exclude_domains: list[str] | None = None,
+    exclude_companies: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Discover up to 100 unique business candidates across Google Search (Gemini), Exa, and DuckDuckGo."""
+    """Discover up to 100 unique business candidates across Google Search (Gemini), Exa, and DuckDuckGo, excluding previously scraped leads."""
     sources = list(sources or ["web"])
     if company_type == "no_website":
         for extra_src in ("instagram", "directories"):
@@ -811,6 +1018,8 @@ async def discover_lead_candidates(
                 if isinstance(batch, list):
                     raw_candidates.extend(batch)
 
+    dom_excl, comp_excl = get_excluded_lead_sets(exclude_domains, exclude_companies)
+    skipped_previous = 0
     deduped: list[dict[str, Any]] = []
     seen_keys: set[str] = set()
     for c in raw_candidates:
@@ -823,10 +1032,16 @@ async def discover_lead_candidates(
         key = _candidate_dedupe_key(url)
         if not key or key in seen_keys:
             continue
+        if _is_excluded_lead(url=url, company_name=title, dom_keys=dom_excl, comp_keys=comp_excl):
+            skipped_previous += 1
+            continue
         seen_keys.add(key)
         deduped.append(c)
         if len(deduped) >= max_results:
             break
+
+    if skipped_previous > 0:
+        notes.append(f"Excluded {skipped_previous} previously scraped lead(s) already saved in Reports.")
 
     return {
         "industry": industry,
@@ -838,6 +1053,7 @@ async def discover_lead_candidates(
         "notes": notes,
         "candidates": deduped,
         "total_discovered": len(deduped),
+        "excluded_count": skipped_previous,
     }
 
 
@@ -1053,10 +1269,13 @@ async def enrich_lead_batch(
     candidates: list[dict[str, Any]],
     service_type: str,
     accuracy_mode: str = "deep",
+    exclude_domains: list[str] | None = None,
+    exclude_companies: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Scrape contact info, buying-intent signals, website status, and gaps for candidate URLs."""
     if not candidates:
         return []
+    dom_excl, comp_excl = get_excluded_lead_sets(exclude_domains, exclude_companies)
     sem = asyncio.Semaphore(8 if accuracy_mode == "deep" else 12)
     async with httpx.AsyncClient(timeout=14.0, follow_redirects=True) as client:
 
@@ -1065,7 +1284,18 @@ async def enrich_lead_batch(
                 return await _enrich_lead_candidate(client, c, service_type, accuracy_mode=accuracy_mode)
 
         rows = await asyncio.gather(*(_guarded(c) for c in candidates[:100]))
-    leads = [r for r in rows if r is not None]
+    leads = [
+        r
+        for r in rows
+        if r is not None
+        and not _is_excluded_lead(
+            url=str(r.get("website") or ""),
+            domain=str(r.get("domain") or ""),
+            company_name=str(r.get("company_name") or ""),
+            dom_keys=dom_excl,
+            comp_keys=comp_excl,
+        )
+    ]
     leads.sort(key=lambda x: (1 if x["emails"] else 0, x["fit_score"]), reverse=True)
     return leads
 
@@ -1081,8 +1311,10 @@ async def run_realtime_lead_scrape(
     sources: list[str] | None = None,
     engine: str = "auto",
     max_results: int = 25,
+    exclude_domains: list[str] | None = None,
+    exclude_companies: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Single-call discovery + enrichment up to 100 leads."""
+    """Single-call discovery + enrichment up to 100 leads, auto-saving to Saved Reports -> Leads Scraper."""
     disc = await discover_lead_candidates(
         industry=industry,
         service_type=service_type,
@@ -1092,10 +1324,18 @@ async def run_realtime_lead_scrape(
         sources=sources,
         engine=engine,
         max_results=max_results,
+        exclude_domains=exclude_domains,
+        exclude_companies=exclude_companies,
     )
-    leads = await enrich_lead_batch(disc["candidates"], service_type, accuracy_mode=accuracy_mode)
+    leads = await enrich_lead_batch(
+        disc["candidates"],
+        service_type,
+        accuracy_mode=accuracy_mode,
+        exclude_domains=exclude_domains,
+        exclude_companies=exclude_companies,
+    )
     leads.sort(key=lambda x: (1 if x["heat_tier"] == "hot" else 0, 1 if x["emails"] else 0, x["fit_score"]), reverse=True)
-    return {
+    res_payload = {
         "industry": industry,
         "service_type": service_type,
         "location": location,
@@ -1108,6 +1348,10 @@ async def run_realtime_lead_scrape(
         "leads": leads,
         "scraped_at": utc_now(),
     }
+    if leads:
+        saved = save_lead_scrape_report(res_payload)
+        res_payload["saved_report_id"] = saved["id"]
+    return res_payload
 
 
 async def generate_lead_pitch(lead: dict[str, Any], service_type: str) -> dict[str, str]:

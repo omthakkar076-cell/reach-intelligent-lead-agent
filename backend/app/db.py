@@ -234,6 +234,33 @@ def init_db() -> None:
                     status TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS lead_scrape_reports (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    industry TEXT NOT NULL,
+                    service_type TEXT NOT NULL,
+                    location TEXT NOT NULL,
+                    company_type TEXT NOT NULL,
+                    accuracy_mode TEXT NOT NULL,
+                    engine_used TEXT NOT NULL,
+                    queries_json TEXT NOT NULL,
+                    notes_json TEXT NOT NULL,
+                    total_leads INTEGER NOT NULL DEFAULT 0,
+                    hot_leads INTEGER NOT NULL DEFAULT 0,
+                    leads_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS scraped_lead_history (
+                    lead_key TEXT PRIMARY KEY,
+                    domain TEXT NOT NULL,
+                    company_key TEXT NOT NULL,
+                    website TEXT,
+                    company_name TEXT,
+                    report_id TEXT,
+                    created_at TEXT NOT NULL
+                );
                 """
             )
             # Safe schema migrations for existing SQLite DBs

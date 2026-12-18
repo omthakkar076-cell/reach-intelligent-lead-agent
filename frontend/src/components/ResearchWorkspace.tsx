@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { AlertCircle, GitBranch, Globe, Layers, Loader2, Play, Sparkles, Youtube } from "lucide-react";
 import { api, apiUrl } from "../api";
-import type { ChannelInfo, NavSection, ResearchDepth, ResearchMode, ResearchTaskBundle } from "../types";
+import type { ChannelInfo, ResearchDepth, ResearchMode, ResearchTaskBundle } from "../types";
 import { ResearchResultsView } from "./ResearchResultsView";
 import { ChannelStatusBadge } from "./StatusBadge";
 
@@ -75,7 +75,7 @@ export function ResearchWorkspace({
   onSelectBundle,
   onCompleted,
 }: {
-  section: NavSection;
+  section: string;
   channels: ChannelInfo[];
   initialDraft: { query: string; mode: ResearchMode; channels: string[]; nonce: number } | null;
   activeBundle: ResearchTaskBundle | null;

@@ -194,9 +194,13 @@ function companyTypeLabel(t?: string): string {
 export function LeadScraperPage({
   onOpenSettings,
   onOpenChannels,
+  onOpenSavedLeads,
+  onSavedLeadReport,
 }: {
   onOpenSettings: () => void;
   onOpenChannels?: () => void;
+  onOpenSavedLeads?: () => void;
+  onSavedLeadReport?: () => void;
 }) {
   const [industry, setIndustry] = useState("E-commerce & D2C");
   const [serviceType, setServiceType] = useState("Website Development");
@@ -228,9 +232,11 @@ export function LeadScraperPage({
   const [pitchByDomain, setPitchByDomain] = useState<Record<string, { pitch: string; provider: string }>>({});
   const [pitchLoading, setPitchLoading] = useState<Record<string, boolean>>({});
 
-  // Live Email & WhatsApp Campaign Readiness Check
+  // Live Email & WhatsApp Campaign Readiness Check + Auto-Save / Exclusion Count
   const [outreachStatus, setOutreachStatus] = useState<OutreachStatusResponse | null>(null);
   const [checkingOutreach, setCheckingOutreach] = useState(false);
+  const [excludedLeadCount, setExcludedLeadCount] = useState(0);
+  const [autoSavedNotice, setAutoSavedNotice] = useState<string | null>(null);
 
   // Bulk Selection & 1-Click Outreach State
   const [selectedDomains, setSelectedDomains] = useState<Set<string>>(new Set());
@@ -259,6 +265,10 @@ export function LeadScraperPage({
 
   useEffect(() => {
     checkCampaignConnections();
+    api
+      .getExcludedLeadCount()
+      .then((res) => setExcludedLeadCount(res.excluded_count || 0))
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -292,6 +302,7 @@ export function LeadScraperPage({
     setPitchByDomain({});
     setSelectedDomains(new Set());
     setCampaignReport(null);
+    setAutoSavedNotice(null);
     setFilterMode("all");
     setProgressMsg(`Searching Google & internet sources for up to ${maxResults} high-intent leads...`);
 
@@ -333,7 +344,7 @@ export function LeadScraperPage({
       for (let i = 0; i < candidates.length; i += chunkSize) {
         const batchIdx = Math.floor(i / chunkSize) + 1;
         setProgressMsg(
-          `Found ${candidates.length} candidates — running ${accuracyMode === "deep" ? "100% Deep Verification" : "Standard"} scrape (batch ${batchIdx}/${totalChunks})...`
+          `Found ${candidates.length} new candidates — running ${accuracyMode === "deep" ? "100% Deep Verification" : "Standard"} scrape (batch ${batchIdx}/${totalChunks})...`
         );
         const batch = candidates.slice(i, i + chunkSize);
         const res = await api.enrichLeadBatch(batch, serviceType.trim(), accuracyMode);
@@ -347,7 +358,7 @@ export function LeadScraperPage({
           if (ae !== be) return be - ae;
           return (b.fit_score || 0) - (a.fit_score || 0);
         });
-        setResult({
+        const snapshot: LeadScrapeResponse = {
           industry: disc.industry,
           service_type: disc.service_type,
           location: disc.location,
@@ -359,7 +370,18 @@ export function LeadScraperPage({
           total_leads: sorted.length,
           leads: sorted,
           scraped_at: new Date().toISOString(),
-        });
+        };
+        setResult(snapshot);
+        if (i + chunkSize >= candidates.length && sorted.length > 0) {
+          try {
+            const savedRes = await api.saveLeadReport(snapshot);
+            setExcludedLeadCount(savedRes.excluded_count || excludedLeadCount + sorted.length);
+            setAutoSavedNotice(
+              `Auto-saved ${sorted.length} lead(s) to Saved Reports → Leads Scraper. These leads will never appear again in future scrapes.`
+            );
+            onSavedLeadReport?.();
+          } catch {}
+        }
       }
     } catch (err: any) {
       setError(err?.message || "Failed to scrape leads.");
@@ -546,16 +568,36 @@ export function LeadScraperPage({
       >
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <div className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-400">
-              <ShieldCheck className="h-3 w-3" />
-              100% Grounded Lead Verification · Up to 100 Hot Leads + 1-Click Outreach
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-400">
+                <ShieldCheck className="h-3 w-3" />
+                100% Grounded Lead Verification · Up to 100 Hot Leads + 1-Click Outreach
+              </div>
+              <span className="rounded-full border border-zinc-300 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-950 px-2.5 py-0.5 text-[11px] text-zinc-500">
+                {excludedLeadCount} previously scraped lead(s) auto-excluded
+              </span>
             </div>
             <h1 className="mt-2 text-xl font-semibold text-zinc-900 dark:text-zinc-50">
               High-Volume Lead Scraper & 1-Click Outreach
             </h1>
             <p className="mt-0.5 text-xs text-zinc-500">
-              Discover startups, e-commerce brands, local SMBs, or businesses without a website. Verified live via JSON-LD, page crawl, and buying-intent signals.
+              Discover startups, e-commerce brands, local SMBs, or businesses without a website. Results auto-save under Saved Reports → Leads Scraper and are never repeated.
             </p>
+            {autoSavedNotice && (
+              <div className="mt-2 inline-flex flex-wrap items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-[11px] text-emerald-300">
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                <span>{autoSavedNotice}</span>
+                {onOpenSavedLeads && (
+                  <button
+                    type="button"
+                    onClick={onOpenSavedLeads}
+                    className="font-semibold underline hover:text-emerald-200"
+                  >
+                    View Saved Reports → Leads Scraper
+                  </button>
+                )}
+              </div>
+            )}
           </div>
           <button
             type="button"

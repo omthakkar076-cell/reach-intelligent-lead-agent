@@ -1,11 +1,17 @@
 import React, { useState } from "react";
 import {
+  Activity,
   ArrowRight,
+  ArrowUpRight,
   Building2,
+  CheckCircle2,
+  Database,
   FileText,
   GitBranch,
   Layers,
   MessageSquareWarning,
+  Plug,
+  Radar,
   Search,
   Sparkles,
   Target,
@@ -21,79 +27,68 @@ const TEMPLATES: Array<{
   mode: ResearchMode;
   nav: NavSection;
   channels: string[];
+  researchTypes: string[];
   sampleQuery: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
   {
-    title: "Competitor Analysis",
-    desc: "Compare positioning, services, content, and differentiators.",
+    title: "Multi-Competitor Positioning",
+    desc: "Compare offers, pricing tiers, messaging & differentiation gaps.",
     mode: "competitor",
-    nav: "new-research",
+    nav: "competitor-research",
     channels: ["web", "youtube", "github"],
-    sampleQuery: "Analyse top AI marketing agencies and identify their services, positioning, target audience, content strategies and competitive advantages.",
+    researchTypes: ["positioning", "web", "deep"],
+    sampleQuery: "Compare services, pricing positioning, target audience, and unfair competitive advantages.",
     icon: Layers,
   },
   {
-    title: "Market Research",
-    desc: "Map demand, category leaders, pricing, and market gaps.",
+    title: "Market Demand & Gaps",
+    desc: "Map category leaders, buyer segments & whitespace opportunities.",
     mode: "deep",
-    nav: "deep-research",
+    nav: "competitor-research",
     channels: ["web", "youtube", "reddit"],
-    sampleQuery: "Research the conversational AI market in India including major vendors, buyer segments, and growth opportunities.",
+    researchTypes: ["positioning", "social", "deep"],
+    sampleQuery: "Research the conversational AI market in India including major vendors, buyer segments, and growth gaps.",
     icon: TrendingUp,
   },
   {
-    title: "Customer Pain Point Research",
-    desc: "Surface recurring complaints and unmet customer needs.",
+    title: "Customer Pain Point Mining",
+    desc: "Surface recurring complaints & unmet buyer frustrations.",
     mode: "pain_points",
-    nav: "social-research",
+    nav: "competitor-research",
     channels: ["reddit", "web", "v2ex"],
-    sampleQuery: "Problems businesses face with digital marketing agencies",
+    researchTypes: ["social", "web"],
+    sampleQuery: "Recurring problems customers face with existing competitors and agencies.",
     icon: MessageSquareWarning,
   },
   {
-    title: "Content Research",
-    desc: "Discover high-performing angles, hooks, and content themes.",
-    mode: "social",
-    nav: "social-research",
-    channels: ["web", "youtube", "instagram"],
-    sampleQuery: "AI automation marketing workflows and viral B2B content formats",
-    icon: Sparkles,
-  },
-  {
-    title: "YouTube Research",
-    desc: "Search videos, extract transcripts, and uncover topic gaps.",
+    title: "YouTube Content Gap Audit",
+    desc: "Uncover competitor video angles, hooks & high-intent topics.",
     mode: "youtube",
-    nav: "youtube-research",
+    nav: "competitor-research",
     channels: ["youtube"],
-    sampleQuery: "AI agents for marketing automation workflow tutorials",
+    researchTypes: ["youtube"],
+    sampleQuery: "AI automation workflows and top-performing educational video angles.",
     icon: Youtube,
   },
   {
-    title: "GitHub Project Research",
-    desc: "Evaluate open-source tools, stars, languages, and activity.",
+    title: "GitHub & Tech Stack Audit",
+    desc: "Inspect open-source tools, repository activity & engineering stack.",
     mode: "github",
-    nav: "github-research",
+    nav: "competitor-research",
     channels: ["github"],
-    sampleQuery: "autonomous AI marketing agent open source",
+    researchTypes: ["github"],
+    sampleQuery: "Open-source AI agent tooling, repo velocity, and developer ecosystem.",
     icon: GitBranch,
   },
   {
-    title: "Industry Trend Analysis",
-    desc: "Track emerging shifts across blogs, Pulse, and developer hubs.",
-    mode: "deep",
-    nav: "deep-research",
-    channels: ["web", "linkedin", "v2ex"],
-    sampleQuery: "Digital marketing and AI personalization trends in 2026",
-    icon: TrendingUp,
-  },
-  {
-    title: "Company Research",
-    desc: "Profile a company's product, tech footprint, and public sentiment.",
+    title: "Deep Company Dossier",
+    desc: "Profile a competitor's funnel, product offers & public footprint.",
     mode: "competitor",
-    nav: "web-research",
+    nav: "competitor-research",
     channels: ["web", "github", "youtube"],
-    sampleQuery: "Research HubSpot AI marketing tools, pricing positioning, and developer ecosystem",
+    researchTypes: ["positioning", "web", "youtube", "github"],
+    sampleQuery: "Full positioning, product architecture, and go-to-market content teardown.",
     icon: Building2,
   },
 ];
@@ -107,7 +102,13 @@ export function OverviewPage({
 }: {
   data: OverviewResponse | null;
   loading: boolean;
-  onLaunchTemplate: (opts: { query: string; mode: ResearchMode; channels: string[]; nav: NavSection }) => void;
+  onLaunchTemplate: (opts: {
+    query: string;
+    mode: ResearchMode;
+    channels: string[];
+    researchTypes?: string[];
+    nav: NavSection;
+  }) => void;
   onOpenTask: (taskId: string) => void;
   onNavigate: (nav: NavSection) => void;
 }) {
@@ -118,94 +119,190 @@ export function OverviewPage({
     if (!heroQuery.trim()) return;
     onLaunchTemplate({
       query: heroQuery.trim(),
-      mode: "general",
+      mode: "competitor",
       channels: ["web", "youtube", "github"],
-      nav: "new-research",
+      researchTypes: ["positioning", "web", "social"],
+      nav: "competitor-research",
     });
   };
 
   const metrics = data?.metrics;
+  const aiStatus = data?.ai_status;
 
   return (
     <div className="space-y-6">
-      {/* Hero Research Bar */}
-      <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/70 p-6 shadow-sm">
-        <div className="mx-auto max-w-3xl text-center">
-          <div className="inline-flex items-center gap-1.5 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-3 py-1 text-[11px] font-medium text-indigo-400">
-            <Sparkles className="h-3 w-3" />
-            Powered by Agent Reach v1.6.2
+      {/* Executive Command Center Hero */}
+      <div className="relative overflow-hidden rounded-2xl border border-zinc-200/90 dark:border-zinc-800/90 bg-white dark:bg-zinc-900/75 p-7 shadow-sm">
+        <div className="pointer-events-none absolute -top-32 left-1/2 h-72 w-[540px] -translate-x-1/2 rounded-full bg-indigo-500/12 blur-3xl" />
+        <div className="relative mx-auto max-w-3xl text-center">
+          <div className="inline-flex flex-wrap items-center justify-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-3 py-1 text-[11px] font-medium text-indigo-400">
+              <Sparkles className="h-3 w-3" />
+              Reach Intelligence Workspace
+            </span>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 px-3 py-1 text-[11px] text-zinc-500">
+              <span className={`h-1.5 w-1.5 rounded-full ${aiStatus?.configured ? "bg-emerald-400" : "bg-amber-400"}`} />
+              {aiStatus?.configured ? `AI Ready · ${aiStatus.provider}` : "Configure AI Key in Settings"}
+            </span>
           </div>
-          <h1 className="mt-3 text-2xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">
-            What do you want to research today?
+
+          <h1 className="mt-4 text-2xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-50 sm:text-3xl">
+            What are we discovering today?
           </h1>
-          <p className="mt-1 text-sm text-zinc-500">
-            Research Anything. Discover Everything. Search across Web, YouTube, GitHub, V2EX, and public social channels.
+          <p className="mt-1.5 text-sm text-zinc-500">
+            Scrape unique high-intent leads, benchmark up to 10 competitors, and ship Content DNA campaigns from one command center.
           </p>
 
-          <form onSubmit={handleHeroSubmit} className="mt-5 flex gap-2">
+          <form onSubmit={handleHeroSubmit} className="mt-6 flex flex-col gap-2.5 sm:flex-row">
             <div className="relative flex-1">
               <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
               <input
                 value={heroQuery}
                 onChange={(e) => setHeroQuery(e.target.value)}
-                placeholder="e.g. Analyse top AI marketing agencies, positioning, and customer pain points..."
-                className="w-full rounded-xl border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 py-3 pl-10 pr-4 text-sm text-zinc-900 dark:text-zinc-100 outline-none focus:border-indigo-500"
+                placeholder="Enter a market question or competitor angle (e.g. Compare HubSpot, Pipedrive & Zoho pricing + gaps)..."
+                className="w-full rounded-xl border border-zinc-300 dark:border-zinc-700/90 bg-zinc-50 dark:bg-zinc-950/90 py-3 pl-10 pr-4 text-sm text-zinc-900 dark:text-zinc-100 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
               />
             </div>
             <button
               type="submit"
-              className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-medium text-white hover:bg-indigo-500"
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-5 py-3 text-sm font-medium text-white shadow-sm shadow-indigo-500/25 hover:opacity-95"
             >
-              Start Research
+              Competitor Research
               <ArrowRight className="h-4 w-4" />
             </button>
           </form>
-        </div>
-      </div>
 
-      {/* Real KPI Cards */}
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
-        {[
-          { label: "Total Tasks", value: metrics?.total_tasks ?? (loading ? "…" : 0) },
-          { label: "Completed", value: metrics?.completed_tasks ?? (loading ? "…" : 0), accent: "text-emerald-400" },
-          { label: "Failed", value: metrics?.failed_tasks ?? (loading ? "…" : 0), accent: "text-rose-400" },
-          { label: "Connected Channels", value: metrics?.connected_channels ?? (loading ? "…" : 0), accent: "text-emerald-400" },
-          { label: "Available Channels", value: metrics?.available_channels ?? (loading ? "…" : 0) },
-          { label: "Login Required", value: metrics?.login_required_channels ?? (loading ? "…" : 0), accent: "text-amber-400" },
-        ].map((card) => (
-          <div
-            key={card.label}
-            className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-4"
-          >
-            <div className="text-[11px] font-medium text-zinc-500">{card.label}</div>
-            <div className={`mt-1 text-2xl font-semibold tracking-tight ${card.accent || "text-zinc-900 dark:text-zinc-50"}`}>
-              {card.value}
-            </div>
-          </div>
-        ))}
-      </div>
-
-      {/* Quick-Start Templates */}
-      <div>
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Quick-Start Research & Lead Templates</h2>
-          <div className="flex items-center gap-3">
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-xs">
             <button
+              type="button"
               onClick={() => onNavigate("lead-scraper")}
-              className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-400 hover:bg-emerald-500/20"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-1.5 font-medium text-emerald-500 dark:text-emerald-300 hover:bg-emerald-500/20"
             >
               <Target className="h-3.5 w-3.5" />
-              Open Real-Time Lead Scraper
+              Open Lead Scraper
             </button>
             <button
-              onClick={() => onNavigate("channels")}
-              className="text-xs text-indigo-400 hover:underline"
+              type="button"
+              onClick={() => onNavigate("social-ai")}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-3.5 py-1.5 font-medium text-indigo-500 dark:text-indigo-300 hover:bg-indigo-500/20"
             >
-              Check Channel Status →
+              <TrendingUp className="h-3.5 w-3.5" />
+              Open Social AI Studio
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate("reports")}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 px-3.5 py-1.5 font-medium text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+            >
+              <FileText className="h-3.5 w-3.5" />
+              Saved Reports
             </button>
           </div>
         </div>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      </div>
+
+      {/* Real KPI Strip */}
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
+        {[
+          { label: "Total Research", value: metrics?.total_tasks ?? (loading ? "…" : 0), icon: Activity, tone: "text-indigo-400" },
+          { label: "Completed", value: metrics?.completed_tasks ?? (loading ? "…" : 0), icon: CheckCircle2, tone: "text-emerald-400" },
+          { label: "Saved Lead Batches", value: metrics?.saved_lead_reports ?? (loading ? "…" : 0), icon: Database, tone: "text-emerald-400" },
+          { label: "Scraped Unique Leads", value: metrics?.total_scraped_leads ?? (loading ? "…" : 0), icon: Target, tone: "text-sky-400" },
+          {
+            label: "Connected Channels",
+            value: metrics ? `${metrics.connected_channels}/${metrics.available_channels}` : loading ? "…" : "0/0",
+            icon: Plug,
+            tone: "text-violet-400",
+          },
+          { label: "Login Needed", value: metrics?.login_required_channels ?? (loading ? "…" : 0), icon: Sparkles, tone: "text-amber-400" },
+        ].map((card) => {
+          const Icon = card.icon;
+          return (
+            <div
+              key={card.label}
+              className="rounded-2xl border border-zinc-200/90 dark:border-zinc-800/90 bg-white dark:bg-zinc-900/65 p-4 shadow-sm transition hover:border-zinc-300 dark:hover:border-zinc-700"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-medium text-zinc-500">{card.label}</span>
+                <Icon className={`h-3.5 w-3.5 ${card.tone}`} />
+              </div>
+              <div className="mt-2 text-2xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
+                {card.value}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Core Suite Pillars */}
+      <div className="grid gap-4 md:grid-cols-3">
+        <button
+          type="button"
+          onClick={() => onNavigate("lead-scraper")}
+          className="group rounded-2xl border border-zinc-200/90 dark:border-zinc-800/90 bg-white dark:bg-zinc-900/65 p-5 text-left shadow-sm transition hover:border-emerald-500/40"
+        >
+          <div className="flex items-center justify-between">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400">
+              <Target className="h-5 w-5" />
+            </div>
+            <ArrowUpRight className="h-4 w-4 text-zinc-400 transition group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-emerald-400" />
+          </div>
+          <h2 className="mt-4 text-sm font-semibold text-zinc-950 dark:text-zinc-50">Real-Time Lead Scraper</h2>
+          <p className="mt-1 text-xs text-zinc-500 leading-relaxed">
+            Discover up to 100 qualified leads per run. Automatically saves to Saved Reports & prevents duplicate leads across future searches.
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate("competitor-research")}
+          className="group rounded-2xl border border-zinc-200/90 dark:border-zinc-800/90 bg-white dark:bg-zinc-900/65 p-5 text-left shadow-sm transition hover:border-indigo-500/40"
+        >
+          <div className="flex items-center justify-between">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-400">
+              <Radar className="h-5 w-5" />
+            </div>
+            <ArrowUpRight className="h-4 w-4 text-zinc-400 transition group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-indigo-400" />
+          </div>
+          <h2 className="mt-4 text-sm font-semibold text-zinc-950 dark:text-zinc-50">Competitor Research Studio</h2>
+          <p className="mt-1 text-xs text-zinc-500 leading-relaxed">
+            Enter up to 10 competitors and run targeted Web, Social, YouTube, GitHub & deep market synthesis in one unified view.
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate("social-ai")}
+          className="group rounded-2xl border border-zinc-200/90 dark:border-zinc-800/90 bg-white dark:bg-zinc-900/65 p-5 text-left shadow-sm transition hover:border-violet-500/40"
+        >
+          <div className="flex items-center justify-between">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-violet-500/15 text-violet-400">
+              <TrendingUp className="h-5 w-5" />
+            </div>
+            <ArrowUpRight className="h-4 w-4 text-zinc-400 transition group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-violet-400" />
+          </div>
+          <h2 className="mt-4 text-sm font-semibold text-zinc-950 dark:text-zinc-50">Social AI & Content DNA</h2>
+          <p className="mt-1 text-xs text-zinc-500 leading-relaxed">
+            Per-channel LinkedIn, Instagram, YouTube & X content studio paired with a live industry news sidebar and carousel/video kits.
+          </p>
+        </button>
+      </div>
+
+      {/* Quick-Start Competitor Templates */}
+      <div>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Quick-Start Competitor Playbooks</h2>
+            <p className="text-[11px] text-zinc-500">Launch pre-configured multi-channel research inside Competitor Research</p>
+          </div>
+          <button
+            onClick={() => onNavigate("channels")}
+            className="text-xs font-medium text-indigo-400 hover:underline"
+          >
+            Check Channel Status →
+          </button>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {TEMPLATES.map((tpl) => {
             const Icon = tpl.icon;
             return (
@@ -216,13 +313,14 @@ export function OverviewPage({
                     query: tpl.sampleQuery,
                     mode: tpl.mode,
                     channels: tpl.channels,
+                    researchTypes: tpl.researchTypes,
                     nav: tpl.nav,
                   })
                 }
-                className="group rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-4 text-left transition hover:border-indigo-500/50"
+                className="group rounded-2xl border border-zinc-200/90 dark:border-zinc-800/90 bg-white dark:bg-zinc-900/60 p-4 text-left transition hover:border-indigo-500/50 hover:shadow-sm"
               >
                 <div className="flex items-center justify-between">
-                  <div className="rounded-lg bg-zinc-100 dark:bg-zinc-800 p-2 text-indigo-400">
+                  <div className="rounded-xl bg-zinc-100 dark:bg-zinc-800 p-2 text-indigo-400">
                     <Icon className="h-4 w-4" />
                   </div>
                   <ArrowRight className="h-3.5 w-3.5 text-zinc-400 transition-transform group-hover:translate-x-0.5 group-hover:text-indigo-400" />
@@ -235,12 +333,12 @@ export function OverviewPage({
         </div>
       </div>
 
-      {/* Recent Activity & Channel Health */}
+      {/* Recent Activity, Reports & Channel Health */}
       <div className="grid gap-5 lg:grid-cols-3">
-        <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-5">
+        <div className="rounded-2xl border border-zinc-200/90 dark:border-zinc-800/90 bg-white dark:bg-zinc-900/65 p-5 shadow-sm">
           <div className="mb-3 flex items-center justify-between">
             <h3 className="text-sm font-semibold">Recent Research Activity</h3>
-            <button onClick={() => onNavigate("history")} className="text-xs text-indigo-400 hover:underline">
+            <button onClick={() => onNavigate("history")} className="text-xs font-medium text-indigo-400 hover:underline">
               View all
             </button>
           </div>
@@ -249,7 +347,7 @@ export function OverviewPage({
               <button
                 key={t.id}
                 onClick={() => onOpenTask(t.id)}
-                className="w-full rounded-lg border border-zinc-200 dark:border-zinc-800 p-3 text-left hover:bg-zinc-50 dark:hover:bg-zinc-800/60"
+                className="w-full rounded-xl border border-zinc-200/80 dark:border-zinc-800/80 p-3 text-left transition hover:bg-zinc-50 dark:hover:bg-zinc-800/60"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">{t.query}</span>
@@ -261,15 +359,15 @@ export function OverviewPage({
               </button>
             ))}
             {(!data?.recent_tasks || data.recent_tasks.length === 0) && (
-              <div className="py-6 text-center text-xs text-zinc-500">No research tasks run yet.</div>
+              <div className="py-6 text-center text-xs text-zinc-500">No competitor or web research run yet.</div>
             )}
           </div>
         </div>
 
-        <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-5">
+        <div className="rounded-2xl border border-zinc-200/90 dark:border-zinc-800/90 bg-white dark:bg-zinc-900/65 p-5 shadow-sm">
           <div className="mb-3 flex items-center justify-between">
-            <h3 className="text-sm font-semibold">Recently Generated Reports</h3>
-            <button onClick={() => onNavigate("reports")} className="text-xs text-indigo-400 hover:underline">
+            <h3 className="text-sm font-semibold">Recently Saved Reports</h3>
+            <button onClick={() => onNavigate("reports")} className="text-xs font-medium text-indigo-400 hover:underline">
               View all
             </button>
           </div>
@@ -278,7 +376,7 @@ export function OverviewPage({
               <button
                 key={r.id}
                 onClick={() => onOpenTask(r.task_id)}
-                className="w-full rounded-lg border border-zinc-200 dark:border-zinc-800 p-3 text-left hover:bg-zinc-50 dark:hover:bg-zinc-800/60"
+                className="w-full rounded-xl border border-zinc-200/80 dark:border-zinc-800/80 p-3 text-left transition hover:bg-zinc-50 dark:hover:bg-zinc-800/60"
               >
                 <div className="flex items-center gap-2">
                   <FileText className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
@@ -288,15 +386,17 @@ export function OverviewPage({
               </button>
             ))}
             {(!data?.recent_reports || data.recent_reports.length === 0) && (
-              <div className="py-6 text-center text-xs text-zinc-500">No saved reports yet.</div>
+              <div className="py-6 text-center text-xs text-zinc-500">
+                No competitor reports yet — check <strong>Saved Reports</strong> for Leads Scraper batches too.
+              </div>
             )}
           </div>
         </div>
 
-        <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-5">
+        <div className="rounded-2xl border border-zinc-200/90 dark:border-zinc-800/90 bg-white dark:bg-zinc-900/65 p-5 shadow-sm">
           <div className="mb-3 flex items-center justify-between">
-            <h3 className="text-sm font-semibold">Live Channel Snapshot</h3>
-            <button onClick={() => onNavigate("channels")} className="text-xs text-indigo-400 hover:underline">
+            <h3 className="text-sm font-semibold">Live Channel Health</h3>
+            <button onClick={() => onNavigate("channels")} className="text-xs font-medium text-indigo-400 hover:underline">
               Diagnostics
             </button>
           </div>
@@ -304,7 +404,7 @@ export function OverviewPage({
             {(data?.channels || [])
               .filter((c) => c.supported_in_app)
               .map((c) => (
-                <div key={c.channel} className="flex items-center justify-between rounded-lg border border-zinc-200 dark:border-zinc-800 px-3 py-2">
+                <div key={c.channel} className="flex items-center justify-between rounded-xl border border-zinc-200/80 dark:border-zinc-800/80 px-3 py-2">
                   <span className="text-xs font-medium text-zinc-900 dark:text-zinc-100">{c.label}</span>
                   <ChannelStatusBadge status={c.status_label} />
                 </div>

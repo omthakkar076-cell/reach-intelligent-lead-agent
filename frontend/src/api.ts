@@ -16,6 +16,7 @@ import type {
   ResearchDepth,
   ResearchMode,
   ResearchTaskBundle,
+  SavedLeadReport,
   ScrapedLead,
   SocialAiState,
   SocialCreative,
@@ -26,6 +27,8 @@ import type {
 
 const CLOUD_BUNDLES_KEY = "reach_cloud_bundles_v1";
 const CLOUD_SOCIAL_KEY = "reach_cloud_social_v1";
+const CLOUD_LEAD_REPORTS_KEY = "reach_saved_lead_reports_v1";
+const CLOUD_LEAD_EXCLUDED_KEY = "reach_excluded_leads_v1";
 const AI_CONFIG_KEY = "reach_ai_config_v1";
 const OUTREACH_CONFIG_KEY = "reach_outreach_config_v1";
 let runtimeMode: "local" | "vercel-cloud" = "local";
@@ -118,6 +121,63 @@ function writeCloudSocial(state: SocialAiState): void {
   if (typeof window === "undefined") return;
   try {
     localStorage.setItem(CLOUD_SOCIAL_KEY, JSON.stringify(state));
+  } catch {}
+}
+
+function readCloudLeadReports(): SavedLeadReport[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(CLOUD_LEAD_REPORTS_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeCloudLeadReports(reports: SavedLeadReport[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(CLOUD_LEAD_REPORTS_KEY, JSON.stringify(reports.slice(0, 60)));
+  } catch {}
+}
+
+function getCloudLeadExclusions(): { exclude_domains: string[]; exclude_companies: string[] } {
+  if (typeof window === "undefined") return { exclude_domains: [], exclude_companies: [] };
+  const doms = new Set<string>();
+  const comps = new Set<string>();
+  try {
+    const raw = localStorage.getItem(CLOUD_LEAD_EXCLUDED_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      (parsed.domains || []).forEach((d: string) => doms.add(String(d).toLowerCase()));
+      (parsed.companies || []).forEach((c: string) => comps.add(String(c).toLowerCase()));
+    }
+  } catch {}
+  for (const rep of readCloudLeadReports()) {
+    for (const l of rep.leads || []) {
+      if (l.website) doms.add(l.website.toLowerCase());
+      if (l.domain) doms.add(l.domain.toLowerCase());
+      if (l.company_name) comps.add(l.company_name.toLowerCase());
+    }
+  }
+  return { exclude_domains: Array.from(doms), exclude_companies: Array.from(comps) };
+}
+
+function recordCloudLeadExclusions(leads: ScrapedLead[]): void {
+  if (typeof window === "undefined" || !leads.length) return;
+  const cur = getCloudLeadExclusions();
+  const doms = new Set(cur.exclude_domains);
+  const comps = new Set(cur.exclude_companies);
+  for (const l of leads) {
+    if (l.website) doms.add(l.website.toLowerCase());
+    if (l.domain) doms.add(l.domain.toLowerCase());
+    if (l.company_name) comps.add(l.company_name.toLowerCase());
+  }
+  try {
+    localStorage.setItem(
+      CLOUD_LEAD_EXCLUDED_KEY,
+      JSON.stringify({ domains: Array.from(doms).slice(0, 2000), companies: Array.from(comps).slice(0, 2000) })
+    );
   } catch {}
 }
 
@@ -251,6 +311,7 @@ export const api = {
     runtimeMode = res.runtime === "vercel-cloud" ? "vercel-cloud" : "local";
     if (runtimeMode === "vercel-cloud") {
       const bundles = readCloudBundles();
+      const leadReps = readCloudLeadReports();
       return {
         ...res,
         metrics: {
@@ -258,6 +319,8 @@ export const api = {
           total_tasks: bundles.length,
           completed_tasks: bundles.filter((b) => b.task.status === "completed").length,
           failed_tasks: bundles.filter((b) => b.task.status === "failed").length,
+          saved_lead_reports: leadReps.length,
+          total_scraped_leads: leadReps.reduce((acc, r) => acc + (r.total_leads || r.leads?.length || 0), 0),
         },
         recent_tasks: bundles.slice(0, 6).map((b) => ({
           id: b.task.id,
@@ -429,19 +492,23 @@ export const api = {
     sources: string[];
     engine: LeadSearchEngine;
     max_results: number;
-  }) =>
-    request<LeadDiscoverResponse>("/api/leads/discover", {
+  }) => {
+    const excl = getCloudLeadExclusions();
+    return request<LeadDiscoverResponse>("/api/leads/discover", {
       method: "POST",
-      body: JSON.stringify(payload),
-    }),
+      body: JSON.stringify({ ...payload, ...excl }),
+    });
+  },
 
-  enrichLeadBatch: (candidates: LeadCandidate[], service_type: string, accuracy_mode: LeadAccuracyMode = "deep") =>
-    request<{ leads: ScrapedLead[]; count: number }>("/api/leads/enrich-batch", {
+  enrichLeadBatch: (candidates: LeadCandidate[], service_type: string, accuracy_mode: LeadAccuracyMode = "deep") => {
+    const excl = getCloudLeadExclusions();
+    return request<{ leads: ScrapedLead[]; count: number }>("/api/leads/enrich-batch", {
       method: "POST",
-      body: JSON.stringify({ candidates, service_type, accuracy_mode }),
-    }),
+      body: JSON.stringify({ candidates, service_type, accuracy_mode, ...excl }),
+    });
+  },
 
-  scrapeLeads: (payload: {
+  scrapeLeads: async (payload: {
     industry: string;
     service_type: string;
     location: string;
@@ -451,11 +518,66 @@ export const api = {
     sources: string[];
     engine: LeadSearchEngine;
     max_results: number;
-  }) =>
-    request<LeadScrapeResponse>("/api/leads/scrape", {
+  }) => {
+    const excl = getCloudLeadExclusions();
+    const res = await request<LeadScrapeResponse>("/api/leads/scrape", {
+      method: "POST",
+      body: JSON.stringify({ ...payload, ...excl }),
+    });
+    if (res.leads?.length) recordCloudLeadExclusions(res.leads);
+    return res;
+  },
+
+  saveLeadReport: async (payload: LeadScrapeResponse): Promise<{ report: SavedLeadReport; excluded_count: number }> => {
+    recordCloudLeadExclusions(payload.leads || []);
+    if (runtimeMode === "vercel-cloud") {
+      const report: SavedLeadReport = {
+        ...payload,
+        id: payload.id || `leadrep_${Date.now().toString(36)}`,
+        title: payload.title || `${payload.industry} · ${payload.service_type} (${payload.location})`,
+        hot_leads: (payload.leads || []).filter((l) => l.heat_tier === "hot").length,
+        created_at: payload.scraped_at || new Date().toISOString(),
+      };
+      const next = [report, ...readCloudLeadReports().filter((r) => r.id !== report.id)];
+      writeCloudLeadReports(next);
+      return { report, excluded_count: getCloudLeadExclusions().exclude_domains.length };
+    }
+    return request<{ report: SavedLeadReport; excluded_count: number }>("/api/leads/reports", {
       method: "POST",
       body: JSON.stringify(payload),
-    }),
+    });
+  },
+
+  getLeadReports: async (q = ""): Promise<{ reports: SavedLeadReport[]; excluded_count: number }> => {
+    if (runtimeMode === "vercel-cloud") {
+      const term = q.trim().toLowerCase();
+      const reports = readCloudLeadReports().filter(
+        (r) =>
+          !term ||
+          r.title.toLowerCase().includes(term) ||
+          r.industry.toLowerCase().includes(term) ||
+          r.service_type.toLowerCase().includes(term) ||
+          r.location.toLowerCase().includes(term)
+      );
+      return { reports, excluded_count: getCloudLeadExclusions().exclude_domains.length };
+    }
+    return request<{ reports: SavedLeadReport[]; excluded_count: number }>(`/api/leads/reports?q=${encodeURIComponent(q)}`);
+  },
+
+  deleteLeadReport: async (reportId: string): Promise<{ ok: boolean }> => {
+    if (runtimeMode === "vercel-cloud") {
+      writeCloudLeadReports(readCloudLeadReports().filter((r) => r.id !== reportId));
+      return { ok: true };
+    }
+    return request<{ ok: boolean }>(`/api/leads/reports/${encodeURIComponent(reportId)}`, { method: "DELETE" });
+  },
+
+  getExcludedLeadCount: async (): Promise<{ excluded_count: number }> => {
+    if (runtimeMode === "vercel-cloud") {
+      return { excluded_count: getCloudLeadExclusions().exclude_domains.length };
+    }
+    return request<{ excluded_count: number }>("/api/leads/excluded");
+  },
 
   generateLeadPitch: (lead: ScrapedLead, service_type: string) =>
     request<{ pitch: string; provider: string }>("/api/leads/pitch", {
