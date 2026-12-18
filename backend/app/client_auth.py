@@ -1,0 +1,524 @@
+"""Client Authentication, Dual Email + Mobile OTP Verification, and Permanent User Persistence."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import time
+import uuid
+from typing import Any
+
+import httpx
+
+from .db import get_conn, get_setting, set_setting, utc_now
+from .lead_scraper import is_safe_public_url
+from .outreach import _send_smtp_sync, get_outreach_config, normalize_phone_digits
+
+CLIENT_SESSION_COOKIE = "reach_client_session"
+SESSION_TTL_SECONDS = 60 * 60 * 24 * 30  # 30 days
+OTP_TTL_SECONDS = 60 * 10  # 10 minutes
+MAX_OTP_ATTEMPTS = 5
+EMAIL_FORMAT_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
+
+
+class AuthFlowError(Exception):
+    """Domain error with explicit HTTP status and machine code."""
+
+    def __init__(self, status_code: int, code: str, message: str, detail: dict[str, Any] | None = None):
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+        self.message = message
+        self.detail = detail or {}
+
+
+def _get_auth_secret() -> str:
+    env_sec = (os.environ.get("AUTH_SESSION_SECRET") or os.environ.get("OAUTH_STATE_SECRET") or "").strip()
+    if env_sec:
+        return env_sec
+    persisted = get_setting("client_auth_secret", "").strip()
+    if persisted:
+        return persisted
+    generated = secrets.token_hex(32)
+    set_setting("client_auth_secret", generated)
+    return generated
+
+
+def hash_password(password: str) -> str:
+    """Hash password with per-user 16-byte random salt using scrypt."""
+    salt = secrets.token_bytes(16)
+    dk = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=16384, r=8, p=1, dklen=32)
+    return f"scrypt${salt.hex()}${dk.hex()}"
+
+
+def verify_password(password: str, stored_hash: str) -> bool:
+    """Verify scrypt password hash in constant time."""
+    try:
+        scheme, salt_hex, dk_hex = stored_hash.split("$", 2)
+        if scheme != "scrypt":
+            return False
+        salt = bytes.fromhex(salt_hex)
+        expected = bytes.fromhex(dk_hex)
+        actual = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=16384, r=8, p=1, dklen=32)
+        return hmac.compare_digest(actual, expected)
+    except Exception:
+        return False
+
+
+def _hash_otp(challenge_id: str, channel: str, otp_code: str) -> str:
+    sec = _get_auth_secret()
+    msg = f"{challenge_id}:{channel}:{otp_code.strip()}".encode("utf-8")
+    return hmac.new(sec.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+
+
+def normalize_email(raw: str) -> str:
+    return str(raw or "").strip().lower()
+
+
+def normalize_mobile(raw: str) -> str:
+    s = str(raw or "").strip()
+    digits = normalize_phone_digits(s)
+    if not digits:
+        return ""
+    return f"+{digits}" if s.startswith("+") or len(digits) > 10 else digits
+
+
+def _b64url_encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(val: str) -> bytes:
+    cleaned = val.strip().replace("-", "+").replace("_", "/")
+    pad = (-len(cleaned)) % 4
+    if pad:
+        cleaned += "=" * pad
+    return base64.b64decode(cleaned)
+
+
+def create_client_session_token(user: dict[str, Any]) -> str:
+    sec = _get_auth_secret()
+    now_s = int(time.time())
+    payload = {
+        "uid": user["id"],
+        "email": user["email"],
+        "iat": now_s,
+        "exp": now_s + SESSION_TTL_SECONDS,
+    }
+    p_b64 = _b64url_encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+    sig = hmac.new(sec.encode("utf-8"), p_b64.encode("ascii"), hashlib.sha256).digest()
+    return f"{p_b64}.{_b64url_encode(sig)}"
+
+
+def verify_client_session_token(token: str | None) -> dict[str, Any] | None:
+    if not token or "." not in token:
+        return None
+    try:
+        p_b64, s_b64 = token.split(".", 1)
+        sec = _get_auth_secret()
+        expected = _b64url_encode(hmac.new(sec.encode("utf-8"), p_b64.encode("ascii"), hashlib.sha256).digest())
+        if not hmac.compare_digest(s_b64, expected):
+            return None
+        payload = json.loads(_b64url_decode(p_b64).decode("utf-8"))
+        if int(payload.get("exp") or 0) < int(time.time()):
+            return None
+        uid = str(payload.get("uid") or "")
+        if not uid:
+            return None
+        with get_conn() as conn:
+            row = conn.execute("SELECT * FROM client_users WHERE id = ? AND is_active = 1", (uid,)).fetchone()
+        return sanitize_public_user(dict(row)) if row else None
+    except Exception:
+        return None
+
+
+def sanitize_public_user(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "company_name": row["company_name"],
+        "mobile": row["mobile"],
+        "email": row["email"],
+        "email_verified": bool(row.get("email_verified")),
+        "mobile_verified": bool(row.get("mobile_verified")),
+        "created_at": row["created_at"],
+        "last_login_at": row.get("last_login_at"),
+    }
+
+
+def _resolve_otp_provider_config() -> dict[str, Any]:
+    outreach = get_outreach_config()
+    twilio_sid = (os.environ.get("TWILIO_ACCOUNT_SID") or get_setting("twilio_account_sid", "")).strip()
+    twilio_tok = (os.environ.get("TWILIO_AUTH_TOKEN") or get_setting("twilio_auth_token", "")).strip()
+    twilio_from = (os.environ.get("TWILIO_FROM_NUMBER") or get_setting("twilio_from_number", "")).strip()
+    msg91_key = (os.environ.get("MSG91_AUTH_KEY") or get_setting("msg91_auth_key", "")).strip()
+    msg91_tpl = (os.environ.get("MSG91_TEMPLATE_ID") or get_setting("msg91_template_id", "")).strip()
+    auth_email_hook = (os.environ.get("AUTH_EMAIL_WEBHOOK_URL") or outreach.get("email_webhook_url") or "").strip()
+    auth_sms_hook = (os.environ.get("AUTH_SMS_WEBHOOK_URL") or outreach.get("whatsapp_webhook_url") or "").strip()
+
+    email_provider = None
+    if outreach.get("resend_api_key"):
+        email_provider = "resend"
+    elif outreach.get("smtp_host") and outreach.get("smtp_user") and outreach.get("smtp_password"):
+        email_provider = "smtp"
+    elif auth_email_hook and is_safe_public_url(auth_email_hook):
+        email_provider = "webhook"
+
+    mobile_provider = None
+    if twilio_sid and twilio_tok and twilio_from:
+        mobile_provider = "twilio"
+    elif msg91_key and msg91_tpl:
+        mobile_provider = "msg91"
+    elif outreach.get("whatsapp_token") and outreach.get("whatsapp_phone_id"):
+        mobile_provider = "whatsapp_cloud"
+    elif auth_sms_hook and is_safe_public_url(auth_sms_hook):
+        mobile_provider = "webhook"
+
+    return {
+        "email_provider": email_provider,
+        "mobile_provider": mobile_provider,
+        "resend_api_key": outreach.get("resend_api_key", ""),
+        "from_email": (os.environ.get("AUTH_FROM_EMAIL") or outreach.get("from_email") or "Reach Intelligence <onboarding@resend.dev>").strip(),
+        "smtp_host": outreach.get("smtp_host", ""),
+        "smtp_port": int(outreach.get("smtp_port") or 587),
+        "smtp_user": outreach.get("smtp_user", ""),
+        "smtp_password": outreach.get("smtp_password", ""),
+        "auth_email_hook": auth_email_hook,
+        "twilio_sid": twilio_sid,
+        "twilio_tok": twilio_tok,
+        "twilio_from": twilio_from,
+        "msg91_key": msg91_key,
+        "msg91_tpl": msg91_tpl,
+        "whatsapp_token": outreach.get("whatsapp_token", ""),
+        "whatsapp_phone_id": outreach.get("whatsapp_phone_id", ""),
+        "whatsapp_otp_template": (os.environ.get("WHATSAPP_OTP_TEMPLATE") or "").strip(),
+        "auth_sms_hook": auth_sms_hook,
+        "local_console_otp": os.environ.get("AUTH_LOCAL_CONSOLE_OTP", "").strip().lower() in ("1", "true", "yes"),
+    }
+
+
+def get_client_auth_status() -> dict[str, Any]:
+    cfg = _resolve_otp_provider_config()
+    missing: list[str] = []
+    if not cfg["email_provider"]:
+        missing.append("Email OTP provider (RESEND_API_KEY, SMTP_*, or AUTH_EMAIL_WEBHOOK_URL)")
+    if not cfg["mobile_provider"]:
+        missing.append("Mobile OTP provider (TWILIO_*, MSG91_*, WHATSAPP_*, or AUTH_SMS_WEBHOOK_URL)")
+    return {
+        "storage_configured": True,
+        "storage_backend": "sqlite_local",
+        "email_otp_configured": bool(cfg["email_provider"]),
+        "email_otp_provider": cfg["email_provider"] or "none",
+        "mobile_otp_configured": bool(cfg["mobile_provider"]),
+        "mobile_otp_provider": cfg["mobile_provider"] or "none",
+        "ready": bool(cfg["email_provider"] and cfg["mobile_provider"]),
+        "missing_setup": missing,
+    }
+
+
+async def _dispatch_email_otp(email: str, name: str, otp_code: str, cfg: dict[str, Any]) -> str:
+    prov = cfg["email_provider"]
+    if not prov:
+        raise AuthFlowError(
+            503,
+            "EMAIL_OTP_NOT_CONFIGURED",
+            "Email OTP delivery is not configured on the backend. Add RESEND_API_KEY, SMTP credentials, or AUTH_EMAIL_WEBHOOK_URL in Settings / Environment Variables.",
+        )
+
+    subject = "Your Reach Intelligence verification code"
+    body = (
+        f"Hi {name},\n\n"
+        f"Your Reach Intelligence Email verification OTP is: {otp_code}\n\n"
+        "This code expires in 10 minutes. Never share it with anyone."
+    )
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        if prov == "resend":
+            r = await client.post(
+                "https://api.resend.com/emails",
+                headers={"Authorization": f"Bearer {cfg['resend_api_key']}", "Content-Type": "application/json"},
+                json={"from": cfg["from_email"], "to": [email], "subject": subject, "text": body},
+            )
+            if r.status_code >= 400:
+                raise AuthFlowError(502, "EMAIL_OTP_FAILED", f"Resend email delivery failed (HTTP {r.status_code}).")
+            return "Resend API"
+        if prov == "smtp":
+            await asyncio.to_thread(
+                _send_smtp_sync,
+                host=cfg["smtp_host"],
+                port=cfg["smtp_port"],
+                user=cfg["smtp_user"],
+                password=cfg["smtp_password"],
+                from_email=cfg["from_email"],
+                to_email=email,
+                subject=subject,
+                body=body,
+            )
+            return "SMTP"
+        if prov == "webhook":
+            r = await client.post(
+                cfg["auth_email_hook"],
+                json={"event": "client_email_otp", "to_email": email, "name": name, "otp_code": otp_code, "expires_minutes": 10},
+            )
+            if r.status_code >= 400:
+                raise AuthFlowError(502, "EMAIL_OTP_FAILED", f"Email OTP webhook failed (HTTP {r.status_code}).")
+            return "Email Webhook"
+    raise AuthFlowError(503, "EMAIL_OTP_NOT_CONFIGURED", "No email OTP provider available.")
+
+
+async def _dispatch_mobile_otp(mobile: str, name: str, otp_code: str, cfg: dict[str, Any]) -> str:
+    prov = cfg["mobile_provider"]
+    if not prov:
+        raise AuthFlowError(
+            503,
+            "MOBILE_OTP_NOT_CONFIGURED",
+            "Mobile OTP delivery is not configured on the backend. Add Twilio (TWILIO_ACCOUNT_SID/TWILIO_AUTH_TOKEN/TWILIO_FROM_NUMBER), MSG91, Meta WhatsApp Cloud API, or AUTH_SMS_WEBHOOK_URL.",
+        )
+
+    msg_text = f"Reach Intelligence OTP: {otp_code}. Valid for 10 minutes. Do not share this code."
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        if prov == "twilio":
+            to_e164 = mobile if mobile.startswith("+") else f"+{mobile}"
+            r = await client.post(
+                f"https://api.twilio.com/2010-04-01/Accounts/{cfg['twilio_sid']}/Messages.json",
+                auth=(cfg["twilio_sid"], cfg["twilio_tok"]),
+                data={"From": cfg["twilio_from"], "To": to_e164, "Body": msg_text},
+            )
+            if r.status_code >= 400:
+                raise AuthFlowError(502, "MOBILE_OTP_FAILED", f"Twilio SMS delivery failed (HTTP {r.status_code}): {r.text[:140]}")
+            return "Twilio SMS"
+        if prov == "msg91":
+            digits = re.sub(r"\D", "", mobile)
+            r = await client.post(
+                "https://control.msg91.com/api/v5/otp",
+                headers={"authkey": cfg["msg91_key"], "Content-Type": "application/json"},
+                json={"template_id": cfg["msg91_tpl"], "mobile": digits, "otp": otp_code},
+            )
+            if r.status_code >= 400:
+                raise AuthFlowError(502, "MOBILE_OTP_FAILED", f"MSG91 OTP delivery failed (HTTP {r.status_code}).")
+            return "MSG91 SMS"
+        if prov == "whatsapp_cloud":
+            digits = re.sub(r"\D", "", mobile)
+            url = f"https://graph.facebook.com/v21.0/{cfg['whatsapp_phone_id']}/messages"
+            headers = {"Authorization": f"Bearer {cfg['whatsapp_token']}", "Content-Type": "application/json"}
+            if cfg["whatsapp_otp_template"]:
+                payload: dict[str, Any] = {
+                    "messaging_product": "whatsapp",
+                    "to": digits,
+                    "type": "template",
+                    "template": {
+                        "name": cfg["whatsapp_otp_template"],
+                        "language": {"code": "en"},
+                        "components": [{"type": "body", "parameters": [{"type": "text", "text": otp_code}]}],
+                    },
+                }
+            else:
+                payload = {"messaging_product": "whatsapp", "to": digits, "type": "text", "text": {"body": msg_text}}
+            r = await client.post(url, headers=headers, json=payload)
+            if r.status_code >= 400:
+                raise AuthFlowError(502, "MOBILE_OTP_FAILED", f"WhatsApp Cloud OTP failed (HTTP {r.status_code}).")
+            return "Meta WhatsApp Cloud"
+        if prov == "webhook":
+            r = await client.post(
+                cfg["auth_sms_hook"],
+                json={"event": "client_mobile_otp", "to_mobile": mobile, "name": name, "otp_code": otp_code, "expires_minutes": 10},
+            )
+            if r.status_code >= 400:
+                raise AuthFlowError(502, "MOBILE_OTP_FAILED", f"Mobile OTP webhook failed (HTTP {r.status_code}).")
+            return "SMS / WhatsApp Webhook"
+    raise AuthFlowError(503, "MOBILE_OTP_NOT_CONFIGURED", "No mobile OTP provider available.")
+
+
+async def request_signup_otps(
+    *,
+    name: str,
+    company_name: str,
+    mobile: str,
+    email: str,
+    password: str,
+) -> dict[str, Any]:
+    """Validate signup details, store hashed challenge, and send live 6-digit OTPs to Email + Mobile."""
+    clean_name = name.strip()
+    clean_company = company_name.strip()
+    clean_email = normalize_email(email)
+    clean_mobile = normalize_mobile(mobile)
+
+    if len(clean_name) < 2:
+        raise AuthFlowError(400, "INVALID_NAME", "Please enter your full name.")
+    if len(clean_company) < 2:
+        raise AuthFlowError(400, "INVALID_COMPANY", "Please enter your company name.")
+    if not clean_mobile:
+        raise AuthFlowError(400, "INVALID_MOBILE", "Enter a valid mobile number with country code (7–15 digits).")
+    if not EMAIL_FORMAT_RE.match(clean_email):
+        raise AuthFlowError(400, "INVALID_EMAIL", "Please enter a valid email address.")
+    if len(password) < 8:
+        raise AuthFlowError(400, "WEAK_PASSWORD", "Password must be at least 8 characters long.")
+
+    with get_conn() as conn:
+        exists = conn.execute("SELECT id FROM client_users WHERE LOWER(email) = ?", (clean_email,)).fetchone()
+        if exists:
+            raise AuthFlowError(
+                409,
+                "PROFILE_ALREADY_EXISTS",
+                "An account with this Email ID already exists. Please log in instead.",
+            )
+
+    cfg = _resolve_otp_provider_config()
+    if not cfg["email_provider"] or not cfg["mobile_provider"]:
+        missing: list[str] = []
+        if not cfg["email_provider"]:
+            missing.append("Email OTP (RESEND_API_KEY, SMTP_*, or AUTH_EMAIL_WEBHOOK_URL)")
+        if not cfg["mobile_provider"]:
+            missing.append("Mobile OTP (TWILIO_ACCOUNT_SID + TWILIO_AUTH_TOKEN + TWILIO_FROM_NUMBER, MSG91, WHATSAPP, or AUTH_SMS_WEBHOOK_URL)")
+        raise AuthFlowError(
+            503,
+            "OTP_PROVIDERS_NOT_CONFIGURED",
+            f"Cannot send verification OTPs yet — configure: {', '.join(missing)}.",
+            detail={"missing": missing},
+        )
+
+    challenge_id = f"otp_{uuid.uuid4().hex[:14]}"
+    email_otp = f"{secrets.randbelow(900000) + 100000}"
+    mobile_otp = f"{secrets.randbelow(900000) + 100000}"
+    pw_hash = hash_password(password)
+    email_otp_hash = _hash_otp(challenge_id, "email", email_otp)
+    mobile_otp_hash = _hash_otp(challenge_id, "mobile", mobile_otp)
+
+    email_channel = await _dispatch_email_otp(clean_email, clean_name, email_otp, cfg)
+    mobile_channel = await _dispatch_mobile_otp(clean_mobile, clean_name, mobile_otp, cfg)
+
+    now_s = int(time.time())
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO client_otp_challenges (
+                id, email, mobile, name, company_name, password_hash,
+                email_otp_hash, mobile_otp_hash, email_verified, mobile_verified,
+                attempts, expires_at, consumed, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, 0, ?)
+            """,
+            (
+                challenge_id,
+                clean_email,
+                clean_mobile,
+                clean_name,
+                clean_company,
+                pw_hash,
+                email_otp_hash,
+                mobile_otp_hash,
+                now_s + OTP_TTL_SECONDS,
+                utc_now(),
+            ),
+        )
+
+    return {
+        "challenge_id": challenge_id,
+        "email": clean_email,
+        "mobile": clean_mobile,
+        "email_sent_via": email_channel,
+        "mobile_sent_via": mobile_channel,
+        "expires_in_seconds": OTP_TTL_SECONDS,
+        "message": f"6-digit OTPs sent to {clean_email} ({email_channel}) and {clean_mobile} ({mobile_channel}).",
+    }
+
+
+def verify_signup_otps(
+    *,
+    challenge_id: str,
+    email_otp: str,
+    mobile_otp: str,
+) -> dict[str, Any]:
+    """Verify both Email OTP & Mobile OTP, permanently store user in SQLite, and issue session token."""
+    cid = challenge_id.strip()
+    e_code = re.sub(r"\s+", "", email_otp)
+    m_code = re.sub(r"\s+", "", mobile_otp)
+    if not cid or len(e_code) != 6 or len(m_code) != 6:
+        raise AuthFlowError(400, "INVALID_OTP_FORMAT", "Please enter both 6-digit Email OTP and Mobile OTP.")
+
+    now_s = int(time.time())
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM client_otp_challenges WHERE id = ?", (cid,)).fetchone()
+        if not row:
+            raise AuthFlowError(404, "CHALLENGE_NOT_FOUND", "Verification session not found. Please request new OTPs.")
+        ch = dict(row)
+        if int(ch["consumed"]) != 0:
+            raise AuthFlowError(400, "OTP_ALREADY_USED", "These OTPs have already been used.")
+        if int(ch["expires_at"]) < now_s:
+            raise AuthFlowError(400, "OTP_EXPIRED", "OTP has expired (10 minute limit). Please resend new OTPs.")
+        if int(ch["attempts"]) >= MAX_OTP_ATTEMPTS:
+            raise AuthFlowError(429, "OTP_LOCKED", "Too many failed OTP attempts. Please request new OTPs.")
+
+        e_ok = hmac.compare_digest(_hash_otp(cid, "email", e_code), str(ch["email_otp_hash"]))
+        m_ok = hmac.compare_digest(_hash_otp(cid, "mobile", m_code), str(ch["mobile_otp_hash"]))
+        if not (e_ok and m_ok):
+            conn.execute("UPDATE client_otp_challenges SET attempts = attempts + 1 WHERE id = ?", (cid,))
+            otp_mismatch = "INVALID_OTPS" if (not e_ok and not m_ok) else ("INVALID_EMAIL_OTP" if not e_ok else "INVALID_MOBILE_OTP")
+        else:
+            otp_mismatch = ""
+
+    if otp_mismatch:
+        if otp_mismatch == "INVALID_OTPS":
+            raise AuthFlowError(400, "INVALID_OTPS", "Both Email OTP and Mobile OTP are incorrect.")
+        if otp_mismatch == "INVALID_EMAIL_OTP":
+            raise AuthFlowError(400, "INVALID_EMAIL_OTP", "Email OTP is incorrect.")
+        raise AuthFlowError(400, "INVALID_MOBILE_OTP", "Mobile OTP is incorrect.")
+
+    with get_conn() as conn:
+        # Re-check uniqueness right before permanent insert
+        existing = conn.execute("SELECT id FROM client_users WHERE LOWER(email) = ?", (ch["email"],)).fetchone()
+        if existing:
+            raise AuthFlowError(409, "PROFILE_ALREADY_EXISTS", "This email is already registered. Please log in.")
+
+        uid = f"usr_{uuid.uuid4().hex[:12]}"
+        now_iso = utc_now()
+        conn.execute(
+            """
+            INSERT INTO client_users (
+                id, name, company_name, mobile, email, password_hash,
+                email_verified, mobile_verified, is_active, created_at, updated_at, last_login_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 1, 1, 1, ?, ?, ?)
+            """,
+            (uid, ch["name"], ch["company_name"], ch["mobile"], ch["email"], ch["password_hash"], now_iso, now_iso, now_iso),
+        )
+        conn.execute(
+            "UPDATE client_otp_challenges SET email_verified = 1, mobile_verified = 1, consumed = 1 WHERE id = ?",
+            (cid,),
+        )
+        user_row = conn.execute("SELECT * FROM client_users WHERE id = ?", (uid,)).fetchone()
+
+    user = sanitize_public_user(dict(user_row))
+    token = create_client_session_token(user)
+    return {"user": user, "session_token": token}
+
+
+def authenticate_client_login(*, email: str, password: str) -> dict[str, Any]:
+    """Authenticate an existing client against permanent backend user storage."""
+    clean_email = normalize_email(email)
+    if not clean_email or not password:
+        raise AuthFlowError(400, "MISSING_CREDENTIALS", "Please enter both Email ID and Password.")
+
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM client_users WHERE LOWER(email) = ?", (clean_email,)).fetchone()
+        if not row:
+            raise AuthFlowError(
+                404,
+                "NO_PROFILE_FOUND",
+                "No profile found for this Email ID. Please Sign Up to create your account.",
+            )
+        u = dict(row)
+        if not verify_password(password, str(u["password_hash"])):
+            raise AuthFlowError(401, "INVALID_PASSWORD", "Incorrect password. Please try again.")
+        if not bool(u["email_verified"]) or not bool(u["mobile_verified"]):
+            raise AuthFlowError(403, "VERIFICATION_INCOMPLETE", "Email & mobile OTP verification is incomplete.")
+
+        now_iso = utc_now()
+        conn.execute("UPDATE client_users SET last_login_at = ?, updated_at = ? WHERE id = ?", (now_iso, now_iso, u["id"]))
+        fresh = conn.execute("SELECT * FROM client_users WHERE id = ?", (u["id"],)).fetchone()
+
+    user = sanitize_public_user(dict(fresh))
+    token = create_client_session_token(user)
+    return {"user": user, "session_token": token}

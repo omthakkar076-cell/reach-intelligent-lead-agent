@@ -18,6 +18,16 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .ai_provider import chat_with_research_context, get_public_ai_status, test_ai_connection
+from .client_auth import (
+    CLIENT_SESSION_COOKIE,
+    SESSION_TTL_SECONDS,
+    AuthFlowError,
+    authenticate_client_login,
+    get_client_auth_status,
+    request_signup_otps,
+    verify_client_session_token,
+    verify_signup_otps,
+)
 from .config import APP_HOST, APP_PORT, FRONTEND_DIST_DIR, resolve_agent_reach_bin
 from .db import get_conn, get_setting, init_db, json_dumps, set_setting, utc_now
 from .exporter import export_json, export_markdown, export_pdf
@@ -1148,6 +1158,115 @@ async def social_ai_render_html_route(request: Request) -> dict[str, Any]:
         "carousel_html": render_carousel_deck_html(cr, kit, goals, theme=theme),
         "video_html": render_motion_video_html(cr, kit, goals, theme=theme),
     }
+
+
+class ClientSignupOtpRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=120)
+    company_name: str = Field(..., min_length=2, max_length=160)
+    mobile: str = Field(..., min_length=7, max_length=24)
+    email: str = Field(..., min_length=5, max_length=200)
+    password: str = Field(..., min_length=8, max_length=128)
+
+
+class ClientVerifyOtpRequest(BaseModel):
+    challenge_id: str = Field(..., min_length=6, max_length=64)
+    email_otp: str = Field(..., min_length=6, max_length=12)
+    mobile_otp: str = Field(..., min_length=6, max_length=12)
+
+
+class ClientLoginRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=200)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+@app.get("/api/auth/client/status")
+async def client_auth_status_route() -> dict[str, Any]:
+    return get_client_auth_status()
+
+
+@app.get("/api/auth/session")
+async def client_auth_session_route(request: Request) -> dict[str, Any]:
+    user = verify_client_session_token(request.cookies.get(CLIENT_SESSION_COOKIE))
+    return {
+        "authenticated": bool(user),
+        "user": user,
+        "auth_status": get_client_auth_status(),
+    }
+
+
+@app.post("/api/auth/signup/request-otp")
+async def client_signup_request_otp_route(req: ClientSignupOtpRequest) -> JSONResponse:
+    try:
+        res = await request_signup_otps(
+            name=req.name,
+            company_name=req.company_name,
+            mobile=req.mobile,
+            email=req.email,
+            password=req.password,
+        )
+        return JSONResponse(status_code=200, content=res)
+    except AuthFlowError as exc:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": exc.message, "code": exc.code, **exc.detail},
+        )
+
+
+@app.post("/api/auth/signup/verify-otp")
+async def client_signup_verify_otp_route(req: ClientVerifyOtpRequest, request: Request) -> JSONResponse:
+    try:
+        res = verify_signup_otps(
+            challenge_id=req.challenge_id,
+            email_otp=req.email_otp,
+            mobile_otp=req.mobile_otp,
+        )
+    except AuthFlowError as exc:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": exc.message, "code": exc.code, **exc.detail},
+        )
+    is_https = (request.headers.get("x-forwarded-proto") or request.url.scheme or "").lower().startswith("https")
+    resp = JSONResponse(status_code=200, content={"authenticated": True, "user": res["user"]})
+    resp.set_cookie(
+        key=CLIENT_SESSION_COOKIE,
+        value=res["session_token"],
+        max_age=SESSION_TTL_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+        path="/api",
+    )
+    return resp
+
+
+@app.post("/api/auth/login")
+async def client_login_route(req: ClientLoginRequest, request: Request) -> JSONResponse:
+    try:
+        res = authenticate_client_login(email=req.email, password=req.password)
+    except AuthFlowError as exc:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": exc.message, "code": exc.code, **exc.detail},
+        )
+    is_https = (request.headers.get("x-forwarded-proto") or request.url.scheme or "").lower().startswith("https")
+    resp = JSONResponse(status_code=200, content={"authenticated": True, "user": res["user"]})
+    resp.set_cookie(
+        key=CLIENT_SESSION_COOKIE,
+        value=res["session_token"],
+        max_age=SESSION_TTL_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+        path="/api",
+    )
+    return resp
+
+
+@app.post("/api/auth/logout")
+async def client_logout_route() -> JSONResponse:
+    resp = JSONResponse(status_code=200, content={"ok": True, "authenticated": False})
+    resp.delete_cookie(key=CLIENT_SESSION_COOKIE, path="/api")
+    return resp
 
 
 class MetaOAuthConfigRequest(BaseModel):

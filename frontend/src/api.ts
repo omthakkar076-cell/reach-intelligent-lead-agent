@@ -2,6 +2,9 @@ import type {
   AppSettings,
   ChannelInfo,
   BrandStrategy,
+  ClientAuthStatus,
+  ClientAuthSuccessResponse,
+  ClientSessionResponse,
   InstagramOAuthStatus,
   LeadAccuracyMode,
   LeadCandidate,
@@ -19,6 +22,7 @@ import type {
   ResearchTaskBundle,
   SavedLeadReport,
   ScrapedLead,
+  SignupOtpRequestResponse,
   SocialAiState,
   SocialBrand,
   SocialCreative,
@@ -204,12 +208,19 @@ export function apiUrl(path: string): string {
   return base ? `${base}${path}` : path;
 }
 
+export interface ApiRequestError extends Error {
+  status?: number;
+  code?: string;
+  missing_setup?: string[];
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const aiCfg = getLocalAiConfig();
   const outreachCfg = getOutreachConfig();
   let res: Response;
   try {
     res = await fetch(apiUrl(path), {
+      credentials: "include",
       headers: {
         "Content-Type": "application/json",
         "X-Ai-Config": JSON.stringify(aiCfg),
@@ -232,7 +243,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
   if (!res.ok) {
     const body = await res.json().catch(() => ({ detail: res.statusText }));
-    throw new Error(body.detail || `HTTP ${res.status}`);
+    const err = new Error(body.detail || `HTTP ${res.status}`) as ApiRequestError;
+    err.status = res.status;
+    if (body.code) err.code = String(body.code);
+    if (Array.isArray(body.missing_setup)) err.missing_setup = body.missing_setup.map(String);
+    throw err;
   }
   return res.json();
 }
@@ -943,4 +958,35 @@ export const api = {
     request<InstagramOAuthStatus>("/api/auth/instagram/config", { method: "PUT", body: JSON.stringify(payload) }),
 
   disconnectInstagramOAuth: () => request<{ ok: boolean; connected: boolean }>("/api/auth/instagram/disconnect", { method: "POST" }),
+
+  // Client Authentication & Dual-OTP Signup (never uses mock/client-side storage)
+  getClientAuthStatus: () => request<ClientAuthStatus>("/api/auth/client/status"),
+
+  getClientSession: () => request<ClientSessionResponse>("/api/auth/session"),
+
+  loginClient: (payload: { email: string; password: string }) =>
+    request<ClientAuthSuccessResponse>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  requestSignupOtps: (payload: {
+    name: string;
+    company_name: string;
+    mobile: string;
+    email: string;
+    password: string;
+  }) =>
+    request<SignupOtpRequestResponse>("/api/auth/signup/request-otp", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  verifySignupOtps: (payload: { challenge_id: string; email_otp: string; mobile_otp: string }) =>
+    request<ClientAuthSuccessResponse>("/api/auth/signup/verify-otp", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  logoutClient: () => request<{ ok: boolean; authenticated: boolean }>("/api/auth/logout", { method: "POST" }),
 };

@@ -530,3 +530,47 @@ export interface InstagramOAuthStatus {
   connected_at: string;
   token_masked: string;
 }
+
+export interface ClientUser {
+  id: string;
+  name: string;
+  company_name: string;
+  mobile: string;
+  email: string;
+  email_verified: boolean;
+  mobile_verified: boolean;
+  created_at: string;
+  last_login_at: string;
+}
+
+export interface ClientAuthStatus {
+  storage_configured: boolean;
+  storage_backend: string;
+  email_otp_configured: boolean;
+  email_otp_provider: string;
+  mobile_otp_configured: boolean;
+  mobile_otp_provider: string;
+  ready: boolean;
+  missing_setup: string[];
+}
+
+export interface ClientSessionResponse {
+  authenticated: boolean;
+  user: ClientUser | null;
+  auth_status?: ClientAuthStatus;
+}
+
+export interface ClientAuthSuccessResponse {
+  authenticated: boolean;
+  user: ClientUser;
+}
+
+export interface SignupOtpRequestResponse {
+  challenge_id: string;
+  email: string;
+  mobile: string;
+  email_sent_via: string;
+  mobile_sent_via: string;
+  expires_in_seconds: number;
+  message: string;
+}

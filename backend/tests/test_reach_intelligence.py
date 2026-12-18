@@ -576,3 +576,160 @@ def test_multi_brand_200w_overview_and_html_studio():
         if any(b["id"] == prev_brand_id for b in list_brands()):
             switch_active_brand(prev_brand_id)
         raise
+
+
+def test_client_auth_signup_otp_and_login(monkeypatch):
+    from app import client_auth
+    from app.db import get_conn
+
+    test_email = "auth_pytest_client@example.com"
+    test_mobile = "+919876543219"
+    sent_otps: dict[str, str] = {}
+
+    def _cleanup():
+        with get_conn() as conn:
+            conn.execute("DELETE FROM client_users WHERE email = ? OR mobile = ?", (test_email, test_mobile))
+            conn.execute("DELETE FROM client_otp_challenges WHERE email = ? OR mobile = ?", (test_email, test_mobile))
+
+    _cleanup()
+    try:
+        with TestClient(app) as client:
+            # 1. Unauthenticated session initially
+            sess0 = client.get("/api/auth/session")
+            assert sess0.status_code == 200
+            assert sess0.json()["authenticated"] is False
+
+            # 2. Login on unknown email returns 404 NO_PROFILE_FOUND ("No profile found")
+            missing_login = client.post(
+                "/api/auth/login",
+                json={"email": test_email, "password": "SomePassword123"},
+            )
+            assert missing_login.status_code == 404
+            assert "no profile found" in missing_login.json()["detail"].lower()
+
+            # 3. Verify 503 if OTP providers are unconfigured
+            monkeypatch.setattr(
+                client_auth,
+                "_resolve_otp_provider_config",
+                lambda: {"email_provider": None, "mobile_provider": None},
+            )
+            unconf = client.post(
+                "/api/auth/signup/request-otp",
+                json={
+                    "name": "Aarav Mehta",
+                    "company_name": "GrowthMint Labs",
+                    "mobile": test_mobile,
+                    "email": test_email,
+                    "password": "StrongPassword!99",
+                },
+            )
+            assert unconf.status_code == 503
+
+            # 4. Configure mocked live OTP dispatchers and test dual-OTP flow end to end
+            monkeypatch.setattr(
+                client_auth,
+                "_resolve_otp_provider_config",
+                lambda: {"email_provider": "resend", "mobile_provider": "twilio"},
+            )
+
+            async def fake_email_otp(email: str, name: str, otp_code: str, cfg: dict) -> str:
+                sent_otps["email"] = otp_code
+                return "resend"
+
+            async def fake_mobile_otp(mobile: str, name: str, otp_code: str, cfg: dict) -> str:
+                sent_otps["mobile"] = otp_code
+                return "twilio"
+
+            monkeypatch.setattr(client_auth, "_dispatch_email_otp", fake_email_otp)
+            monkeypatch.setattr(client_auth, "_dispatch_mobile_otp", fake_mobile_otp)
+
+            req_res = client.post(
+                "/api/auth/signup/request-otp",
+                json={
+                    "name": "Aarav Mehta",
+                    "company_name": "GrowthMint Labs",
+                    "mobile": test_mobile,
+                    "email": test_email,
+                    "password": "StrongPassword!99",
+                },
+            )
+            assert req_res.status_code == 200
+            req_data = req_res.json()
+            challenge_id = req_data["challenge_id"]
+            assert "email_otp" not in req_data
+            assert "mobile_otp" not in req_data
+            assert len(sent_otps["email"]) == 6
+            assert len(sent_otps["mobile"]) == 6
+
+            # Wrong OTP must fail and increment attempts in SQLite (must not silently authenticate)
+            bad_otp = client.post(
+                "/api/auth/signup/verify-otp",
+                json={
+                    "challenge_id": challenge_id,
+                    "email_otp": "000000" if sent_otps["email"] != "000000" else "999999",
+                    "mobile_otp": sent_otps["mobile"],
+                },
+            )
+            assert bad_otp.status_code == 400
+            with get_conn() as conn:
+                row = conn.execute(
+                    "SELECT attempts, consumed FROM client_otp_challenges WHERE id = ?", (challenge_id,)
+                ).fetchone()
+                assert row["attempts"] == 1
+                assert row["consumed"] == 0
+
+            # Correct dual OTPs verify, permanently save profile, and issue HttpOnly cookie
+            good_otp = client.post(
+                "/api/auth/signup/verify-otp",
+                json={
+                    "challenge_id": challenge_id,
+                    "email_otp": sent_otps["email"],
+                    "mobile_otp": sent_otps["mobile"],
+                },
+            )
+            assert good_otp.status_code == 200
+            user = good_otp.json()["user"]
+            assert user["email"] == test_email
+            assert user["company_name"] == "GrowthMint Labs"
+            assert user["email_verified"] is True
+            assert user["mobile_verified"] is True
+            assert "password_hash" not in user
+
+            # Replay same OTP challenge must fail
+            replay = client.post(
+                "/api/auth/signup/verify-otp",
+                json={
+                    "challenge_id": challenge_id,
+                    "email_otp": sent_otps["email"],
+                    "mobile_otp": sent_otps["mobile"],
+                },
+            )
+            assert replay.status_code == 400
+
+            # Authenticated session persists via cookie
+            sess1 = client.get("/api/auth/session")
+            assert sess1.status_code == 200
+            assert sess1.json()["authenticated"] is True
+            assert sess1.json()["user"]["email"] == test_email
+
+            # Logout clears cookie
+            out = client.post("/api/auth/logout")
+            assert out.status_code == 200
+            assert client.get("/api/auth/session").json()["authenticated"] is False
+
+            # Wrong password rejected (401), correct password logs in (200)
+            bad_pw = client.post(
+                "/api/auth/login",
+                json={"email": test_email, "password": "WrongPassword123"},
+            )
+            assert bad_pw.status_code == 401
+
+            ok_pw = client.post(
+                "/api/auth/login",
+                json={"email": test_email, "password": "StrongPassword!99"},
+            )
+            assert ok_pw.status_code == 200
+            assert ok_pw.json()["user"]["name"] == "Aarav Mehta"
+            assert client.get("/api/auth/session").json()["authenticated"] is True
+    finally:
+        _cleanup()

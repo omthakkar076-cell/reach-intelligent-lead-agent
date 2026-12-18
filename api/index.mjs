@@ -1838,6 +1838,341 @@ function clamp200Words(text) {
   return words.length > 200 ? words.slice(0, 200).join(" ") : String(text || "").trim();
 }
 
+const CLIENT_SESSION_COOKIE = "reach_client_session";
+const CLIENT_SESSION_TTL_S = 60 * 60 * 24 * 30;
+const CLIENT_OTP_TTL_S = 60 * 10;
+const MAX_CLIENT_OTP_ATTEMPTS = 5;
+const CLIENT_EMAIL_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
+
+function getCloudAuthEnv() {
+  const upstashUrl = String(process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || "").trim().replace(/\/+$/, "");
+  const upstashToken = String(process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || "").trim();
+  const supaUrl = String(process.env.SUPABASE_URL || "").trim().replace(/\/+$/, "");
+  const supaKey = String(process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+  const storageBackend = upstashUrl && upstashToken ? "upstash_kv" : supaUrl && supaKey ? "supabase" : "none";
+
+  const resendKey = String(process.env.RESEND_API_KEY || "").trim();
+  const fromEmail = String(process.env.AUTH_FROM_EMAIL || process.env.OUTREACH_FROM_EMAIL || "Reach Intelligence <onboarding@resend.dev>").trim();
+  const emailHook = String(process.env.AUTH_EMAIL_WEBHOOK_URL || process.env.EMAIL_WEBHOOK_URL || "").trim();
+  const emailProvider = resendKey ? "resend" : emailHook && isSafePublicHttpUrl(emailHook) ? "webhook" : null;
+
+  const twilioSid = String(process.env.TWILIO_ACCOUNT_SID || "").trim();
+  const twilioTok = String(process.env.TWILIO_AUTH_TOKEN || "").trim();
+  const twilioFrom = String(process.env.TWILIO_FROM_NUMBER || "").trim();
+  const msg91Key = String(process.env.MSG91_AUTH_KEY || "").trim();
+  const msg91Tpl = String(process.env.MSG91_TEMPLATE_ID || "").trim();
+  const waTok = String(process.env.WHATSAPP_ACCESS_TOKEN || "").trim();
+  const waPhoneId = String(process.env.WHATSAPP_PHONE_ID || "").trim();
+  const smsHook = String(process.env.AUTH_SMS_WEBHOOK_URL || process.env.WHATSAPP_WEBHOOK_URL || "").trim();
+  const mobileProvider =
+    twilioSid && twilioTok && twilioFrom
+      ? "twilio"
+      : msg91Key && msg91Tpl
+        ? "msg91"
+        : waTok && waPhoneId
+          ? "whatsapp_cloud"
+          : smsHook && isSafePublicHttpUrl(smsHook)
+            ? "webhook"
+            : null;
+
+  const authSecret = String(
+    process.env.AUTH_SESSION_SECRET ||
+      process.env.OAUTH_STATE_SECRET ||
+      process.env.META_APP_SECRET ||
+      upstashToken ||
+      supaKey ||
+      ""
+  ).trim();
+
+  return {
+    storageBackend,
+    storageConfigured: storageBackend !== "none",
+    upstashUrl,
+    upstashToken,
+    supaUrl,
+    supaKey,
+    emailProvider,
+    emailOtpConfigured: Boolean(emailProvider),
+    resendKey,
+    fromEmail,
+    emailHook,
+    mobileProvider,
+    mobileOtpConfigured: Boolean(mobileProvider),
+    twilioSid,
+    twilioTok,
+    twilioFrom,
+    msg91Key,
+    msg91Tpl,
+    waTok,
+    waPhoneId,
+    waOtpTpl: String(process.env.WHATSAPP_OTP_TEMPLATE || "").trim(),
+    smsHook,
+    authSecret,
+  };
+}
+
+function buildPublicClientAuthStatus(env) {
+  const missing = [];
+  if (!env.storageConfigured) missing.push("Permanent Cloud DB (UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN, or SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY)");
+  if (!env.emailOtpConfigured) missing.push("Email OTP (RESEND_API_KEY or AUTH_EMAIL_WEBHOOK_URL)");
+  if (!env.mobileOtpConfigured) missing.push("Mobile OTP (TWILIO_ACCOUNT_SID + TWILIO_AUTH_TOKEN + TWILIO_FROM_NUMBER, MSG91, WHATSAPP, or AUTH_SMS_WEBHOOK_URL)");
+  return {
+    storage_configured: env.storageConfigured,
+    storage_backend: env.storageBackend,
+    email_otp_configured: env.emailOtpConfigured,
+    email_otp_provider: env.emailProvider || "none",
+    mobile_otp_configured: env.mobileOtpConfigured,
+    mobile_otp_provider: env.mobileProvider || "none",
+    ready: Boolean(env.storageConfigured && env.emailOtpConfigured && env.mobileOtpConfigured),
+    missing_setup: missing,
+  };
+}
+
+function sanitizeClientUser(u) {
+  return {
+    id: u.id,
+    name: u.name,
+    company_name: u.company_name,
+    mobile: u.mobile,
+    email: u.email,
+    email_verified: Boolean(u.email_verified),
+    mobile_verified: Boolean(u.mobile_verified),
+    created_at: u.created_at,
+    last_login_at: u.last_login_at || null,
+  };
+}
+
+function hashClientPassword(pw) {
+  const salt = crypto.randomBytes(16);
+  const dk = crypto.scryptSync(String(pw), salt, 32, { N: 16384, r: 8, p: 1 });
+  return `scrypt$${salt.toString("hex")}$${dk.toString("hex")}`;
+}
+
+function verifyClientPassword(pw, stored) {
+  try {
+    const [scheme, saltHex, dkHex] = String(stored || "").split("$", 3);
+    if (scheme !== "scrypt" || !saltHex || !dkHex) return false;
+    const dk = crypto.scryptSync(String(pw), Buffer.from(saltHex, "hex"), 32, { N: 16384, r: 8, p: 1 });
+    const expected = Buffer.from(dkHex, "hex");
+    return dk.length === expected.length && crypto.timingSafeEqual(dk, expected);
+  } catch {
+    return false;
+  }
+}
+
+function hashOtpCode(secret, challengeId, channel, code) {
+  return crypto.createHmac("sha256", secret).update(`${challengeId}:${channel}:${String(code || "").trim()}`).digest("hex");
+}
+
+function signClientSessionToken(secret, user) {
+  const nowS = Math.floor(Date.now() / 1000);
+  const payload = { uid: user.id, email: user.email, iat: nowS, exp: nowS + CLIENT_SESSION_TTL_S };
+  const pB64 = b64UrlEncode(Buffer.from(JSON.stringify(payload), "utf8"));
+  const sig = crypto.createHmac("sha256", secret).update(pB64).digest();
+  return `${pB64}.${b64UrlEncode(sig)}`;
+}
+
+async function upstashCmd(env, cmdArray) {
+  const r = await fetch(env.upstashUrl, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${env.upstashToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify(cmdArray),
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!r.ok) throw new Error(`Cloud DB HTTP ${r.status}`);
+  const d = await r.json();
+  return d?.result;
+}
+
+async function cloudGetUserByEmail(env, email) {
+  if (env.storageBackend === "upstash_kv") {
+    const raw = await upstashCmd(env, ["GET", `reach:user:${email}`]);
+    return raw ? JSON.parse(raw) : null;
+  }
+  if (env.storageBackend === "supabase") {
+    const r = await fetch(`${env.supaUrl}/rest/v1/client_users?email=eq.${encodeURIComponent(email)}&limit=1`, {
+      headers: { apikey: env.supaKey, Authorization: `Bearer ${env.supaKey}` },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!r.ok) throw new Error(`Supabase HTTP ${r.status}`);
+    const rows = await r.json();
+    return rows?.[0] || null;
+  }
+  return null;
+}
+
+async function cloudCreateUserPermanent(env, user) {
+  if (env.storageBackend === "upstash_kv") {
+    const res = await upstashCmd(env, ["SET", `reach:user:${user.email}`, JSON.stringify(user), "NX"]);
+    if (res !== "OK") throw new Error("PROFILE_ALREADY_EXISTS");
+    await upstashCmd(env, ["SADD", "reach:users_index", user.email]).catch(() => {});
+    return user;
+  }
+  if (env.storageBackend === "supabase") {
+    const r = await fetch(`${env.supaUrl}/rest/v1/client_users`, {
+      method: "POST",
+      headers: {
+        apikey: env.supaKey,
+        Authorization: `Bearer ${env.supaKey}`,
+        "Content-Type": "application/json",
+        Prefer: "return=representation",
+      },
+      body: JSON.stringify(user),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (r.status === 409) throw new Error("PROFILE_ALREADY_EXISTS");
+    if (!r.ok) throw new Error(`Supabase insert HTTP ${r.status}`);
+    const rows = await r.json();
+    return rows?.[0] || user;
+  }
+  throw new Error("CLOUD_DB_NOT_CONFIGURED");
+}
+
+async function cloudUpdateUserLogin(env, user, lastLoginAt) {
+  const updated = { ...user, last_login_at: lastLoginAt, updated_at: lastLoginAt };
+  if (env.storageBackend === "upstash_kv") {
+    await upstashCmd(env, ["SET", `reach:user:${user.email}`, JSON.stringify(updated)]).catch(() => {});
+  } else if (env.storageBackend === "supabase") {
+    await fetch(`${env.supaUrl}/rest/v1/client_users?id=eq.${encodeURIComponent(user.id)}`, {
+      method: "PATCH",
+      headers: { apikey: env.supaKey, Authorization: `Bearer ${env.supaKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ last_login_at: lastLoginAt, updated_at: lastLoginAt }),
+      signal: AbortSignal.timeout(10000),
+    }).catch(() => {});
+  }
+  return updated;
+}
+
+async function cloudSaveOtpChallenge(env, ch) {
+  if (env.storageBackend === "upstash_kv") {
+    await upstashCmd(env, ["SET", `reach:otp:${ch.id}`, JSON.stringify(ch), "EX", String(CLIENT_OTP_TTL_S)]);
+    return;
+  }
+  if (env.storageBackend === "supabase") {
+    const r = await fetch(`${env.supaUrl}/rest/v1/client_otp_challenges`, {
+      method: "POST",
+      headers: { apikey: env.supaKey, Authorization: `Bearer ${env.supaKey}`, "Content-Type": "application/json", Prefer: "resolution=merge-duplicates" },
+      body: JSON.stringify(ch),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!r.ok) throw new Error(`Supabase OTP save HTTP ${r.status}`);
+  }
+}
+
+async function cloudGetOtpChallenge(env, id) {
+  if (env.storageBackend === "upstash_kv") {
+    const raw = await upstashCmd(env, ["GET", `reach:otp:${id}`]);
+    return raw ? JSON.parse(raw) : null;
+  }
+  if (env.storageBackend === "supabase") {
+    const r = await fetch(`${env.supaUrl}/rest/v1/client_otp_challenges?id=eq.${encodeURIComponent(id)}&limit=1`, {
+      headers: { apikey: env.supaKey, Authorization: `Bearer ${env.supaKey}` },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!r.ok) return null;
+    const rows = await r.json();
+    return rows?.[0] || null;
+  }
+  return null;
+}
+
+async function verifyClientSessionFromCookies(env, cookies) {
+  const token = cookies[CLIENT_SESSION_COOKIE];
+  if (!token || !token.includes(".") || !env.authSecret || !env.storageConfigured) return null;
+  try {
+    const [pB64, sB64] = token.split(".", 2);
+    const expectedSig = b64UrlEncode(crypto.createHmac("sha256", env.authSecret).update(pB64).digest());
+    if (!timingSafeStrEq(sB64, expectedSig)) return null;
+    const payload = JSON.parse(b64UrlDecode(pB64).toString("utf8"));
+    if (Number(payload?.exp || 0) < Math.floor(Date.now() / 1000) || !payload?.email) return null;
+    const user = await cloudGetUserByEmail(env, String(payload.email).toLowerCase());
+    return user && user.is_active !== false ? sanitizeClientUser(user) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function dispatchCloudEmailOtp(env, email, name, otpCode) {
+  const subject = "Your Reach Intelligence verification code";
+  const body = `Hi ${name},\n\nYour Reach Intelligence Email verification OTP is: ${otpCode}\n\nExpires in 10 minutes.`;
+  if (env.emailProvider === "resend") {
+    const r = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${env.resendKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ from: env.fromEmail, to: [email], subject, text: body }),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!r.ok) throw new Error(`Resend HTTP ${r.status}`);
+    return "Resend API";
+  }
+  if (env.emailProvider === "webhook") {
+    const r = await fetch(env.emailHook, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ event: "client_email_otp", to_email: email, name, otp_code: otpCode, expires_minutes: 10 }),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!r.ok) throw new Error(`Email Webhook HTTP ${r.status}`);
+    return "Email Webhook";
+  }
+  throw new Error("EMAIL_OTP_NOT_CONFIGURED");
+}
+
+async function dispatchCloudMobileOtp(env, mobile, name, otpCode) {
+  const msgText = `Reach Intelligence OTP: ${otpCode}. Valid for 10 minutes.`;
+  if (env.mobileProvider === "twilio") {
+    const auth = Buffer.from(`${env.twilioSid}:${env.twilioTok}`).toString("base64");
+    const r = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(env.twilioSid)}/Messages.json`, {
+      method: "POST",
+      headers: { Authorization: `Basic ${auth}`, "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ From: env.twilioFrom, To: mobile.startsWith("+") ? mobile : `+${mobile}`, Body: msgText }).toString(),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!r.ok) throw new Error(`Twilio HTTP ${r.status}`);
+    return "Twilio SMS";
+  }
+  if (env.mobileProvider === "msg91") {
+    const r = await fetch("https://control.msg91.com/api/v5/otp", {
+      method: "POST",
+      headers: { authkey: env.msg91Key, "Content-Type": "application/json" },
+      body: JSON.stringify({ template_id: env.msg91Tpl, mobile: mobile.replace(/\D/g, ""), otp: otpCode }),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!r.ok) throw new Error(`MSG91 HTTP ${r.status}`);
+    return "MSG91 SMS";
+  }
+  if (env.mobileProvider === "whatsapp_cloud") {
+    const digits = mobile.replace(/\D/g, "");
+    const payload = env.waOtpTpl
+      ? {
+          messaging_product: "whatsapp",
+          to: digits,
+          type: "template",
+          template: { name: env.waOtpTpl, language: { code: "en" }, components: [{ type: "body", parameters: [{ type: "text", text: otpCode }] }] },
+        }
+      : { messaging_product: "whatsapp", to: digits, type: "text", text: { body: msgText } };
+    const r = await fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(env.waPhoneId)}/messages`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${env.waTok}`, "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!r.ok) throw new Error(`WhatsApp HTTP ${r.status}`);
+    return "Meta WhatsApp Cloud";
+  }
+  if (env.mobileProvider === "webhook") {
+    const r = await fetch(env.smsHook, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ event: "client_mobile_otp", to_mobile: mobile, name, otp_code: otpCode, expires_minutes: 10 }),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!r.ok) throw new Error(`SMS Webhook HTTP ${r.status}`);
+    return "SMS / WhatsApp Webhook";
+  }
+  throw new Error("MOBILE_OTP_NOT_CONFIGURED");
+}
+
 export async function GET(request) {
   const { url, path } = resolvePath(request);
   const cfg = resolveAiConfig(request);
@@ -1845,6 +2180,16 @@ export async function GET(request) {
   const metaCfg = getMetaOAuthConfig(request, url);
   const cookies = parseCookies(request);
   const igSession = decryptSessionCookie(metaCfg.stateSecret, cookies[IG_SESSION_COOKIE]);
+  const authEnv = getCloudAuthEnv();
+
+  if (path === "/api/auth/client/status") {
+    return json(buildPublicClientAuthStatus(authEnv));
+  }
+
+  if (path === "/api/auth/session") {
+    const user = await verifyClientSessionFromCookies(authEnv, cookies);
+    return json({ authenticated: Boolean(user), user, auth_status: buildPublicClientAuthStatus(authEnv) });
+  }
 
   if (path === "/api/auth/instagram/status") {
     return json(buildPublicInstagramOAuthStatus(metaCfg, igSession));
@@ -2365,6 +2710,197 @@ export async function POST(request) {
 
   const body = await request.json().catch(() => ({}));
   const cfg = resolveAiConfig(request, body);
+  const authEnv = getCloudAuthEnv();
+
+  if (path === "/api/auth/logout") {
+    const clr = serializeCookie(CLIENT_SESSION_COOKIE, "", {
+      maxAge: 0,
+      path: "/api",
+      httpOnly: true,
+      secure: metaCfg.isHttps,
+      sameSite: "Lax",
+    });
+    return new Response(JSON.stringify({ ok: true, authenticated: false }), {
+      status: 200,
+      headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Set-Cookie": clr },
+    });
+  }
+
+  if (path === "/api/auth/login") {
+    const email = String(body.email || "").trim().toLowerCase();
+    const password = String(body.password || "");
+    if (!email || !password) return json({ detail: "Please enter both Email ID and Password.", code: "MISSING_CREDENTIALS" }, 400);
+    if (!authEnv.storageConfigured) {
+      return json(
+        {
+          detail: "Permanent Cloud Database is not configured on Vercel yet. Link Upstash Redis / Vercel KV or Supabase in Vercel Project Settings.",
+          code: "CLOUD_DB_NOT_CONFIGURED",
+          missing_setup: buildPublicClientAuthStatus(authEnv).missing_setup,
+        },
+        503
+      );
+    }
+    const existing = await cloudGetUserByEmail(authEnv, email);
+    if (!existing) {
+      return json({ detail: "No profile found for this Email ID. Please Sign Up to create your account.", code: "NO_PROFILE_FOUND" }, 404);
+    }
+    if (!verifyClientPassword(password, existing.password_hash)) {
+      return json({ detail: "Incorrect password. Please try again.", code: "INVALID_PASSWORD" }, 401);
+    }
+    if (!existing.email_verified || !existing.mobile_verified) {
+      return json({ detail: "Email & mobile OTP verification is incomplete.", code: "VERIFICATION_INCOMPLETE" }, 403);
+    }
+    const updatedUser = await cloudUpdateUserLogin(authEnv, existing, nowIso());
+    const pubUser = sanitizeClientUser(updatedUser);
+    const tok = signClientSessionToken(authEnv.authSecret, pubUser);
+    const sessCookie = serializeCookie(CLIENT_SESSION_COOKIE, tok, {
+      maxAge: CLIENT_SESSION_TTL_S,
+      path: "/api",
+      httpOnly: true,
+      secure: metaCfg.isHttps,
+      sameSite: "Lax",
+    });
+    return new Response(JSON.stringify({ authenticated: true, user: pubUser }), {
+      status: 200,
+      headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Set-Cookie": sessCookie },
+    });
+  }
+
+  if (path === "/api/auth/signup/request-otp") {
+    const name = String(body.name || "").trim();
+    const companyName = String(body.company_name || "").trim();
+    const rawMobile = String(body.mobile || "").trim();
+    const digits = normalizePhoneDigits(rawMobile);
+    const mobile = digits ? (rawMobile.startsWith("+") || digits.length > 10 ? `+${digits}` : digits) : "";
+    const email = String(body.email || "").trim().toLowerCase();
+    const password = String(body.password || "");
+
+    if (name.length < 2) return json({ detail: "Please enter your full name.", code: "INVALID_NAME" }, 400);
+    if (companyName.length < 2) return json({ detail: "Please enter your company name.", code: "INVALID_COMPANY" }, 400);
+    if (!mobile) return json({ detail: "Enter a valid mobile number with country code (7–15 digits).", code: "INVALID_MOBILE" }, 400);
+    if (!CLIENT_EMAIL_RE.test(email)) return json({ detail: "Please enter a valid email address.", code: "INVALID_EMAIL" }, 400);
+    if (password.length < 8) return json({ detail: "Password must be at least 8 characters long.", code: "WEAK_PASSWORD" }, 400);
+
+    const status = buildPublicClientAuthStatus(authEnv);
+    if (!status.ready) {
+      return json(
+        {
+          detail: `Signup verification requires backend configuration: ${status.missing_setup.join("; ")}`,
+          code: "OTP_PROVIDERS_NOT_CONFIGURED",
+          missing_setup: status.missing_setup,
+        },
+        503
+      );
+    }
+
+    const exists = await cloudGetUserByEmail(authEnv, email);
+    if (exists) {
+      return json({ detail: "An account with this Email ID already exists. Please log in instead.", code: "PROFILE_ALREADY_EXISTS" }, 409);
+    }
+
+    const challengeId = `otp_${crypto.randomBytes(7).toString("hex")}`;
+    const emailOtp = String(crypto.randomInt(100000, 1000000));
+    const mobileOtp = String(crypto.randomInt(100000, 1000000));
+    try {
+      const emailVia = await dispatchCloudEmailOtp(authEnv, email, name, emailOtp);
+      const mobileVia = await dispatchCloudMobileOtp(authEnv, mobile, name, mobileOtp);
+      await cloudSaveOtpChallenge(authEnv, {
+        id: challengeId,
+        email,
+        mobile,
+        name,
+        company_name: companyName,
+        password_hash: hashClientPassword(password),
+        email_otp_hash: hashOtpCode(authEnv.authSecret, challengeId, "email", emailOtp),
+        mobile_otp_hash: hashOtpCode(authEnv.authSecret, challengeId, "mobile", mobileOtp),
+        email_verified: false,
+        mobile_verified: false,
+        attempts: 0,
+        expires_at: Math.floor(Date.now() / 1000) + CLIENT_OTP_TTL_S,
+        consumed: false,
+        created_at: nowIso(),
+      });
+      return json({
+        challenge_id: challengeId,
+        email,
+        mobile,
+        email_sent_via: emailVia,
+        mobile_sent_via: mobileVia,
+        expires_in_seconds: CLIENT_OTP_TTL_S,
+        message: `6-digit OTPs sent to ${email} (${emailVia}) and ${mobile} (${mobileVia}).`,
+      });
+    } catch (e) {
+      return json({ detail: String(e.message || "Failed to send verification OTPs."), code: "OTP_DELIVERY_FAILED" }, 502);
+    }
+  }
+
+  if (path === "/api/auth/signup/verify-otp") {
+    const cid = String(body.challenge_id || "").trim();
+    const eCode = String(body.email_otp || "").replace(/\s+/g, "");
+    const mCode = String(body.mobile_otp || "").replace(/\s+/g, "");
+    if (!cid || eCode.length !== 6 || mCode.length !== 6) {
+      return json({ detail: "Please enter both 6-digit Email OTP and Mobile OTP.", code: "INVALID_OTP_FORMAT" }, 400);
+    }
+    if (!authEnv.storageConfigured) return json({ detail: "Cloud DB not configured.", code: "CLOUD_DB_NOT_CONFIGURED" }, 503);
+
+    const ch = await cloudGetOtpChallenge(authEnv, cid);
+    if (!ch) return json({ detail: "Verification session not found. Please request new OTPs.", code: "CHALLENGE_NOT_FOUND" }, 404);
+    if (ch.consumed) return json({ detail: "These OTPs have already been used.", code: "OTP_ALREADY_USED" }, 400);
+    if (Number(ch.expires_at || 0) < Math.floor(Date.now() / 1000)) return json({ detail: "OTP expired (10 minute limit). Please resend new OTPs.", code: "OTP_EXPIRED" }, 400);
+    if (Number(ch.attempts || 0) >= MAX_CLIENT_OTP_ATTEMPTS) return json({ detail: "Too many failed attempts. Request new OTPs.", code: "OTP_LOCKED" }, 429);
+
+    const eOk = timingSafeStrEq(hashOtpCode(authEnv.authSecret, cid, "email", eCode), ch.email_otp_hash);
+    const mOk = timingSafeStrEq(hashOtpCode(authEnv.authSecret, cid, "mobile", mCode), ch.mobile_otp_hash);
+    if (!eOk || !mOk) {
+      await cloudSaveOtpChallenge(authEnv, { ...ch, attempts: Number(ch.attempts || 0) + 1 }).catch(() => {});
+      return json(
+        {
+          detail: !eOk && !mOk ? "Both Email OTP and Mobile OTP are incorrect." : !eOk ? "Email OTP is incorrect." : "Mobile OTP is incorrect.",
+          code: !eOk && !mOk ? "INVALID_OTPS" : !eOk ? "INVALID_EMAIL_OTP" : "INVALID_MOBILE_OTP",
+        },
+        400
+      );
+    }
+
+    const now = nowIso();
+    let createdUser;
+    try {
+      createdUser = await cloudCreateUserPermanent(authEnv, {
+        id: `usr_${crypto.randomBytes(6).toString("hex")}`,
+        name: ch.name,
+        company_name: ch.company_name,
+        mobile: ch.mobile,
+        email: ch.email,
+        password_hash: ch.password_hash,
+        email_verified: true,
+        mobile_verified: true,
+        is_active: true,
+        created_at: now,
+        updated_at: now,
+        last_login_at: now,
+      });
+    } catch (e) {
+      if (String(e.message) === "PROFILE_ALREADY_EXISTS") {
+        return json({ detail: "This email is already registered. Please log in.", code: "PROFILE_ALREADY_EXISTS" }, 409);
+      }
+      return json({ detail: String(e.message || "Failed to store user profile."), code: "DB_WRITE_FAILED" }, 500);
+    }
+
+    await cloudSaveOtpChallenge(authEnv, { ...ch, email_verified: true, mobile_verified: true, consumed: true }).catch(() => {});
+    const pubUser = sanitizeClientUser(createdUser);
+    const tok = signClientSessionToken(authEnv.authSecret, pubUser);
+    const sessCookie = serializeCookie(CLIENT_SESSION_COOKIE, tok, {
+      maxAge: CLIENT_SESSION_TTL_S,
+      path: "/api",
+      httpOnly: true,
+      secure: metaCfg.isHttps,
+      sameSite: "Lax",
+    });
+    return new Response(JSON.stringify({ authenticated: true, user: pubUser }), {
+      status: 200,
+      headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Set-Cookie": sessCookie },
+    });
+  }
 
   if (path === "/api/channels/diagnostics") {
     const oCfg = resolveOutreachConfig(request, body);

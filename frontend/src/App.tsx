@@ -2,6 +2,8 @@ import React, { useEffect, useState } from "react";
 import {
   AlertTriangle,
   ChevronDown,
+  Loader2,
+  LogOut,
   Moon,
   Plug,
   RefreshCw,
@@ -12,6 +14,7 @@ import {
   User,
 } from "lucide-react";
 import { api, getApiBaseUrl, setApiBaseUrl } from "./api";
+import { AuthGate } from "./components/AuthGate";
 import { ChannelsPage } from "./components/ChannelsPage";
 import { CompetitorResearchPage } from "./components/CompetitorResearchPage";
 import { HistoryReportsPage } from "./components/HistoryReportsPage";
@@ -22,6 +25,8 @@ import { Sidebar } from "./components/Sidebar";
 import { SocialAiPage } from "./components/SocialAiPage";
 import type {
   ChannelInfo,
+  ClientAuthStatus,
+  ClientUser,
   InstagramOAuthStatus,
   NavSection,
   OverviewResponse,
@@ -62,6 +67,9 @@ export default function App() {
   });
   const [collapsed, setCollapsed] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [sessionChecking, setSessionChecking] = useState(true);
+  const [clientUser, setClientUser] = useState<ClientUser | null>(null);
+  const [authStatus, setAuthStatus] = useState<ClientAuthStatus | null>(null);
   const [theme, setTheme] = useState<"dark" | "light">(() => {
     return (localStorage.getItem("reach_theme") as "dark" | "light") || "dark";
   });
@@ -125,8 +133,45 @@ export default function App() {
   };
 
   useEffect(() => {
-    refreshData();
+    let cancelled = false;
+    (async () => {
+      try {
+        const sess = await api.getClientSession();
+        if (cancelled) return;
+        if (sess.auth_status) setAuthStatus(sess.auth_status);
+        if (sess.authenticated && sess.user) {
+          setClientUser(sess.user);
+          await refreshData();
+        } else {
+          setClientUser(null);
+          setLoading(false);
+        }
+      } catch {
+        if (!cancelled) {
+          setClientUser(null);
+          setLoading(false);
+        }
+      } finally {
+        if (!cancelled) setSessionChecking(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
+
+  const handleAuthenticated = (user: ClientUser) => {
+    setClientUser(user);
+    refreshData();
+  };
+
+  const handleLogout = async () => {
+    try {
+      await api.logoutClient();
+    } catch {}
+    setProfileOpen(false);
+    setClientUser(null);
+  };
 
   const connectLocalBackend = async () => {
     setApiBaseUrl("http://127.0.0.1:8787");
@@ -163,7 +208,22 @@ export default function App() {
     setNav(opts.nav);
   };
 
-  const brandInitial = (brandProfile?.brand_name || "R").trim().charAt(0).toUpperCase();
+  const brandInitial = (clientUser?.name || brandProfile?.brand_name || "R").trim().charAt(0).toUpperCase();
+
+  if (sessionChecking) {
+    return (
+      <div className="min-h-screen bg-[#07080d] text-zinc-200 flex items-center justify-center">
+        <div className="flex items-center gap-3 px-5 py-3 rounded-2xl border border-zinc-800 bg-zinc-900/80 text-sm">
+          <Loader2 className="h-4 w-4 animate-spin text-indigo-400" />
+          <span>Checking client session...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!clientUser) {
+    return <AuthGate initialStatus={authStatus} onAuthenticated={handleAuthenticated} />;
+  }
 
   return (
     <div className="flex min-h-screen bg-slate-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
@@ -229,31 +289,48 @@ export default function App() {
                 <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500 to-violet-600 text-[11px] font-semibold text-white">
                   {brandInitial}
                 </span>
-                <span className="hidden max-w-[120px] truncate text-zinc-800 dark:text-zinc-100 sm:inline">
-                  {brandProfile?.brand_name || "Founder Workspace"}
+                <span className="hidden max-w-[140px] truncate text-zinc-800 dark:text-zinc-100 sm:inline">
+                  {clientUser.company_name || clientUser.name || brandProfile?.brand_name || "Client Workspace"}
                 </span>
                 <ChevronDown className="h-3.5 w-3.5 text-zinc-400" />
               </button>
 
               {profileOpen && (
-                <div className="absolute right-0 mt-2 w-68 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3 shadow-xl text-xs z-50">
+                <div className="absolute right-0 mt-2 w-72 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3 shadow-xl text-xs z-50">
                   <div className="border-b border-zinc-200 dark:border-zinc-800 pb-2.5">
-                    <div className="flex items-center gap-2">
-                      <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 font-semibold text-white">
+                    <div className="flex items-center gap-2.5">
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 font-semibold text-white">
                         {brandInitial}
                       </div>
                       <div className="min-w-0">
                         <div className="truncate font-semibold text-zinc-900 dark:text-zinc-100">
-                          {brandProfile?.brand_name || "My Brand"}
+                          {clientUser.name}
                         </div>
-                        <div className="truncate text-[11px] text-zinc-500">
-                          {brandProfile?.brand_stage || "Early-Stage Startup"} · {brandProfile?.niche || "Growth"}
+                        <div className="truncate text-[11px] font-medium text-indigo-400">
+                          {clientUser.company_name}
+                        </div>
+                        <div className="truncate text-[10px] text-zinc-500">
+                          {clientUser.email} · {clientUser.mobile}
                         </div>
                       </div>
+                    </div>
+                    <div className="mt-2 flex flex-wrap gap-1.5 text-[10px]">
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 text-emerald-400">
+                        Email Verified
+                      </span>
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 text-emerald-400">
+                        Mobile Verified
+                      </span>
                     </div>
                   </div>
 
                   <div className="my-2.5 space-y-1.5 text-[11px]">
+                    <div className="flex items-center justify-between text-zinc-500">
+                      <span>Active Brand</span>
+                      <span className="font-medium text-zinc-300 truncate max-w-[140px]">
+                        {brandProfile?.brand_name || "Default Brand"}
+                      </span>
+                    </div>
                     <div className="flex items-center justify-between text-zinc-500">
                       <span>AI Engine</span>
                       <span className={overview?.ai_status?.configured ? "font-medium text-emerald-400" : "text-amber-400"}>
@@ -301,6 +378,14 @@ export default function App() {
                     >
                       <Sparkles className="h-3.5 w-3.5 text-violet-400" />
                       AI Provider & Workspace Settings
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleLogout}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-400 hover:bg-rose-500/10"
+                    >
+                      <LogOut className="h-3.5 w-3.5" />
+                      Sign Out
                     </button>
                   </div>
                 </div>

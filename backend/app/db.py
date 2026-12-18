@@ -283,6 +283,38 @@ def init_db() -> None:
                     report_id TEXT,
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS client_users (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    company_name TEXT NOT NULL,
+                    mobile TEXT NOT NULL,
+                    email TEXT NOT NULL UNIQUE,
+                    password_hash TEXT NOT NULL,
+                    email_verified INTEGER NOT NULL DEFAULT 0,
+                    mobile_verified INTEGER NOT NULL DEFAULT 0,
+                    is_active INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    last_login_at TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS client_otp_challenges (
+                    id TEXT PRIMARY KEY,
+                    email TEXT NOT NULL,
+                    mobile TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    company_name TEXT NOT NULL,
+                    password_hash TEXT NOT NULL,
+                    email_otp_hash TEXT NOT NULL,
+                    mobile_otp_hash TEXT NOT NULL,
+                    email_verified INTEGER NOT NULL DEFAULT 0,
+                    mobile_verified INTEGER NOT NULL DEFAULT 0,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    expires_at INTEGER NOT NULL,
+                    consumed INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
                 """
             )
             # Safe schema migrations for existing SQLite DBs
