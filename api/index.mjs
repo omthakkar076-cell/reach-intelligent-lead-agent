@@ -5,6 +5,7 @@
  */
 import crypto from "node:crypto";
 import { get as blobGet, list as blobList, put as blobPut } from "@vercel/blob";
+import nodemailer from "nodemailer";
 
 const EXA_MCP_URL = "https://mcp.exa.ai/mcp";
 const UA = "ReachIntelligence/1.0 (+https://vercel.com)";
@@ -1911,9 +1912,21 @@ function getCloudAuthEnv() {
           : "none";
 
   const resendKey = String(process.env.RESEND_API_KEY || "").trim();
-  const fromEmail = String(process.env.AUTH_FROM_EMAIL || process.env.OUTREACH_FROM_EMAIL || "Reach Intelligence <onboarding@resend.dev>").trim();
+  const smtpHost = String(process.env.SMTP_HOST || "").trim();
+  const smtpPort = Number(process.env.SMTP_PORT || 587) || 587;
+  const smtpUser = String(process.env.SMTP_USER || "").trim();
+  const smtpPassword = String(process.env.SMTP_PASSWORD || "").trim();
+  const fromEmail = String(
+    process.env.AUTH_FROM_EMAIL || process.env.OUTREACH_FROM_EMAIL || smtpUser || "Reach Intelligence <onboarding@resend.dev>"
+  ).trim();
   const emailHook = String(process.env.AUTH_EMAIL_WEBHOOK_URL || process.env.EMAIL_WEBHOOK_URL || "").trim();
-  const emailProvider = resendKey ? "resend" : emailHook && isSafePublicHttpUrl(emailHook) ? "webhook" : null;
+  const emailProvider = resendKey
+    ? "resend"
+    : smtpHost && smtpUser && smtpPassword
+      ? "smtp"
+      : emailHook && isSafePublicHttpUrl(emailHook)
+        ? "webhook"
+        : null;
 
   const twilioSid = String(process.env.TWILIO_ACCOUNT_SID || "").trim();
   const twilioTok = String(process.env.TWILIO_AUTH_TOKEN || "").trim();
@@ -1958,6 +1971,10 @@ function getCloudAuthEnv() {
     emailProvider,
     emailOtpConfigured: Boolean(emailProvider),
     resendKey,
+    smtpHost,
+    smtpPort,
+    smtpUser,
+    smtpPassword,
     fromEmail,
     emailHook,
     mobileProvider,
@@ -1977,8 +1994,8 @@ function getCloudAuthEnv() {
 
 function buildPublicClientAuthStatus(env) {
   const missing = [];
-  if (!env.storageConfigured) missing.push("Permanent Cloud DB (UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN, or SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY)");
-  if (!env.emailOtpConfigured) missing.push("Email OTP (RESEND_API_KEY or AUTH_EMAIL_WEBHOOK_URL)");
+  if (!env.storageConfigured) missing.push("Permanent Cloud DB (BLOB_READ_WRITE_TOKEN, UPSTASH_REDIS_REST_*, or SUPABASE_*)");
+  if (!env.emailOtpConfigured) missing.push("Email OTP (RESEND_API_KEY, SMTP_HOST + SMTP_USER + SMTP_PASSWORD, or AUTH_EMAIL_WEBHOOK_URL)");
   if (!env.mobileOtpConfigured) missing.push("Mobile OTP (TWILIO_ACCOUNT_SID + TWILIO_AUTH_TOKEN + TWILIO_FROM_NUMBER, MSG91, WHATSAPP, or AUTH_SMS_WEBHOOK_URL)");
   return {
     storage_configured: env.storageConfigured,
@@ -2340,6 +2357,16 @@ async function dispatchCloudEmailOtp(env, email, name, otpCode) {
     });
     if (!r.ok) throw new Error(`Resend HTTP ${r.status}`);
     return "Resend API";
+  }
+  if (env.emailProvider === "smtp") {
+    const transporter = nodemailer.createTransport({
+      host: env.smtpHost,
+      port: env.smtpPort,
+      secure: env.smtpPort === 465,
+      auth: { user: env.smtpUser, pass: env.smtpPassword },
+    });
+    await transporter.sendMail({ from: env.fromEmail || env.smtpUser, to: email, subject, text: body });
+    return `SMTP (${env.smtpHost})`;
   }
   if (env.emailProvider === "webhook") {
     const r = await fetch(env.emailHook, {
