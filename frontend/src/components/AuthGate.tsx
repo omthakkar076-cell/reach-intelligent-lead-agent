@@ -50,10 +50,9 @@ export function AuthGate({ initialStatus, onAuthenticated }: AuthGateProps) {
   const [signupPassword, setSignupPassword] = useState("");
   const [showSignupPw, setShowSignupPw] = useState(false);
 
-  // Dual OTP verification state
+  // Email OTP verification state
   const [otpChallenge, setOtpChallenge] = useState<SignupOtpRequestResponse | null>(null);
   const [emailOtp, setEmailOtp] = useState("");
-  const [mobileOtp, setMobileOtp] = useState("");
   const [otpSecondsLeft, setOtpSecondsLeft] = useState(0);
   const [signupLoading, setSignupLoading] = useState(false);
   const [signupError, setSignupError] = useState<string | null>(null);
@@ -152,11 +151,10 @@ export function AuthGate({ initialStatus, onAuthenticated }: AuthGateProps) {
       });
       setOtpChallenge(res);
       setEmailOtp("");
-      setMobileOtp("");
       setOtpSecondsLeft(res.expires_in_seconds || 600);
     } catch (err) {
       const apiErr = err as ApiRequestError;
-      setSignupError(apiErr.message || "Failed to send verification OTPs.");
+      setSignupError(apiErr.message || "Failed to send verification Email OTP.");
       if (apiErr.missing_setup?.length) setMissingSetup(apiErr.missing_setup);
     } finally {
       setSignupLoading(false);
@@ -167,8 +165,8 @@ export function AuthGate({ initialStatus, onAuthenticated }: AuthGateProps) {
     e.preventDefault();
     if (!otpChallenge) return;
     setSignupError(null);
-    if (emailOtp.trim().length !== 6 || mobileOtp.trim().length !== 6) {
-      setSignupError("Enter both 6-digit OTP codes sent to your Email ID and Mobile Number.");
+    if (emailOtp.trim().length !== 6) {
+      setSignupError("Enter the 6-digit OTP code sent to your Email ID.");
       return;
     }
     setSignupLoading(true);
@@ -176,7 +174,6 @@ export function AuthGate({ initialStatus, onAuthenticated }: AuthGateProps) {
       const res = await api.verifySignupOtps({
         challenge_id: otpChallenge.challenge_id,
         email_otp: emailOtp.trim(),
-        mobile_otp: mobileOtp.trim(),
       });
       onAuthenticated(res.user);
     } catch (err) {
@@ -234,16 +231,16 @@ export function AuthGate({ initialStatus, onAuthenticated }: AuthGateProps) {
                 <span className="text-indigo-400">Verified Client Access.</span>
               </h2>
               <p className="text-sm text-zinc-400 leading-relaxed mb-7">
-                Sign in with your verified corporate credentials, or register a new client profile protected by dual Email &amp; Mobile OTP verification.
+                Sign in with your verified corporate credentials, or register a new client profile protected by Email OTP verification.
               </p>
 
               <div className="space-y-3.5 text-xs">
                 <div className="flex items-start gap-3 p-3 rounded-xl bg-zinc-950/60 border border-zinc-800/70">
                   <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
                   <div>
-                    <p className="font-medium text-zinc-200">Dual-Channel OTP Verification</p>
+                    <p className="font-medium text-zinc-200">Verified Email OTP Security</p>
                     <p className="text-zinc-400 mt-0.5">
-                      Every new account verifies both Email ID and Mobile Number with 6-digit single-use codes.
+                      Every new account verifies its Email ID with a 6-digit single-use code before permanent activation.
                     </p>
                   </div>
                 </div>
@@ -310,21 +307,6 @@ export function AuthGate({ initialStatus, onAuthenticated }: AuthGateProps) {
                         }`}
                       />
                       {authStatus.email_otp_configured ? authStatus.email_otp_provider : "Not Configured"}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-zinc-400">Mobile OTP</span>
-                    <span
-                      className={`inline-flex items-center gap-1 font-medium ${
-                        authStatus.mobile_otp_configured ? "text-emerald-400" : "text-amber-400"
-                      }`}
-                    >
-                      <span
-                        className={`w-1.5 h-1.5 rounded-full ${
-                          authStatus.mobile_otp_configured ? "bg-emerald-400" : "bg-amber-400"
-                        }`}
-                      />
-                      {authStatus.mobile_otp_configured ? authStatus.mobile_otp_provider : "Not Configured"}
                     </span>
                   </div>
                 </div>
@@ -483,7 +465,7 @@ export function AuthGate({ initialStatus, onAuthenticated }: AuthGateProps) {
                   <div>
                     <h3 className="text-xl font-semibold text-white">Create Client Account</h3>
                     <p className="text-sm text-zinc-400 mt-1">
-                      Step 1 of 2: Enter your profile details. We will send 6-digit OTPs to both your Email ID and Mobile Number.
+                      Step 1 of 2: Enter your profile details. We will send a 6-digit verification OTP to your Email ID.
                     </p>
                   </div>
 
@@ -593,11 +575,11 @@ export function AuthGate({ initialStatus, onAuthenticated }: AuthGateProps) {
                     {signupLoading ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin" />
-                        Sending Email &amp; Mobile OTPs...
+                        Sending Email OTP...
                       </>
                     ) : (
                       <>
-                        Send Dual OTP Codes
+                        Send Email Verification OTP
                         <ArrowRight className="w-4 h-4" />
                       </>
                     )}
@@ -607,9 +589,9 @@ export function AuthGate({ initialStatus, onAuthenticated }: AuthGateProps) {
                 <form onSubmit={handleVerifyOtps} className="space-y-4">
                   <div className="flex items-center justify-between gap-2">
                     <div>
-                      <h3 className="text-xl font-semibold text-white">Verify Email &amp; Mobile OTPs</h3>
+                      <h3 className="text-xl font-semibold text-white">Verify Email OTP</h3>
                       <p className="text-xs text-zinc-400 mt-1">
-                        Step 2 of 2: Enter both 6-digit verification codes to activate your permanent client profile.
+                        Step 2 of 2: Enter the 6-digit verification code sent to your Email ID to activate your permanent client profile.
                       </p>
                     </div>
                     <span className="px-2.5 py-1 rounded-lg bg-zinc-950 border border-zinc-800 text-xs font-mono text-indigo-300 shrink-0">
@@ -623,8 +605,7 @@ export function AuthGate({ initialStatus, onAuthenticated }: AuthGateProps) {
                       <span>{otpChallenge.message}</span>
                     </div>
                     <p className="text-emerald-300/80 pl-5">
-                      Email ({otpChallenge.email}) via <span className="font-mono">{otpChallenge.email_sent_via}</span> &bull;
-                      Mobile ({otpChallenge.mobile}) via <span className="font-mono">{otpChallenge.mobile_sent_via}</span>
+                      Email ({otpChallenge.email}) via <span className="font-mono">{otpChallenge.email_sent_via}</span>
                     </p>
                   </div>
 
@@ -635,33 +616,18 @@ export function AuthGate({ initialStatus, onAuthenticated }: AuthGateProps) {
                     </div>
                   )}
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                      <label className="block text-xs font-medium text-zinc-300 mb-1.5">Email Verification OTP</label>
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        maxLength={6}
-                        required
-                        value={emailOtp}
-                        onChange={(e) => setEmailOtp(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                        placeholder="6-digit Email OTP"
-                        className="w-full px-4 py-3 rounded-xl bg-zinc-950 border border-zinc-800 text-center text-lg font-mono tracking-[0.35em] text-white placeholder-zinc-600 focus:outline-none focus:border-indigo-500"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-zinc-300 mb-1.5">Mobile Verification OTP</label>
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        maxLength={6}
-                        required
-                        value={mobileOtp}
-                        onChange={(e) => setMobileOtp(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                        placeholder="6-digit SMS OTP"
-                        className="w-full px-4 py-3 rounded-xl bg-zinc-950 border border-zinc-800 text-center text-lg font-mono tracking-[0.35em] text-white placeholder-zinc-600 focus:outline-none focus:border-indigo-500"
-                      />
-                    </div>
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-300 mb-1.5">Email Verification OTP</label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      required
+                      value={emailOtp}
+                      onChange={(e) => setEmailOtp(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                      placeholder="6-digit Email OTP"
+                      className="w-full px-4 py-3 rounded-xl bg-zinc-950 border border-zinc-800 text-center text-lg font-mono tracking-[0.35em] text-white placeholder-zinc-600 focus:outline-none focus:border-indigo-500"
+                    />
                   </div>
 
                   <button
@@ -672,7 +638,7 @@ export function AuthGate({ initialStatus, onAuthenticated }: AuthGateProps) {
                     {signupLoading ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin" />
-                        Verifying OTPs &amp; Creating Profile...
+                        Verifying Email OTP &amp; Creating Profile...
                       </>
                     ) : (
                       <>
@@ -701,7 +667,7 @@ export function AuthGate({ initialStatus, onAuthenticated }: AuthGateProps) {
                       className="text-indigo-400 hover:text-indigo-300 inline-flex items-center gap-1 font-medium"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
-                      Resend Both OTPs
+                      Resend Email OTP
                     </button>
                   </div>
                 </form>

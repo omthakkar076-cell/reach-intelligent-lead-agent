@@ -625,23 +625,23 @@ def test_client_auth_signup_otp_and_login(monkeypatch):
             )
             assert unconf.status_code == 503
 
-            # 4. Configure mocked live OTP dispatchers and test dual-OTP flow end to end
+            # 4. Configure mocked live Email OTP dispatcher (Mobile OTP no longer required)
             monkeypatch.setattr(
                 client_auth,
                 "_resolve_otp_provider_config",
-                lambda: {"email_provider": "resend", "mobile_provider": "twilio"},
+                lambda: {"email_provider": "smtp", "mobile_provider": None},
             )
 
             async def fake_email_otp(email: str, name: str, otp_code: str, cfg: dict) -> str:
                 sent_otps["email"] = otp_code
-                return "resend"
-
-            async def fake_mobile_otp(mobile: str, name: str, otp_code: str, cfg: dict) -> str:
-                sent_otps["mobile"] = otp_code
-                return "twilio"
+                return "SMTP (smtp.gmail.com)"
 
             monkeypatch.setattr(client_auth, "_dispatch_email_otp", fake_email_otp)
-            monkeypatch.setattr(client_auth, "_dispatch_mobile_otp", fake_mobile_otp)
+
+            st_res = client.get("/api/auth/client/status")
+            assert st_res.status_code == 200
+            assert st_res.json()["ready"] is True
+            assert st_res.json()["mobile_otp_required"] is False
 
             req_res = client.post(
                 "/api/auth/signup/request-otp",
@@ -659,15 +659,13 @@ def test_client_auth_signup_otp_and_login(monkeypatch):
             assert "email_otp" not in req_data
             assert "mobile_otp" not in req_data
             assert len(sent_otps["email"]) == 6
-            assert len(sent_otps["mobile"]) == 6
 
-            # Wrong OTP must fail and increment attempts in SQLite (must not silently authenticate)
+            # Wrong Email OTP must fail and increment attempts in SQLite (must not silently authenticate)
             bad_otp = client.post(
                 "/api/auth/signup/verify-otp",
                 json={
                     "challenge_id": challenge_id,
                     "email_otp": "000000" if sent_otps["email"] != "000000" else "999999",
-                    "mobile_otp": sent_otps["mobile"],
                 },
             )
             assert bad_otp.status_code == 400
@@ -678,21 +676,21 @@ def test_client_auth_signup_otp_and_login(monkeypatch):
                 assert row["attempts"] == 1
                 assert row["consumed"] == 0
 
-            # Correct dual OTPs verify, permanently save profile, and issue HttpOnly cookie
+            # Correct Email OTP verifies, permanently saves profile + mobile number, and issues HttpOnly cookie
             good_otp = client.post(
                 "/api/auth/signup/verify-otp",
                 json={
                     "challenge_id": challenge_id,
                     "email_otp": sent_otps["email"],
-                    "mobile_otp": sent_otps["mobile"],
                 },
             )
             assert good_otp.status_code == 200
             user = good_otp.json()["user"]
             assert user["email"] == test_email
+            assert user["mobile"] == test_mobile
             assert user["company_name"] == "GrowthMint Labs"
             assert user["email_verified"] is True
-            assert user["mobile_verified"] is True
+            assert user["mobile_verified"] is False
             assert "password_hash" not in user
 
             # Replay same OTP challenge must fail
@@ -701,7 +699,6 @@ def test_client_auth_signup_otp_and_login(monkeypatch):
                 json={
                     "challenge_id": challenge_id,
                     "email_otp": sent_otps["email"],
-                    "mobile_otp": sent_otps["mobile"],
                 },
             )
             assert replay.status_code == 400
@@ -758,19 +755,14 @@ def test_owner_full_account_access_and_client_management(monkeypatch):
     monkeypatch.setattr(
         client_auth,
         "_resolve_otp_provider_config",
-        lambda: {"email_provider": "resend", "mobile_provider": "twilio"},
+        lambda: {"email_provider": "smtp", "mobile_provider": None},
     )
 
     async def fake_email_otp(email: str, name: str, otp_code: str, cfg: dict) -> str:
         sent_otps["email"] = otp_code
-        return "resend"
-
-    async def fake_mobile_otp(mobile: str, name: str, otp_code: str, cfg: dict) -> str:
-        sent_otps["mobile"] = otp_code
-        return "twilio"
+        return "SMTP (smtp.gmail.com)"
 
     monkeypatch.setattr(client_auth, "_dispatch_email_otp", fake_email_otp)
-    monkeypatch.setattr(client_auth, "_dispatch_mobile_otp", fake_mobile_otp)
 
     def _cleanup():
         with get_conn() as conn:
@@ -795,7 +787,7 @@ def test_owner_full_account_access_and_client_management(monkeypatch):
             assert r1.status_code == 200
             v1 = std_client.post(
                 "/api/auth/signup/verify-otp",
-                json={"challenge_id": r1.json()["challenge_id"], "email_otp": sent_otps["email"], "mobile_otp": sent_otps["mobile"]},
+                json={"challenge_id": r1.json()["challenge_id"], "email_otp": sent_otps["email"]},
             )
             assert v1.status_code == 200
             u1 = v1.json()["user"]
@@ -820,7 +812,7 @@ def test_owner_full_account_access_and_client_management(monkeypatch):
             assert r2.status_code == 200
             v2 = owner_client.post(
                 "/api/auth/signup/verify-otp",
-                json={"challenge_id": r2.json()["challenge_id"], "email_otp": sent_otps["email"], "mobile_otp": sent_otps["mobile"]},
+                json={"challenge_id": r2.json()["challenge_id"], "email_otp": sent_otps["email"]},
             )
             assert v2.status_code == 200
             u2 = v2.json()["user"]

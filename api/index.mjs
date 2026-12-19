@@ -1996,15 +1996,15 @@ function buildPublicClientAuthStatus(env) {
   const missing = [];
   if (!env.storageConfigured) missing.push("Permanent Cloud DB (BLOB_READ_WRITE_TOKEN, UPSTASH_REDIS_REST_*, or SUPABASE_*)");
   if (!env.emailOtpConfigured) missing.push("Email OTP (RESEND_API_KEY, SMTP_HOST + SMTP_USER + SMTP_PASSWORD, or AUTH_EMAIL_WEBHOOK_URL)");
-  if (!env.mobileOtpConfigured) missing.push("Mobile OTP (TWILIO_ACCOUNT_SID + TWILIO_AUTH_TOKEN + TWILIO_FROM_NUMBER, MSG91, WHATSAPP, or AUTH_SMS_WEBHOOK_URL)");
   return {
     storage_configured: env.storageConfigured,
     storage_backend: env.storageBackend,
     email_otp_configured: env.emailOtpConfigured,
     email_otp_provider: env.emailProvider || "none",
+    mobile_otp_required: false,
     mobile_otp_configured: env.mobileOtpConfigured,
     mobile_otp_provider: env.mobileProvider || "none",
-    ready: Boolean(env.storageConfigured && env.emailOtpConfigured && env.mobileOtpConfigured),
+    ready: Boolean(env.storageConfigured && env.emailOtpConfigured),
     missing_setup: missing,
   };
 }
@@ -3029,8 +3029,8 @@ export async function POST(request) {
     if (!verifyClientPassword(password, existing.password_hash)) {
       return json({ detail: "Incorrect password. Please try again.", code: "INVALID_PASSWORD" }, 401);
     }
-    if (!existing.email_verified || !existing.mobile_verified) {
-      return json({ detail: "Email & mobile OTP verification is incomplete.", code: "VERIFICATION_INCOMPLETE" }, 403);
+    if (!existing.email_verified) {
+      return json({ detail: "Email OTP verification is incomplete.", code: "VERIFICATION_INCOMPLETE" }, 403);
     }
     if (existing.is_active === false && !getCloudOwnerEmails().has(email)) {
       return json({ detail: "This client account has been paused by the account owner.", code: "ACCOUNT_SUSPENDED" }, 403);
@@ -3085,10 +3085,8 @@ export async function POST(request) {
 
     const challengeId = `otp_${crypto.randomBytes(7).toString("hex")}`;
     const emailOtp = String(crypto.randomInt(100000, 1000000));
-    const mobileOtp = String(crypto.randomInt(100000, 1000000));
     try {
       const emailVia = await dispatchCloudEmailOtp(authEnv, email, name, emailOtp);
-      const mobileVia = await dispatchCloudMobileOtp(authEnv, mobile, name, mobileOtp);
       await cloudSaveOtpChallenge(authEnv, {
         id: challengeId,
         email,
@@ -3097,7 +3095,7 @@ export async function POST(request) {
         company_name: companyName,
         password_hash: hashClientPassword(password),
         email_otp_hash: hashOtpCode(authEnv.authSecret, challengeId, "email", emailOtp),
-        mobile_otp_hash: hashOtpCode(authEnv.authSecret, challengeId, "mobile", mobileOtp),
+        mobile_otp_hash: "",
         email_verified: false,
         mobile_verified: false,
         attempts: 0,
@@ -3110,38 +3108,35 @@ export async function POST(request) {
         email,
         mobile,
         email_sent_via: emailVia,
-        mobile_sent_via: mobileVia,
         expires_in_seconds: CLIENT_OTP_TTL_S,
-        message: `6-digit OTPs sent to ${email} (${emailVia}) and ${mobile} (${mobileVia}).`,
+        message: `6-digit Email OTP sent to ${email} (${emailVia}).`,
       });
     } catch (e) {
-      return json({ detail: String(e.message || "Failed to send verification OTPs."), code: "OTP_DELIVERY_FAILED" }, 502);
+      return json({ detail: String(e.message || "Failed to send verification Email OTP."), code: "OTP_DELIVERY_FAILED" }, 502);
     }
   }
 
   if (path === "/api/auth/signup/verify-otp") {
     const cid = String(body.challenge_id || "").trim();
     const eCode = String(body.email_otp || "").replace(/\s+/g, "");
-    const mCode = String(body.mobile_otp || "").replace(/\s+/g, "");
-    if (!cid || eCode.length !== 6 || mCode.length !== 6) {
-      return json({ detail: "Please enter both 6-digit Email OTP and Mobile OTP.", code: "INVALID_OTP_FORMAT" }, 400);
+    if (!cid || eCode.length !== 6) {
+      return json({ detail: "Please enter the 6-digit Email OTP.", code: "INVALID_OTP_FORMAT" }, 400);
     }
     if (!authEnv.storageConfigured) return json({ detail: "Cloud DB not configured.", code: "CLOUD_DB_NOT_CONFIGURED" }, 503);
 
     const ch = await cloudGetOtpChallenge(authEnv, cid);
-    if (!ch) return json({ detail: "Verification session not found. Please request new OTPs.", code: "CHALLENGE_NOT_FOUND" }, 404);
-    if (ch.consumed) return json({ detail: "These OTPs have already been used.", code: "OTP_ALREADY_USED" }, 400);
-    if (Number(ch.expires_at || 0) < Math.floor(Date.now() / 1000)) return json({ detail: "OTP expired (10 minute limit). Please resend new OTPs.", code: "OTP_EXPIRED" }, 400);
-    if (Number(ch.attempts || 0) >= MAX_CLIENT_OTP_ATTEMPTS) return json({ detail: "Too many failed attempts. Request new OTPs.", code: "OTP_LOCKED" }, 429);
+    if (!ch) return json({ detail: "Verification session not found. Please request a new Email OTP.", code: "CHALLENGE_NOT_FOUND" }, 404);
+    if (ch.consumed) return json({ detail: "This Email OTP has already been used.", code: "OTP_ALREADY_USED" }, 400);
+    if (Number(ch.expires_at || 0) < Math.floor(Date.now() / 1000)) return json({ detail: "Email OTP expired (10 minute limit). Please resend a new OTP.", code: "OTP_EXPIRED" }, 400);
+    if (Number(ch.attempts || 0) >= MAX_CLIENT_OTP_ATTEMPTS) return json({ detail: "Too many failed attempts. Request a new Email OTP.", code: "OTP_LOCKED" }, 429);
 
     const eOk = timingSafeStrEq(hashOtpCode(authEnv.authSecret, cid, "email", eCode), ch.email_otp_hash);
-    const mOk = timingSafeStrEq(hashOtpCode(authEnv.authSecret, cid, "mobile", mCode), ch.mobile_otp_hash);
-    if (!eOk || !mOk) {
+    if (!eOk) {
       await cloudSaveOtpChallenge(authEnv, { ...ch, attempts: Number(ch.attempts || 0) + 1 }).catch(() => {});
       return json(
         {
-          detail: !eOk && !mOk ? "Both Email OTP and Mobile OTP are incorrect." : !eOk ? "Email OTP is incorrect." : "Mobile OTP is incorrect.",
-          code: !eOk && !mOk ? "INVALID_OTPS" : !eOk ? "INVALID_EMAIL_OTP" : "INVALID_MOBILE_OTP",
+          detail: "Email OTP is incorrect.",
+          code: "INVALID_EMAIL_OTP",
         },
         400
       );
@@ -3162,7 +3157,7 @@ export async function POST(request) {
         access_level: access.access_level,
         permissions_json: JSON.stringify(access.permissions),
         email_verified: true,
-        mobile_verified: true,
+        mobile_verified: false,
         is_active: true,
         created_at: now,
         updated_at: now,
@@ -3175,7 +3170,7 @@ export async function POST(request) {
       return json({ detail: String(e.message || "Failed to store user profile."), code: "DB_WRITE_FAILED" }, 500);
     }
 
-    await cloudSaveOtpChallenge(authEnv, { ...ch, email_verified: true, mobile_verified: true, consumed: true }).catch(() => {});
+    await cloudSaveOtpChallenge(authEnv, { ...ch, email_verified: true, consumed: true }).catch(() => {});
     const pubUser = sanitizeClientUser(createdUser);
     const tok = signClientSessionToken(authEnv.authSecret, pubUser);
     const sessCookie = serializeCookie(CLIENT_SESSION_COOKIE, tok, {

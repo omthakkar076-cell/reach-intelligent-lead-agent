@@ -1174,7 +1174,7 @@ class ClientSignupOtpRequest(BaseModel):
 class ClientVerifyOtpRequest(BaseModel):
     challenge_id: str = Field(..., min_length=6, max_length=64)
     email_otp: str = Field(..., min_length=6, max_length=12)
-    mobile_otp: str = Field(..., min_length=6, max_length=12)
+    mobile_otp: str = Field(default="", max_length=12)
 
 
 class ClientLoginRequest(BaseModel):

@@ -333,9 +333,11 @@ export default function App() {
                       <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 text-emerald-400">
                         Email Verified
                       </span>
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 text-emerald-400">
-                        Mobile Verified
-                      </span>
+                      {clientUser.mobile_verified && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 text-emerald-400">
+                          Mobile Verified
+                        </span>
+                      )}
                     </div>
                   </div>
 

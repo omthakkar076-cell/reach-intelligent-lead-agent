@@ -983,7 +983,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  verifySignupOtps: (payload: { challenge_id: string; email_otp: string; mobile_otp: string }) =>
+  verifySignupOtps: (payload: { challenge_id: string; email_otp: string; mobile_otp?: string }) =>
     request<ClientAuthSuccessResponse>("/api/auth/signup/verify-otp", {
       method: "POST",
       body: JSON.stringify(payload),

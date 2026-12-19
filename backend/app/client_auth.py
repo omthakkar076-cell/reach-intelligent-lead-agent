@@ -271,16 +271,15 @@ def get_client_auth_status() -> dict[str, Any]:
     missing: list[str] = []
     if not cfg["email_provider"]:
         missing.append("Email OTP provider (RESEND_API_KEY, SMTP_*, or AUTH_EMAIL_WEBHOOK_URL)")
-    if not cfg["mobile_provider"]:
-        missing.append("Mobile OTP provider (TWILIO_*, MSG91_*, WHATSAPP_*, or AUTH_SMS_WEBHOOK_URL)")
     return {
         "storage_configured": True,
         "storage_backend": "sqlite_local",
         "email_otp_configured": bool(cfg["email_provider"]),
         "email_otp_provider": cfg["email_provider"] or "none",
+        "mobile_otp_required": False,
         "mobile_otp_configured": bool(cfg["mobile_provider"]),
         "mobile_otp_provider": cfg["mobile_provider"] or "none",
-        "ready": bool(cfg["email_provider"] and cfg["mobile_provider"]),
+        "ready": bool(cfg["email_provider"]),
         "missing_setup": missing,
     }
 
@@ -432,28 +431,21 @@ async def request_signup_otps(
             )
 
     cfg = _resolve_otp_provider_config()
-    if not cfg["email_provider"] or not cfg["mobile_provider"]:
-        missing: list[str] = []
-        if not cfg["email_provider"]:
-            missing.append("Email OTP (RESEND_API_KEY, SMTP_*, or AUTH_EMAIL_WEBHOOK_URL)")
-        if not cfg["mobile_provider"]:
-            missing.append("Mobile OTP (TWILIO_ACCOUNT_SID + TWILIO_AUTH_TOKEN + TWILIO_FROM_NUMBER, MSG91, WHATSAPP, or AUTH_SMS_WEBHOOK_URL)")
+    if not cfg["email_provider"]:
+        missing = ["Email OTP (RESEND_API_KEY, SMTP_*, or AUTH_EMAIL_WEBHOOK_URL)"]
         raise AuthFlowError(
             503,
             "OTP_PROVIDERS_NOT_CONFIGURED",
-            f"Cannot send verification OTPs yet — configure: {', '.join(missing)}.",
+            f"Cannot send verification OTP yet — configure: {', '.join(missing)}.",
             detail={"missing": missing},
         )
 
     challenge_id = f"otp_{uuid.uuid4().hex[:14]}"
     email_otp = f"{secrets.randbelow(900000) + 100000}"
-    mobile_otp = f"{secrets.randbelow(900000) + 100000}"
     pw_hash = hash_password(password)
     email_otp_hash = _hash_otp(challenge_id, "email", email_otp)
-    mobile_otp_hash = _hash_otp(challenge_id, "mobile", mobile_otp)
 
     email_channel = await _dispatch_email_otp(clean_email, clean_name, email_otp, cfg)
-    mobile_channel = await _dispatch_mobile_otp(clean_mobile, clean_name, mobile_otp, cfg)
 
     now_s = int(time.time())
     with get_conn() as conn:
@@ -463,7 +455,7 @@ async def request_signup_otps(
                 id, email, mobile, name, company_name, password_hash,
                 email_otp_hash, mobile_otp_hash, email_verified, mobile_verified,
                 attempts, expires_at, consumed, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, 0, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, '', 0, 0, 0, ?, 0, ?)
             """,
             (
                 challenge_id,
@@ -473,7 +465,6 @@ async def request_signup_otps(
                 clean_company,
                 pw_hash,
                 email_otp_hash,
-                mobile_otp_hash,
                 now_s + OTP_TTL_SECONDS,
                 utc_now(),
             ),
@@ -484,9 +475,8 @@ async def request_signup_otps(
         "email": clean_email,
         "mobile": clean_mobile,
         "email_sent_via": email_channel,
-        "mobile_sent_via": mobile_channel,
         "expires_in_seconds": OTP_TTL_SECONDS,
-        "message": f"6-digit OTPs sent to {clean_email} ({email_channel}) and {clean_mobile} ({mobile_channel}).",
+        "message": f"6-digit Email OTP sent to {clean_email} ({email_channel}).",
     }
 
 
@@ -494,42 +484,33 @@ def verify_signup_otps(
     *,
     challenge_id: str,
     email_otp: str,
-    mobile_otp: str,
+    mobile_otp: str = "",
 ) -> dict[str, Any]:
-    """Verify both Email OTP & Mobile OTP, permanently store user in SQLite, and issue session token."""
+    """Verify Email OTP, permanently store user in SQLite, and issue session token."""
     cid = challenge_id.strip()
     e_code = re.sub(r"\s+", "", email_otp)
-    m_code = re.sub(r"\s+", "", mobile_otp)
-    if not cid or len(e_code) != 6 or len(m_code) != 6:
-        raise AuthFlowError(400, "INVALID_OTP_FORMAT", "Please enter both 6-digit Email OTP and Mobile OTP.")
+    if not cid or len(e_code) != 6:
+        raise AuthFlowError(400, "INVALID_OTP_FORMAT", "Please enter the 6-digit Email OTP.")
 
     now_s = int(time.time())
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM client_otp_challenges WHERE id = ?", (cid,)).fetchone()
         if not row:
-            raise AuthFlowError(404, "CHALLENGE_NOT_FOUND", "Verification session not found. Please request new OTPs.")
+            raise AuthFlowError(404, "CHALLENGE_NOT_FOUND", "Verification session not found. Please request a new Email OTP.")
         ch = dict(row)
         if int(ch["consumed"]) != 0:
-            raise AuthFlowError(400, "OTP_ALREADY_USED", "These OTPs have already been used.")
+            raise AuthFlowError(400, "OTP_ALREADY_USED", "This Email OTP has already been used.")
         if int(ch["expires_at"]) < now_s:
-            raise AuthFlowError(400, "OTP_EXPIRED", "OTP has expired (10 minute limit). Please resend new OTPs.")
+            raise AuthFlowError(400, "OTP_EXPIRED", "Email OTP has expired (10 minute limit). Please resend a new OTP.")
         if int(ch["attempts"]) >= MAX_OTP_ATTEMPTS:
-            raise AuthFlowError(429, "OTP_LOCKED", "Too many failed OTP attempts. Please request new OTPs.")
+            raise AuthFlowError(429, "OTP_LOCKED", "Too many failed OTP attempts. Please request a new Email OTP.")
 
         e_ok = hmac.compare_digest(_hash_otp(cid, "email", e_code), str(ch["email_otp_hash"]))
-        m_ok = hmac.compare_digest(_hash_otp(cid, "mobile", m_code), str(ch["mobile_otp_hash"]))
-        if not (e_ok and m_ok):
+        if not e_ok:
             conn.execute("UPDATE client_otp_challenges SET attempts = attempts + 1 WHERE id = ?", (cid,))
-            otp_mismatch = "INVALID_OTPS" if (not e_ok and not m_ok) else ("INVALID_EMAIL_OTP" if not e_ok else "INVALID_MOBILE_OTP")
-        else:
-            otp_mismatch = ""
 
-    if otp_mismatch:
-        if otp_mismatch == "INVALID_OTPS":
-            raise AuthFlowError(400, "INVALID_OTPS", "Both Email OTP and Mobile OTP are incorrect.")
-        if otp_mismatch == "INVALID_EMAIL_OTP":
-            raise AuthFlowError(400, "INVALID_EMAIL_OTP", "Email OTP is incorrect.")
-        raise AuthFlowError(400, "INVALID_MOBILE_OTP", "Mobile OTP is incorrect.")
+    if not e_ok:
+        raise AuthFlowError(400, "INVALID_EMAIL_OTP", "Email OTP is incorrect.")
 
     with get_conn() as conn:
         # Re-check uniqueness right before permanent insert
@@ -546,7 +527,7 @@ def verify_signup_otps(
                 id, name, company_name, mobile, email, password_hash,
                 role, access_level, permissions_json,
                 email_verified, mobile_verified, is_active, created_at, updated_at, last_login_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 1, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 1, ?, ?, ?)
             """,
             (
                 uid,
@@ -564,7 +545,7 @@ def verify_signup_otps(
             ),
         )
         conn.execute(
-            "UPDATE client_otp_challenges SET email_verified = 1, mobile_verified = 1, consumed = 1 WHERE id = ?",
+            "UPDATE client_otp_challenges SET email_verified = 1, consumed = 1 WHERE id = ?",
             (cid,),
         )
         user_row = conn.execute("SELECT * FROM client_users WHERE id = ?", (uid,)).fetchone()
@@ -591,8 +572,8 @@ def authenticate_client_login(*, email: str, password: str) -> dict[str, Any]:
         u = dict(row)
         if not verify_password(password, str(u["password_hash"])):
             raise AuthFlowError(401, "INVALID_PASSWORD", "Incorrect password. Please try again.")
-        if not bool(u["email_verified"]) or not bool(u["mobile_verified"]):
-            raise AuthFlowError(403, "VERIFICATION_INCOMPLETE", "Email & mobile OTP verification is incomplete.")
+        if not bool(u["email_verified"]):
+            raise AuthFlowError(403, "VERIFICATION_INCOMPLETE", "Email OTP verification is incomplete.")
         if int(u.get("is_active", 1)) == 0 and clean_email not in get_owner_emails():
             raise AuthFlowError(403, "ACCOUNT_SUSPENDED", "This client account has been paused by the account owner.")
 

@@ -553,8 +553,9 @@ export interface ClientAuthStatus {
   storage_backend: string;
   email_otp_configured: boolean;
   email_otp_provider: string;
-  mobile_otp_configured: boolean;
-  mobile_otp_provider: string;
+  mobile_otp_required?: boolean;
+  mobile_otp_configured?: boolean;
+  mobile_otp_provider?: string;
   ready: boolean;
   missing_setup: string[];
 }
@@ -575,7 +576,7 @@ export interface SignupOtpRequestResponse {
   email: string;
   mobile: string;
   email_sent_via: string;
-  mobile_sent_via: string;
+  mobile_sent_via?: string;
   expires_in_seconds: number;
   message: string;
 }
