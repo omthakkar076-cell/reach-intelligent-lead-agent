@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { CheckCircle2, Crown, ExternalLink, Globe, KeyRound, Loader2, Mail, MessageCircle, Moon, Plus, RefreshCw, Save, ShieldCheck, Sparkles, Sun, Trash2, TrendingUp, Users } from "lucide-react";
-import { api, getApiBaseUrl, getLocalAiConfig, getOutreachConfig, saveOutreachConfig, setApiBaseUrl } from "../api";
-import type { AppSettings, BrandStrategy, ClientUser, OutreachConfig, SocialBrand } from "../types";
+import { AlertTriangle, CheckCircle2, Crown, ExternalLink, Gauge, Globe, KeyRound, Loader2, Mail, MessageCircle, Moon, Plus, RefreshCw, Save, ShieldCheck, Sparkles, Sun, Trash2, TrendingUp, Users } from "lucide-react";
+import { api, getApiBaseUrl, getLocalAiConfig, getOutreachConfig, saveLocalAiConfig, saveOutreachConfig, setApiBaseUrl } from "../api";
+import type { AdminControlsResponse, AppSettings, BrandStrategy, ClientUser, OutreachConfig, SocialBrand, TaskControlLimits, UserUsageSummary } from "../types";
 
 function wordCount(text: string): number {
   return text.trim() ? text.trim().split(/\s+/).length : 0;
@@ -16,52 +16,68 @@ export function SettingsPage({
   onToggleTheme: (next: "dark" | "light") => void;
   currentUser?: ClientUser | null;
 }) {
-  const hasFullAccountAccess =
-    !currentUser ||
-    Boolean(currentUser.is_owner) ||
-    currentUser.role === "owner" ||
-    currentUser.role === "admin" ||
-    currentUser.access_level === "full_account";
+  const hasFullAccountAccess = Boolean(currentUser?.is_owner);
 
   const [clients, setClients] = useState<ClientUser[]>([]);
   const [clientsLoading, setClientsLoading] = useState(false);
   const [clientsError, setClientsError] = useState<string | null>(null);
   const [clientBusyId, setClientBusyId] = useState<string | null>(null);
+  const [adminControls, setAdminControls] = useState<AdminControlsResponse | null>(null);
+  const [limits, setLimits] = useState<TaskControlLimits>({
+    lead_scrape_per_day: 10,
+    max_leads_per_scrape: 50,
+    research_per_day: 15,
+    social_ai_per_day: 25,
+    outreach_per_day: 10,
+    ai_calls_per_day: 60,
+  });
+  const [limitsSaving, setLimitsSaving] = useState(false);
+  const [limitsNotice, setLimitsNotice] = useState<string | null>(null);
+  const [myUsage, setMyUsage] = useState<UserUsageSummary | null>(null);
 
   const loadClients = async () => {
     if (!hasFullAccountAccess || !currentUser) return;
     setClientsLoading(true);
     setClientsError(null);
     try {
-      const res = await api.listClientUsers();
-      setClients(res.clients || []);
+      const [roster, ctrl] = await Promise.all([
+        api.listClientUsers(),
+        api.getAdminControls().catch(() => null),
+      ]);
+      setClients(roster.clients || []);
+      if (ctrl) {
+        setAdminControls(ctrl);
+        if (ctrl.limits) setLimits(ctrl.limits);
+      }
     } catch (err: any) {
-      setClientsError(err?.message || "Unable to load client accounts.");
+      setClientsError(err?.message || "Unable to load admin panel.");
     } finally {
       setClientsLoading(false);
     }
   };
 
   useEffect(() => {
+    if (currentUser) {
+      api.getMyUsage().then(setMyUsage).catch(() => {});
+    }
     if (hasFullAccountAccess && currentUser) {
       loadClients();
     }
   }, [hasFullAccountAccess, currentUser?.id]);
 
-  const toggleClientRole = async (c: ClientUser) => {
-    setClientBusyId(c.id);
-    setClientsError(null);
+  const handleSaveLimits = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!hasFullAccountAccess) return;
+    setLimitsSaving(true);
+    setLimitsNotice(null);
     try {
-      const nextAdmin = c.role !== "admin" && c.access_level !== "full_account";
-      const res = await api.updateClientAccess(c.id, {
-        role: nextAdmin ? "admin" : "client",
-        access_level: nextAdmin ? "full_account" : "workspace",
-      });
-      setClients((prev) => prev.map((x) => (x.id === c.id ? res.client : x)));
+      const res = await api.saveAdminControls({ limits });
+      if (res.limits) setLimits(res.limits);
+      setLimitsNotice("API & per-task control limits saved.");
     } catch (err: any) {
-      setClientsError(err?.message || "Failed to update client role.");
+      setLimitsNotice(err?.message || "Failed to save limits.");
     } finally {
-      setClientBusyId(null);
+      setLimitsSaving(false);
     }
   };
 
@@ -276,6 +292,17 @@ export function SettingsPage({
         whatsapp_webhook_url: waWebhook.trim() || undefined,
       };
       saveOutreachConfig(outreachPatch);
+      const aiPayload = {
+        provider,
+        gemini_api_key: geminiKey.trim() || undefined,
+        gemini_model: geminiModel.trim(),
+        anthropic_api_key: anthropicKey.trim() || undefined,
+        anthropic_model: anthropicModel.trim(),
+        openai_api_key: openaiKey.trim() || undefined,
+        openai_base_url: openaiBaseUrl.trim(),
+        openai_model: openaiModel.trim(),
+      };
+      saveLocalAiConfig(aiPayload);
       const updated = await api.updateSettings({
         ai_provider: provider,
         gemini_api_key: geminiKey.trim() || undefined,
@@ -289,9 +316,13 @@ export function SettingsPage({
         default_max_results: defaultMax,
         ...outreachPatch,
       });
+      if (hasFullAccountAccess) {
+        await api.saveAdminControls({ global_ai: aiPayload, limits }).catch(() => {});
+      }
       setSettings(updated);
       setSavedNotice(true);
       loadSettings();
+      loadClients();
     } catch (err: any) {
       setBackendStatus({ ok: false, message: err?.message || "Failed to save settings" });
     } finally {
@@ -324,9 +355,13 @@ export function SettingsPage({
   return (
     <div className="space-y-6">
       <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-5">
-        <h1 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">Settings</h1>
+        <h1 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">
+          {hasFullAccountAccess ? "Admin Settings & Technical Controls" : "Workspace Settings"}
+        </h1>
         <p className="mt-0.5 text-xs text-zinc-500">
-          Connect a free AI provider (Google Gemini, Groq, OpenRouter) or ChatGPT / Claude, and choose between Vercel Cloud API or your local Agent Reach backend.
+          {hasFullAccountAccess
+            ? "Owner-only API key settings, per-task control limits, backend security diagnostics, error logs, and member accounts."
+            : "Customize your workspace appearance, view daily task allowances, and manage your brand profile."}
         </p>
       </div>
 
@@ -723,12 +758,35 @@ export function SettingsPage({
         </div>
       </form>
       ) : (
-        <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-5 text-xs text-zinc-300">
-          <div className="font-semibold text-amber-300">Server API Keys &amp; Client Access Admin Locked</div>
-          <p className="mt-1 text-zinc-400">
-            Global AI provider keys, email/WhatsApp outreach credentials, and client directory permissions require full account-level access (<span className="font-mono text-zinc-200">omthakkar076@gmail.com</span>).
-          </p>
-        </div>
+        myUsage && (
+          <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-5 text-xs space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 font-semibold text-zinc-900 dark:text-zinc-100 text-sm">
+                <Gauge className="h-4 w-4 text-indigo-400" />
+                Daily Task Allowances ({myUsage.date})
+              </div>
+              <span className="rounded-full bg-indigo-500/10 border border-indigo-500/30 px-2.5 py-0.5 text-[10px] text-indigo-300">
+                Member Workspace
+              </span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+              {[
+                { label: "Lead Scraper", used: myUsage.used.lead_scrape, max: myUsage.limits.lead_scrape_per_day },
+                { label: "Competitor Research", used: myUsage.used.research, max: myUsage.limits.research_per_day },
+                { label: "Social AI Tasks", used: myUsage.used.social_ai, max: myUsage.limits.social_ai_per_day },
+                { label: "Outreach Sends", used: myUsage.used.outreach, max: myUsage.limits.outreach_per_day },
+                { label: "AI Chat & Pitch", used: myUsage.used.ai_calls, max: myUsage.limits.ai_calls_per_day },
+              ].map((row) => (
+                <div key={row.label} className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/60 p-3">
+                  <div className="text-[11px] text-zinc-500">{row.label}</div>
+                  <div className="mt-1 font-mono text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                    {row.used} / {row.max}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )
       )}
 
       {/* Social AI Multi-Brand Profiles & <=200-Word Brand Overview */}
@@ -888,6 +946,53 @@ export function SettingsPage({
       </form>
 
       {hasFullAccountAccess && currentUser && (
+        <form onSubmit={handleSaveLimits} className="rounded-2xl border border-indigo-500/30 bg-white dark:bg-zinc-900/70 p-5 text-xs space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2 font-semibold text-sm text-zinc-900 dark:text-zinc-100">
+                <Gauge className="h-4 w-4 text-indigo-400" />
+                API Key &amp; Per-Task Control Limits (Member Workspaces)
+              </div>
+              <p className="text-[11px] text-zinc-500 mt-0.5">
+                Controls daily task quotas and lead caps applied to all member accounts. Owner (<span className="font-mono">omthakkar076@gmail.com</span>) is exempt.
+              </p>
+            </div>
+            <button
+              type="submit"
+              disabled={limitsSaving}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-60"
+            >
+              {limitsSaving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+              Save Control Limits
+            </button>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+            {[
+              { k: "lead_scrape_per_day", label: "Lead Scrapes / Day" },
+              { k: "max_leads_per_scrape", label: "Max Leads / Scrape" },
+              { k: "research_per_day", label: "Research Runs / Day" },
+              { k: "social_ai_per_day", label: "Social AI Calls / Day" },
+              { k: "outreach_per_day", label: "Outreach Triggers / Day" },
+              { k: "ai_calls_per_day", label: "AI Chat & Pitch / Day" },
+            ].map((item) => (
+              <div key={item.k}>
+                <label className="block text-[11px] text-zinc-400 mb-1">{item.label}</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={10000}
+                  value={limits[item.k as keyof TaskControlLimits]}
+                  onChange={(e) => setLimits((prev) => ({ ...prev, [item.k]: Math.max(0, Number(e.target.value) || 0) }))}
+                  className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-2.5 py-1.5 font-mono text-xs"
+                />
+              </div>
+            ))}
+          </div>
+          {limitsNotice && <div className="text-[11px] text-emerald-400">{limitsNotice}</div>}
+        </form>
+      )}
+
+      {hasFullAccountAccess && currentUser && (
         <div className="rounded-2xl border border-amber-500/30 bg-white dark:bg-zinc-900/70 p-5 text-xs space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
@@ -896,10 +1001,10 @@ export function SettingsPage({
               </div>
               <div>
                 <div className="font-semibold text-sm text-zinc-900 dark:text-zinc-100">
-                  Full Account Owner Access &amp; Client Directory
+                  Owner Admin &amp; Member Directory
                 </div>
                 <div className="text-[11px] text-zinc-500">
-                  Primary Owner: <span className="font-mono text-amber-400">omthakkar076@gmail.com</span> · Permanent Client Profiles (never deleted)
+                  Exclusive Admin: <span className="font-mono text-amber-400">omthakkar076@gmail.com</span> · All other signups receive isolated Member access
                 </div>
               </div>
             </div>
@@ -924,9 +1029,9 @@ export function SettingsPage({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-zinc-200 dark:border-zinc-800 text-[11px] text-zinc-500 uppercase">
-                  <th className="py-2 pr-3">Client / Company</th>
-                  <th className="py-2 pr-3">Contact (Verified)</th>
-                  <th className="py-2 pr-3">Access Level</th>
+                  <th className="py-2 pr-3">Profile / Company</th>
+                  <th className="py-2 pr-3">Contact</th>
+                  <th className="py-2 pr-3">Role</th>
                   <th className="py-2 pr-3">Status</th>
                   <th className="py-2 text-right">Owner Controls</th>
                 </tr>
@@ -945,15 +1050,11 @@ export function SettingsPage({
                     <td className="py-2.5 pr-3">
                       {c.is_owner ? (
                         <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 border border-amber-500/40 px-2.5 py-0.5 text-[10px] font-semibold text-amber-300">
-                          <Crown className="h-3 w-3" /> Owner · Full Account
-                        </span>
-                      ) : c.access_level === "full_account" ? (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/40 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-300">
-                          <ShieldCheck className="h-3 w-3" /> Admin · Full Account
+                          <Crown className="h-3 w-3" /> Owner · Admin
                         </span>
                       ) : (
                         <span className="inline-flex items-center gap-1 rounded-full bg-zinc-800 border border-zinc-700 px-2.5 py-0.5 text-[10px] text-zinc-300">
-                          <Users className="h-3 w-3" /> Client Workspace
+                          <Users className="h-3 w-3" /> Member
                         </span>
                       )}
                     </td>
@@ -970,24 +1071,14 @@ export function SettingsPage({
                       {c.is_owner ? (
                         <span className="text-[11px] text-zinc-500">Protected Owner</span>
                       ) : (
-                        <>
-                          <button
-                            type="button"
-                            disabled={clientBusyId === c.id}
-                            onClick={() => toggleClientRole(c)}
-                            className="rounded-lg border border-zinc-700 px-2.5 py-1 text-[11px] hover:bg-zinc-800"
-                          >
-                            {c.access_level === "full_account" ? "Set Client Only" : "Grant Full Access"}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={clientBusyId === c.id}
-                            onClick={() => toggleClientActive(c)}
-                            className="rounded-lg border border-zinc-700 px-2.5 py-1 text-[11px] hover:bg-zinc-800"
-                          >
-                            {c.is_active !== false ? "Pause" : "Activate"}
-                          </button>
-                        </>
+                        <button
+                          type="button"
+                          disabled={clientBusyId === c.id}
+                          onClick={() => toggleClientActive(c)}
+                          className="rounded-lg border border-zinc-700 px-2.5 py-1 text-[11px] hover:bg-zinc-800"
+                        >
+                          {c.is_active !== false ? "Pause Access" : "Activate"}
+                        </button>
                       )}
                     </td>
                   </tr>
@@ -995,7 +1086,7 @@ export function SettingsPage({
                 {!clients.length && !clientsLoading && (
                   <tr>
                     <td colSpan={5} className="py-4 text-center text-zinc-500">
-                      No registered client profiles found yet.
+                      No registered member profiles found yet.
                     </td>
                   </tr>
                 )}
@@ -1005,13 +1096,61 @@ export function SettingsPage({
         </div>
       )}
 
-      {settings && (
-        <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-5 text-xs">
-          <div className="font-semibold text-zinc-900 dark:text-zinc-100">System & Security Runtime</div>
-          <div className="mt-2 space-y-1 text-zinc-500">
-            <div>Runtime: <span className="font-mono text-zinc-800 dark:text-zinc-200">{settings.runtime || "local"}</span></div>
-            <div>Agent Reach / Engine: <span className="font-mono text-zinc-800 dark:text-zinc-200">{settings.agent_reach_bin || "Not found"}</span></div>
+      {hasFullAccountAccess && (
+        <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-5 text-xs space-y-4">
+          <div className="font-semibold text-sm text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
+            <ShieldCheck className="h-4 w-4 text-emerald-400" />
+            Backend Security Services, Runtime &amp; System Error Log (Owner Only)
           </div>
+          {adminControls?.auth_status && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
+                <div className="text-[11px] text-zinc-500">Profile Database</div>
+                <div className="mt-1 font-mono font-medium text-emerald-400">
+                  {adminControls.auth_status.storage_configured
+                    ? adminControls.auth_status.storage_backend
+                    : "Not Configured"}
+                </div>
+              </div>
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
+                <div className="text-[11px] text-zinc-500">Email OTP Provider</div>
+                <div className="mt-1 font-mono font-medium text-emerald-400">
+                  {adminControls.auth_status.email_otp_configured
+                    ? adminControls.auth_status.email_otp_provider
+                    : "Not Configured"}
+                </div>
+              </div>
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
+                <div className="text-[11px] text-zinc-500">Runtime Engine</div>
+                <div className="mt-1 font-mono text-zinc-200">
+                  {settings?.runtime || "local"} · {settings?.agent_reach_bin || "Ready"}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {adminControls?.error_logs?.length ? (
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold text-amber-300 flex items-center gap-1.5">
+                <AlertTriangle className="h-3.5 w-3.5" />
+                Recent Backend Errors ({adminControls.error_logs.length})
+              </div>
+              <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
+                {adminControls.error_logs.map((er) => (
+                  <div key={er.id} className="rounded-lg border border-rose-500/20 bg-rose-500/5 px-3 py-2 text-[11px]">
+                    <div className="flex items-center justify-between text-rose-300 font-mono">
+                      <span>[{er.source}] {er.code}</span>
+                      <span className="text-zinc-500">{er.created_at}</span>
+                    </div>
+                    <div className="text-zinc-300 mt-0.5">{er.message}</div>
+                    {er.user_email && <div className="text-zinc-500 text-[10px]">User: {er.user_email}</div>}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="text-zinc-500">No backend technical errors recorded.</div>
+          )}
         </div>
       )}
     </div>

@@ -1,4 +1,5 @@
 import type {
+  AdminControlsResponse,
   AppSettings,
   ChannelInfo,
   BrandStrategy,
@@ -30,18 +31,91 @@ import type {
   SocialGoals,
   SocialProfile,
   SocialTrend,
+  TaskControlLimits,
+  UserUsageSummary,
 } from "./types";
 
-const CLOUD_BUNDLES_KEY = "reach_cloud_bundles_v1";
-const CLOUD_SOCIAL_KEY = "reach_cloud_social_v1";
-const CLOUD_LEAD_REPORTS_KEY = "reach_saved_lead_reports_v1";
-const CLOUD_LEAD_EXCLUDED_KEY = "reach_excluded_leads_v1";
 const AI_CONFIG_KEY = "reach_ai_config_v1";
 const OUTREACH_CONFIG_KEY = "reach_outreach_config_v1";
 let runtimeMode: "local" | "vercel-cloud" = "local";
+let activeUserScopeId: string | null = null;
+let activeUserIsOwner = false;
+let cloudSyncTimer: ReturnType<typeof setTimeout> | null = null;
+
+function scopedKey(base: string): string {
+  return activeUserScopeId ? `${base}_${activeUserScopeId}` : `${base}_anon`;
+}
+
+function scheduleCloudWorkspaceSync(): void {
+  if (typeof window === "undefined" || !activeUserScopeId || runtimeMode !== "vercel-cloud") return;
+  if (cloudSyncTimer) clearTimeout(cloudSyncTimer);
+  cloudSyncTimer = setTimeout(() => {
+    const bundles = readCloudBundles();
+    const lead_reports = readCloudLeadReports();
+    const social = readCloudSocial();
+    const excl = getCloudLeadExclusions();
+    fetch(apiUrl("/api/workspace/state"), {
+      method: "PUT",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        bundles,
+        lead_reports,
+        excluded_domains: excl.exclude_domains,
+        excluded_companies: excl.exclude_companies,
+        social,
+      }),
+    }).catch(() => {});
+  }, 500);
+}
+
+export function setClientStorageScope(userId: string | null, isOwner: boolean): void {
+  activeUserScopeId = userId ? userId.trim() : null;
+  activeUserIsOwner = Boolean(isOwner);
+  // Remove legacy unscoped workspace caches so profiles never see prior account data
+  if (typeof window !== "undefined") {
+    try {
+      for (const legacyKey of [
+        "reach_cloud_bundles_v1",
+        "reach_cloud_social_v1",
+        "reach_saved_lead_reports_v1",
+        "reach_excluded_leads_v1",
+      ]) {
+        localStorage.removeItem(legacyKey);
+      }
+    } catch {}
+  }
+}
+
+export async function hydrateCloudWorkspace(): Promise<void> {
+  if (!activeUserScopeId) return;
+  try {
+    const res = await request<{ workspace?: any }>("/api/workspace/state");
+    const ws = res?.workspace;
+    if (!ws || typeof window === "undefined") return;
+    if (Array.isArray(ws.bundles)) {
+      localStorage.setItem(scopedKey("reach_cloud_bundles_v2"), JSON.stringify(ws.bundles.slice(0, 50)));
+    }
+    if (Array.isArray(ws.lead_reports)) {
+      localStorage.setItem(scopedKey("reach_saved_lead_reports_v2"), JSON.stringify(ws.lead_reports.slice(0, 60)));
+    }
+    if (ws.social && typeof ws.social === "object") {
+      localStorage.setItem(scopedKey("reach_cloud_social_v2"), JSON.stringify(ws.social));
+    }
+    if (Array.isArray(ws.excluded_domains) || Array.isArray(ws.excluded_companies)) {
+      localStorage.setItem(
+        scopedKey("reach_excluded_leads_v2"),
+        JSON.stringify({
+          domains: Array.isArray(ws.excluded_domains) ? ws.excluded_domains.slice(0, 2000) : [],
+          companies: Array.isArray(ws.excluded_companies) ? ws.excluded_companies.slice(0, 2000) : [],
+        })
+      );
+    }
+  } catch {}
+}
 
 export function getOutreachConfig(): OutreachConfig {
-  if (typeof window === "undefined") return { email_mode: "none", whatsapp_mode: "none" };
+  if (typeof window === "undefined" || !activeUserIsOwner) return { email_mode: "none", whatsapp_mode: "none" };
   try {
     const raw = localStorage.getItem(OUTREACH_CONFIG_KEY);
     return raw ? JSON.parse(raw) : { email_mode: "none", whatsapp_mode: "none" };
@@ -51,6 +125,7 @@ export function getOutreachConfig(): OutreachConfig {
 }
 
 export function saveOutreachConfig(patch: Partial<OutreachConfig>): OutreachConfig {
+  if (!activeUserIsOwner) return { email_mode: "none", whatsapp_mode: "none" };
   const cur = getOutreachConfig();
   const next: OutreachConfig = { ...cur, ...patch };
   if (typeof window !== "undefined") {
@@ -75,7 +150,7 @@ export function getRuntimeMode(): "local" | "vercel-cloud" {
 }
 
 export function getLocalAiConfig(): LocalAiConfig {
-  if (typeof window === "undefined") return { provider: "gemini" };
+  if (typeof window === "undefined" || !activeUserIsOwner) return { provider: "gemini" };
   try {
     const raw = localStorage.getItem(AI_CONFIG_KEY);
     return raw ? JSON.parse(raw) : { provider: "gemini" };
@@ -85,6 +160,7 @@ export function getLocalAiConfig(): LocalAiConfig {
 }
 
 export function saveLocalAiConfig(patch: Partial<LocalAiConfig>): LocalAiConfig {
+  if (!activeUserIsOwner) return { provider: "gemini" };
   const cur = getLocalAiConfig();
   const next: LocalAiConfig = { ...cur, ...patch };
   if (typeof window !== "undefined") {
@@ -94,9 +170,9 @@ export function saveLocalAiConfig(patch: Partial<LocalAiConfig>): LocalAiConfig 
 }
 
 function readCloudBundles(): ResearchTaskBundle[] {
-  if (typeof window === "undefined") return [];
+  if (typeof window === "undefined" || !activeUserScopeId) return [];
   try {
-    const raw = localStorage.getItem(CLOUD_BUNDLES_KEY);
+    const raw = localStorage.getItem(scopedKey("reach_cloud_bundles_v2"));
     return raw ? JSON.parse(raw) : [];
   } catch {
     return [];
@@ -104,8 +180,9 @@ function readCloudBundles(): ResearchTaskBundle[] {
 }
 
 function writeCloudBundles(bundles: ResearchTaskBundle[]): void {
-  if (typeof window === "undefined") return;
-  localStorage.setItem(CLOUD_BUNDLES_KEY, JSON.stringify(bundles.slice(0, 50)));
+  if (typeof window === "undefined" || !activeUserScopeId) return;
+  localStorage.setItem(scopedKey("reach_cloud_bundles_v2"), JSON.stringify(bundles.slice(0, 50)));
+  scheduleCloudWorkspaceSync();
 }
 
 function upsertCloudBundle(bundle: ResearchTaskBundle): void {
@@ -115,9 +192,9 @@ function upsertCloudBundle(bundle: ResearchTaskBundle): void {
 }
 
 function readCloudSocial(): SocialAiState | null {
-  if (typeof window === "undefined") return null;
+  if (typeof window === "undefined" || !activeUserScopeId) return null;
   try {
-    const raw = localStorage.getItem(CLOUD_SOCIAL_KEY);
+    const raw = localStorage.getItem(scopedKey("reach_cloud_social_v2"));
     return raw ? JSON.parse(raw) : null;
   } catch {
     return null;
@@ -125,16 +202,17 @@ function readCloudSocial(): SocialAiState | null {
 }
 
 function writeCloudSocial(state: SocialAiState): void {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined" || !activeUserScopeId) return;
   try {
-    localStorage.setItem(CLOUD_SOCIAL_KEY, JSON.stringify(state));
+    localStorage.setItem(scopedKey("reach_cloud_social_v2"), JSON.stringify(state));
+    scheduleCloudWorkspaceSync();
   } catch {}
 }
 
 function readCloudLeadReports(): SavedLeadReport[] {
-  if (typeof window === "undefined") return [];
+  if (typeof window === "undefined" || !activeUserScopeId) return [];
   try {
-    const raw = localStorage.getItem(CLOUD_LEAD_REPORTS_KEY);
+    const raw = localStorage.getItem(scopedKey("reach_saved_lead_reports_v2"));
     return raw ? JSON.parse(raw) : [];
   } catch {
     return [];
@@ -142,18 +220,19 @@ function readCloudLeadReports(): SavedLeadReport[] {
 }
 
 function writeCloudLeadReports(reports: SavedLeadReport[]): void {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined" || !activeUserScopeId) return;
   try {
-    localStorage.setItem(CLOUD_LEAD_REPORTS_KEY, JSON.stringify(reports.slice(0, 60)));
+    localStorage.setItem(scopedKey("reach_saved_lead_reports_v2"), JSON.stringify(reports.slice(0, 60)));
+    scheduleCloudWorkspaceSync();
   } catch {}
 }
 
 function getCloudLeadExclusions(): { exclude_domains: string[]; exclude_companies: string[] } {
-  if (typeof window === "undefined") return { exclude_domains: [], exclude_companies: [] };
+  if (typeof window === "undefined" || !activeUserScopeId) return { exclude_domains: [], exclude_companies: [] };
   const doms = new Set<string>();
   const comps = new Set<string>();
   try {
-    const raw = localStorage.getItem(CLOUD_LEAD_EXCLUDED_KEY);
+    const raw = localStorage.getItem(scopedKey("reach_excluded_leads_v2"));
     if (raw) {
       const parsed = JSON.parse(raw);
       (parsed.domains || []).forEach((d: string) => doms.add(String(d).toLowerCase()));
@@ -171,7 +250,7 @@ function getCloudLeadExclusions(): { exclude_domains: string[]; exclude_companie
 }
 
 function recordCloudLeadExclusions(leads: ScrapedLead[]): void {
-  if (typeof window === "undefined" || !leads.length) return;
+  if (typeof window === "undefined" || !activeUserScopeId || !leads.length) return;
   const cur = getCloudLeadExclusions();
   const doms = new Set(cur.exclude_domains);
   const comps = new Set(cur.exclude_companies);
@@ -182,9 +261,10 @@ function recordCloudLeadExclusions(leads: ScrapedLead[]): void {
   }
   try {
     localStorage.setItem(
-      CLOUD_LEAD_EXCLUDED_KEY,
+      scopedKey("reach_excluded_leads_v2"),
       JSON.stringify({ domains: Array.from(doms).slice(0, 2000), companies: Array.from(comps).slice(0, 2000) })
     );
+    scheduleCloudWorkspaceSync();
   } catch {}
 }
 
@@ -216,25 +296,25 @@ export interface ApiRequestError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const aiCfg = getLocalAiConfig();
-  const outreachCfg = getOutreachConfig();
   let res: Response;
+  const baseHeaders: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (activeUserIsOwner) {
+    baseHeaders["X-Ai-Config"] = JSON.stringify(getLocalAiConfig());
+    baseHeaders["X-Outreach-Config"] = JSON.stringify(getOutreachConfig());
+  }
   try {
     res = await fetch(apiUrl(path), {
       credentials: "include",
       headers: {
-        "Content-Type": "application/json",
-        "X-Ai-Config": JSON.stringify(aiCfg),
-        "X-Outreach-Config": JSON.stringify(outreachCfg),
+        ...baseHeaders,
         ...(init?.headers || {}),
       },
       ...init,
     });
   } catch {
-    const base = getApiBaseUrl() || window.location.origin;
-    throw new Error(
-      `Cannot reach backend at ${base}. Make sure the server is running or clear Backend API URL in Settings to use Vercel Cloud.`
-    );
+    throw new Error("Unable to reach the service right now. Please try again shortly.");
   }
 
   const contentType = res.headers.get("content-type") || "";
@@ -995,10 +1075,20 @@ export const api = {
 
   updateClientAccess: (
     clientId: string,
-    payload: { role?: "client" | "admin"; access_level?: "workspace" | "full_account"; is_active?: boolean }
+    payload: { is_active?: boolean }
   ) =>
     request<{ client: ClientUser }>(`/api/auth/clients/${encodeURIComponent(clientId)}`, {
       method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  getMyUsage: () => request<UserUsageSummary>("/api/usage/me"),
+
+  getAdminControls: () => request<AdminControlsResponse>("/api/admin/controls"),
+
+  saveAdminControls: (payload: { limits?: Partial<TaskControlLimits>; global_ai?: Partial<LocalAiConfig> }) =>
+    request<{ limits: TaskControlLimits; ai?: AppSettings["ai"] }>("/api/admin/controls", {
+      method: "PUT",
       body: JSON.stringify(payload),
     }),
 };

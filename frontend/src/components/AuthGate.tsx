@@ -19,7 +19,7 @@ import {
   User,
   UserPlus,
 } from "lucide-react";
-import { api, getApiBaseUrl, setApiBaseUrl, type ApiRequestError } from "../api";
+import { api, type ApiRequestError } from "../api";
 import type { ClientAuthStatus, ClientUser, SignupOtpRequestResponse } from "../types";
 
 interface AuthGateProps {
@@ -29,10 +29,8 @@ interface AuthGateProps {
 
 type AuthMode = "login" | "signup";
 
-export function AuthGate({ initialStatus, onAuthenticated }: AuthGateProps) {
+export function AuthGate({ onAuthenticated }: AuthGateProps) {
   const [mode, setMode] = useState<AuthMode>("login");
-  const [authStatus, setAuthStatus] = useState<ClientAuthStatus | null>(initialStatus || null);
-  const [statusLoading, setStatusLoading] = useState(!initialStatus);
 
   // Login state
   const [loginEmail, setLoginEmail] = useState("");
@@ -56,29 +54,6 @@ export function AuthGate({ initialStatus, onAuthenticated }: AuthGateProps) {
   const [otpSecondsLeft, setOtpSecondsLeft] = useState(0);
   const [signupLoading, setSignupLoading] = useState(false);
   const [signupError, setSignupError] = useState<string | null>(null);
-  const [missingSetup, setMissingSetup] = useState<string[]>([]);
-
-  // Optional Backend API URL switcher for hybrid local/cloud testing
-  const [showBackendInput, setShowBackendInput] = useState(false);
-  const [backendUrlInput, setBackendUrlInput] = useState(getApiBaseUrl());
-
-  const refreshStatus = async () => {
-    setStatusLoading(true);
-    try {
-      const s = await api.getClientAuthStatus();
-      setAuthStatus(s);
-    } catch {
-      // ignore; user will see error on submit if offline
-    } finally {
-      setStatusLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    if (!initialStatus) {
-      refreshStatus();
-    }
-  }, [initialStatus]);
 
   useEffect(() => {
     if (otpSecondsLeft <= 0) return;
@@ -92,7 +67,6 @@ export function AuthGate({ initialStatus, onAuthenticated }: AuthGateProps) {
     e.preventDefault();
     setLoginError(null);
     setNoProfilePrompt(false);
-    setMissingSetup([]);
     if (!loginEmail.trim() || !loginPassword) {
       setLoginError("Enter both Email ID and Password.");
       return;
@@ -110,8 +84,7 @@ export function AuthGate({ initialStatus, onAuthenticated }: AuthGateProps) {
         setNoProfilePrompt(true);
         setLoginError(apiErr.message || "No profile found for this Email ID. Please sign up first.");
       } else {
-        setLoginError(apiErr.message || "Unable to sign in.");
-        if (apiErr.missing_setup?.length) setMissingSetup(apiErr.missing_setup);
+        setLoginError(apiErr.message || "Unable to sign in right now. Please try again.");
       }
     } finally {
       setLoginLoading(false);
@@ -129,7 +102,6 @@ export function AuthGate({ initialStatus, onAuthenticated }: AuthGateProps) {
   const handleRequestOtps = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     setSignupError(null);
-    setMissingSetup([]);
 
     if (!name.trim() || !companyName.trim() || !mobile.trim() || !signupEmail.trim() || !signupPassword) {
       setSignupError("Please complete all required fields: Name, Company Name, Mobile Number, Email ID, and Password.");
@@ -154,8 +126,7 @@ export function AuthGate({ initialStatus, onAuthenticated }: AuthGateProps) {
       setOtpSecondsLeft(res.expires_in_seconds || 600);
     } catch (err) {
       const apiErr = err as ApiRequestError;
-      setSignupError(apiErr.message || "Failed to send verification Email OTP.");
-      if (apiErr.missing_setup?.length) setMissingSetup(apiErr.missing_setup);
+      setSignupError(apiErr.message || "Unable to send verification Email OTP right now. Please try again.");
     } finally {
       setSignupLoading(false);
     }
@@ -184,19 +155,11 @@ export function AuthGate({ initialStatus, onAuthenticated }: AuthGateProps) {
     }
   };
 
-  const saveBackendUrl = () => {
-    setApiBaseUrl(backendUrlInput);
-    setShowBackendInput(false);
-    refreshStatus();
-  };
-
   const formatTimer = (sec: number) => {
     const m = Math.floor(sec / 60);
     const s = sec % 60;
     return `${m}:${String(s).padStart(2, "0")}`;
   };
-
-  const effectiveMissing = missingSetup.length ? missingSetup : authStatus?.missing_setup || [];
 
   return (
     <div className="min-h-screen bg-[#07080d] text-zinc-100 flex flex-col justify-between relative overflow-hidden">
@@ -247,72 +210,19 @@ export function AuthGate({ initialStatus, onAuthenticated }: AuthGateProps) {
                 <div className="flex items-start gap-3 p-3 rounded-xl bg-zinc-950/60 border border-zinc-800/70">
                   <Database className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5" />
                   <div>
-                    <p className="font-medium text-zinc-200">Permanent Encrypted Vault</p>
+                    <p className="font-medium text-zinc-200">Private Encrypted Profile</p>
                     <p className="text-zinc-400 mt-0.5">
-                      Name, company, contact details, and scrypt password hashes are stored permanently on the backend.
+                      Your profile, login credentials, and workspace history are encrypted and stored securely.
                     </p>
                   </div>
                 </div>
               </div>
             </div>
 
-            {/* Live Backend Readiness Status */}
-            <div className="mt-7 pt-5 border-t border-zinc-800/80">
-              <div className="flex items-center justify-between mb-2.5">
-                <span className="text-[11px] uppercase tracking-wider font-semibold text-zinc-400">
-                  Backend Security Services
-                </span>
-                <button
-                  type="button"
-                  onClick={refreshStatus}
-                  disabled={statusLoading}
-                  className="text-[11px] text-indigo-400 hover:text-indigo-300 flex items-center gap-1"
-                >
-                  <RefreshCw className={`w-3 h-3 ${statusLoading ? "animate-spin" : ""}`} />
-                  Refresh
-                </button>
-              </div>
-
-              {authStatus ? (
-                <div className="space-y-1.5 text-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="text-zinc-400">Profile Database</span>
-                    <span
-                      className={`inline-flex items-center gap-1 font-medium ${
-                        authStatus.storage_configured ? "text-emerald-400" : "text-amber-400"
-                      }`}
-                    >
-                      <span
-                        className={`w-1.5 h-1.5 rounded-full ${
-                          authStatus.storage_configured ? "bg-emerald-400" : "bg-amber-400"
-                        }`}
-                      />
-                      {authStatus.storage_configured
-                        ? authStatus.storage_backend === "vercel_private_blob"
-                          ? "Vercel Private Blob (Active)"
-                          : authStatus.storage_backend
-                        : "Setup Required"}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-zinc-400">Email OTP</span>
-                    <span
-                      className={`inline-flex items-center gap-1 font-medium ${
-                        authStatus.email_otp_configured ? "text-emerald-400" : "text-amber-400"
-                      }`}
-                    >
-                      <span
-                        className={`w-1.5 h-1.5 rounded-full ${
-                          authStatus.email_otp_configured ? "bg-emerald-400" : "bg-amber-400"
-                        }`}
-                      />
-                      {authStatus.email_otp_configured ? authStatus.email_otp_provider : "Not Configured"}
-                    </span>
-                  </div>
-                </div>
-              ) : (
-                <p className="text-xs text-zinc-500">Checking backend auth providers...</p>
-              )}
+            <div className="mt-7 pt-5 border-t border-zinc-800/80 text-xs text-zinc-500">
+              <p>
+                Each member workspace is strictly isolated so your research, leads, and brand creatives remain private to your profile.
+              </p>
             </div>
           </div>
 
@@ -486,7 +396,7 @@ export function AuthGate({ initialStatus, onAuthenticated }: AuthGateProps) {
                           required
                           value={name}
                           onChange={(e) => setName(e.target.value)}
-                          placeholder="Om Thakkar"
+                          placeholder="Your Name"
                           className="w-full pl-10 pr-3 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-indigo-500"
                         />
                       </div>
@@ -501,7 +411,7 @@ export function AuthGate({ initialStatus, onAuthenticated }: AuthGateProps) {
                           required
                           value={companyName}
                           onChange={(e) => setCompanyName(e.target.value)}
-                          placeholder="Acme Growth Labs"
+                          placeholder="Your Company Name"
                           className="w-full pl-10 pr-3 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-indigo-500"
                         />
                       </div>
@@ -520,7 +430,7 @@ export function AuthGate({ initialStatus, onAuthenticated }: AuthGateProps) {
                           required
                           value={mobile}
                           onChange={(e) => setMobile(e.target.value)}
-                          placeholder="+919876543210"
+                          placeholder="+91 98765 43210"
                           className="w-full pl-10 pr-3 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-indigo-500"
                         />
                       </div>
@@ -535,7 +445,7 @@ export function AuthGate({ initialStatus, onAuthenticated }: AuthGateProps) {
                           required
                           value={signupEmail}
                           onChange={(e) => setSignupEmail(e.target.value)}
-                          placeholder="founder@company.com"
+                          placeholder="you@company.com"
                           className="w-full pl-10 pr-3 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-indigo-500"
                         />
                       </div>
@@ -605,7 +515,7 @@ export function AuthGate({ initialStatus, onAuthenticated }: AuthGateProps) {
                       <span>{otpChallenge.message}</span>
                     </div>
                     <p className="text-emerald-300/80 pl-5">
-                      Email ({otpChallenge.email}) via <span className="font-mono">{otpChallenge.email_sent_via}</span>
+                      Verification code sent to {otpChallenge.email}
                     </p>
                   </div>
 
@@ -672,50 +582,12 @@ export function AuthGate({ initialStatus, onAuthenticated }: AuthGateProps) {
                   </div>
                 </form>
               )}
-
-              {/* Honest missing setup requirements banner if server reports unconfigured DB or OTP providers */}
-              {effectiveMissing.length > 0 && (
-                <div className="mt-5 p-3.5 rounded-2xl border border-amber-500/30 bg-amber-500/5 text-xs text-amber-200/90">
-                  <p className="font-semibold text-amber-300 mb-1">Server Setup Required for Live Client Auth:</p>
-                  <ul className="list-disc pl-4 space-y-0.5 text-zinc-300">
-                    {effectiveMissing.map((item) => (
-                      <li key={item}>{item}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
             </div>
 
-            {/* Footer Backend Switcher */}
-            <div className="mt-6 pt-4 border-t border-zinc-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500">
-              <span>Protected by scrypt + HMAC-SHA256 OTP + HttpOnly session</span>
-              <button
-                type="button"
-                onClick={() => setShowBackendInput((v) => !v)}
-                className="text-zinc-400 hover:text-zinc-200 underline underline-offset-2"
-              >
-                {showBackendInput ? "Hide API Server URL" : "Backend URL"}
-              </button>
+            {/* Clean Non-Technical Footer */}
+            <div className="mt-6 pt-4 border-t border-zinc-800/80 flex items-center justify-between text-[11px] text-zinc-500">
+              <span>Verified Email OTP Access · Private Workspace Isolation</span>
             </div>
-
-            {showBackendInput && (
-              <div className="mt-3 flex gap-2">
-                <input
-                  type="url"
-                  value={backendUrlInput}
-                  onChange={(e) => setBackendUrlInput(e.target.value)}
-                  placeholder="http://127.0.0.1:8787 (blank = Vercel Cloud)"
-                  className="flex-1 px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-200 placeholder-zinc-600 focus:outline-none focus:border-indigo-500"
-                />
-                <button
-                  type="button"
-                  onClick={saveBackendUrl}
-                  className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium"
-                >
-                  Apply
-                </button>
-              </div>
-            )}
           </div>
         </div>
       </main>

@@ -23,16 +23,32 @@ from .client_auth import (
     SESSION_TTL_SECONDS,
     AuthFlowError,
     authenticate_client_login,
+    check_and_consume_task_limit,
     get_client_auth_status,
+    get_owner_control_limits,
+    get_user_daily_usage,
     list_client_accounts,
+    list_system_error_logs,
     request_signup_otps,
     require_full_account_session,
+    save_owner_control_limits,
     update_client_account_access,
     verify_client_session_token,
     verify_signup_otps,
 )
 from .config import APP_HOST, APP_PORT, FRONTEND_DIST_DIR, resolve_agent_reach_bin
-from .db import get_conn, get_setting, init_db, json_dumps, set_setting, utc_now
+from .db import (
+    get_active_user_id,
+    get_conn,
+    get_setting,
+    init_db,
+    json_dumps,
+    log_system_error,
+    reset_active_user_id,
+    set_active_user_id,
+    set_setting,
+    utc_now,
+)
 from .exporter import export_json, export_markdown, export_pdf
 from .lead_scraper import (
     delete_lead_scrape_report,
@@ -300,11 +316,34 @@ app.add_middleware(
 
 
 @app.middleware("http")
-async def private_network_access_middleware(request: Request, call_next):
-    response = await call_next(request)
+async def client_context_and_pna_middleware(request: Request, call_next):
+    user = verify_client_session_token(request.cookies.get(CLIENT_SESSION_COOKIE))
+    request.state.client_user = user
+    tok = set_active_user_id(user["id"] if user else "legacy_local")
+    try:
+        response = await call_next(request)
+    except Exception as exc:
+        log_system_error("fastapi", type(exc).__name__, str(exc), str((user or {}).get("email") or ""))
+        raise
+    finally:
+        reset_active_user_id(tok)
     if request.headers.get("access-control-request-private-network") == "true":
         response.headers["Access-Control-Allow-Private-Network"] = "true"
     return response
+
+
+def _require_owner_if_member(request: Request) -> None:
+    user = getattr(request.state, "client_user", None)
+    if user and not user.get("is_owner"):
+        raise HTTPException(status_code=403, detail="Admin settings are restricted to the account owner.")
+
+
+def _enforce_member_task_limit(request: Request, task_type: str) -> None:
+    user = getattr(request.state, "client_user", None)
+    try:
+        check_and_consume_task_limit(user, task_type)
+    except AuthFlowError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
 
 
 def _map_status_label(raw_status: str) -> str:
@@ -336,8 +375,9 @@ def _row_to_report(row: Any) -> dict[str, Any]:
 
 
 def _load_task_bundle(task_id: str) -> dict[str, Any]:
+    uid = get_active_user_id()
     with get_conn() as conn:
-        t_row = conn.execute("SELECT * FROM research_tasks WHERE id = ?", (task_id,)).fetchone()
+        t_row = conn.execute("SELECT * FROM research_tasks WHERE id = ? AND user_id = ?", (task_id, uid)).fetchone()
         if not t_row:
             raise HTTPException(status_code=404, detail="Research task not found")
         steps = [
@@ -504,8 +544,13 @@ async def health() -> dict[str, Any]:
 
 @app.get("/api/overview")
 async def overview(request: Request) -> dict[str, Any]:
-    diag = await _refresh_diagnostics(_parse_outreach_header(request))
-    channels = diag["channels"]
+    user = getattr(request.state, "client_user", None)
+    is_member = bool(user and not user.get("is_owner"))
+    uid = get_active_user_id()
+    channels: list[dict[str, Any]] = []
+    if not is_member:
+        diag = await _refresh_diagnostics(_parse_outreach_header(request))
+        channels = diag["channels"]
     with get_conn() as conn:
         totals = conn.execute(
             """
@@ -514,7 +559,9 @@ async def overview(request: Request) -> dict[str, Any]:
                 SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed,
                 SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed
             FROM research_tasks
-            """
+            WHERE user_id = ?
+            """,
+            (uid,),
         ).fetchone()
         recent_tasks = [
             {
@@ -528,15 +575,17 @@ async def overview(request: Request) -> dict[str, Any]:
                 "created_at": r["created_at"],
             }
             for r in conn.execute(
-                "SELECT id, query, mode, depth, channels_json, status, progress, created_at FROM research_tasks ORDER BY created_at DESC LIMIT 6"
+                "SELECT id, query, mode, depth, channels_json, status, progress, created_at FROM research_tasks WHERE user_id = ? ORDER BY created_at DESC LIMIT 6",
+                (uid,),
             ).fetchall()
         ]
         recent_reports = [
             _row_to_report(r)
-            for r in conn.execute("SELECT * FROM reports ORDER BY created_at DESC LIMIT 5").fetchall()
+            for r in conn.execute("SELECT * FROM reports WHERE user_id = ? ORDER BY created_at DESC LIMIT 5", (uid,)).fetchall()
         ]
         lead_totals = conn.execute(
-            "SELECT COUNT(*) AS batches, COALESCE(SUM(total_leads), 0) AS leads FROM lead_scrape_reports"
+            "SELECT COUNT(*) AS batches, COALESCE(SUM(total_leads), 0) AS leads FROM lead_scrape_reports WHERE user_id = ?",
+            (uid,),
         ).fetchone()
 
     connected = [c for c in channels if c["raw_status"] in ("ready", "unverified")]
@@ -557,17 +606,19 @@ async def overview(request: Request) -> dict[str, Any]:
         "channels": channels,
         "recent_tasks": recent_tasks,
         "recent_reports": recent_reports,
-        "ai_status": get_public_ai_status(),
+        "ai_status": {"configured": bool(get_public_ai_status().get("configured")), "provider": "managed"} if is_member else get_public_ai_status(),
     }
 
 
 @app.get("/api/channels")
 async def list_channels(request: Request) -> dict[str, Any]:
+    _require_owner_if_member(request)
     return await _refresh_diagnostics(_parse_outreach_header(request))
 
 
 @app.post("/api/channels/diagnostics")
 async def run_full_diagnostics(request: Request) -> dict[str, Any]:
+    _require_owner_if_member(request)
     diag = await _refresh_diagnostics(_parse_outreach_header(request))
     text_res = await run_agent_reach(["doctor"], timeout=20.0)
     return {
@@ -578,6 +629,7 @@ async def run_full_diagnostics(request: Request) -> dict[str, Any]:
 
 @app.post("/api/channels/{channel}/test")
 async def test_channel(channel: str, request: Request) -> dict[str, Any]:
+    _require_owner_if_member(request)
     hdr_outreach = _parse_outreach_header(request)
     if channel in ("email_outreach", "whatsapp_outreach"):
         summary = await test_outreach_connection(channel, hdr_outreach)
@@ -623,20 +675,22 @@ async def outreach_status_route(request: Request) -> dict[str, Any]:
 
 
 @app.post("/api/research")
-async def start_research(req: CreateResearchRequest) -> dict[str, Any]:
+async def start_research(req: CreateResearchRequest, request: Request) -> dict[str, Any]:
+    _enforce_member_task_limit(request, "research")
     valid_channels = [c for c in req.channels if c in ALLOWED_CHANNELS]
     if not valid_channels:
         raise HTTPException(status_code=400, detail="Select at least one supported channel.")
     task_id = f"task_{uuid.uuid4().hex[:12]}"
+    uid = get_active_user_id()
     now = utc_now()
     with get_conn() as conn:
         conn.execute(
             """
             INSERT INTO research_tasks
-            (id, query, mode, depth, channels_json, max_results, status, current_step, progress, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, 'queued', 'Queued', 2, ?, ?)
+            (id, user_id, query, mode, depth, channels_json, max_results, status, current_step, progress, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 'Queued', 2, ?, ?)
             """,
-            (task_id, req.query.strip(), req.mode, req.depth, json_dumps(valid_channels), req.max_results, now, now),
+            (task_id, uid, req.query.strip(), req.mode, req.depth, json_dumps(valid_channels), req.max_results, now, now),
         )
     asyncio.create_task(
         execute_research_task(
@@ -684,18 +738,19 @@ async def stream_research_events(task_id: str):
 
 @app.get("/api/history")
 async def get_history(q: str = Query(default="")) -> dict[str, Any]:
+    uid = get_active_user_id()
     term = f"%{q.strip()}%"
     with get_conn() as conn:
         if q.strip():
             rows = conn.execute(
-                "SELECT * FROM research_tasks WHERE query LIKE ? OR mode LIKE ? ORDER BY created_at DESC LIMIT 100",
-                (term, term),
+                "SELECT * FROM research_tasks WHERE user_id = ? AND (query LIKE ? OR mode LIKE ?) ORDER BY created_at DESC LIMIT 100",
+                (uid, term, term),
             ).fetchall()
         else:
-            rows = conn.execute("SELECT * FROM research_tasks ORDER BY created_at DESC LIMIT 100").fetchall()
+            rows = conn.execute("SELECT * FROM research_tasks WHERE user_id = ? ORDER BY created_at DESC LIMIT 100", (uid,)).fetchall()
         reports_by_task = {
             r["task_id"]: r["id"]
-            for r in conn.execute("SELECT id, task_id FROM reports").fetchall()
+            for r in conn.execute("SELECT id, task_id FROM reports WHERE user_id = ?", (uid,)).fetchall()
         }
     return {
         "tasks": [
@@ -718,8 +773,9 @@ async def get_history(q: str = Query(default="")) -> dict[str, Any]:
 
 @app.delete("/api/history/{task_id}")
 async def delete_history(task_id: str) -> dict[str, Any]:
+    uid = get_active_user_id()
     with get_conn() as conn:
-        cur = conn.execute("DELETE FROM research_tasks WHERE id = ?", (task_id,))
+        cur = conn.execute("DELETE FROM research_tasks WHERE id = ? AND user_id = ?", (task_id, uid))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Task not found")
     return {"ok": True, "deleted": task_id}
@@ -727,22 +783,24 @@ async def delete_history(task_id: str) -> dict[str, Any]:
 
 @app.get("/api/reports")
 async def list_reports(q: str = Query(default="")) -> dict[str, Any]:
+    uid = get_active_user_id()
     term = f"%{q.strip()}%"
     with get_conn() as conn:
         if q.strip():
             rows = conn.execute(
-                "SELECT * FROM reports WHERE title LIKE ? OR query LIKE ? OR summary LIKE ? ORDER BY created_at DESC LIMIT 100",
-                (term, term, term),
+                "SELECT * FROM reports WHERE user_id = ? AND (title LIKE ? OR query LIKE ? OR summary LIKE ?) ORDER BY created_at DESC LIMIT 100",
+                (uid, term, term, term),
             ).fetchall()
         else:
-            rows = conn.execute("SELECT * FROM reports ORDER BY created_at DESC LIMIT 100").fetchall()
+            rows = conn.execute("SELECT * FROM reports WHERE user_id = ? ORDER BY created_at DESC LIMIT 100", (uid,)).fetchall()
     return {"reports": [_row_to_report(r) for r in rows]}
 
 
 @app.get("/api/reports/{report_id}")
 async def get_report(report_id: str) -> dict[str, Any]:
+    uid = get_active_user_id()
     with get_conn() as conn:
-        r = conn.execute("SELECT * FROM reports WHERE id = ?", (report_id,)).fetchone()
+        r = conn.execute("SELECT * FROM reports WHERE id = ? AND user_id = ?", (report_id, uid)).fetchone()
         if not r:
             raise HTTPException(status_code=404, detail="Report not found")
     bundle = _load_task_bundle(r["task_id"])
@@ -751,8 +809,9 @@ async def get_report(report_id: str) -> dict[str, Any]:
 
 @app.delete("/api/reports/{report_id}")
 async def delete_report(report_id: str) -> dict[str, Any]:
+    uid = get_active_user_id()
     with get_conn() as conn:
-        cur = conn.execute("DELETE FROM reports WHERE id = ?", (report_id,))
+        cur = conn.execute("DELETE FROM reports WHERE id = ? AND user_id = ?", (report_id, uid))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Report not found")
     return {"ok": True, "deleted": report_id}
@@ -760,8 +819,9 @@ async def delete_report(report_id: str) -> dict[str, Any]:
 
 @app.get("/api/reports/{report_id}/export")
 async def export_report(report_id: str, format: Literal["md", "json", "pdf"] = "md"):
+    uid = get_active_user_id()
     with get_conn() as conn:
-        r = conn.execute("SELECT * FROM reports WHERE id = ?", (report_id,)).fetchone()
+        r = conn.execute("SELECT * FROM reports WHERE id = ? AND user_id = ?", (report_id, uid)).fetchone()
         if not r:
             raise HTTPException(status_code=404, detail="Report not found")
     bundle = _load_task_bundle(r["task_id"])
@@ -792,7 +852,8 @@ async def export_report(report_id: str, format: Literal["md", "json", "pdf"] = "
 
 
 @app.post("/api/assistant/chat")
-async def assistant_chat(req: ChatRequest) -> dict[str, Any]:
+async def assistant_chat(req: ChatRequest, request: Request) -> dict[str, Any]:
+    _enforce_member_task_limit(request, "ai_calls")
     bundle = _load_task_bundle(req.task_id)
     now = utc_now()
     with get_conn() as conn:
@@ -856,7 +917,12 @@ async def fetch_web_page(req: DirectToolRequest) -> dict[str, Any]:
 
 
 @app.post("/api/leads/discover")
-async def discover_leads_route(req: LeadScrapeRequest) -> dict[str, Any]:
+async def discover_leads_route(req: LeadScrapeRequest, request: Request) -> dict[str, Any]:
+    _enforce_member_task_limit(request, "lead_scrape")
+    user = getattr(request.state, "client_user", None)
+    max_cap = req.max_results
+    if user and not user.get("is_owner"):
+        max_cap = min(req.max_results, max(1, get_owner_control_limits().get("max_leads_per_scrape", 50)))
     return await discover_lead_candidates(
         industry=req.industry.strip(),
         service_type=req.service_type.strip(),
@@ -865,7 +931,7 @@ async def discover_leads_route(req: LeadScrapeRequest) -> dict[str, Any]:
         company_type=req.company_type,
         sources=req.sources,
         engine=req.engine,
-        max_results=req.max_results,
+        max_results=max_cap,
         exclude_domains=req.exclude_domains,
         exclude_companies=req.exclude_companies,
     )
@@ -884,7 +950,12 @@ async def enrich_leads_batch_route(req: LeadEnrichBatchRequest) -> dict[str, Any
 
 
 @app.post("/api/leads/scrape")
-async def scrape_leads_route(req: LeadScrapeRequest) -> dict[str, Any]:
+async def scrape_leads_route(req: LeadScrapeRequest, request: Request) -> dict[str, Any]:
+    _enforce_member_task_limit(request, "lead_scrape")
+    user = getattr(request.state, "client_user", None)
+    max_cap = req.max_results
+    if user and not user.get("is_owner"):
+        max_cap = min(req.max_results, max(1, get_owner_control_limits().get("max_leads_per_scrape", 50)))
     return await run_realtime_lead_scrape(
         industry=req.industry.strip(),
         service_type=req.service_type.strip(),
@@ -894,7 +965,7 @@ async def scrape_leads_route(req: LeadScrapeRequest) -> dict[str, Any]:
         accuracy_mode=req.accuracy_mode,
         sources=req.sources,
         engine=req.engine,
-        max_results=req.max_results,
+        max_results=max_cap,
         exclude_domains=req.exclude_domains,
         exclude_companies=req.exclude_companies,
     )
@@ -929,14 +1000,17 @@ async def delete_lead_report_route(report_id: str) -> dict[str, Any]:
 
 @app.post("/api/outreach/trigger")
 async def outreach_trigger_route(req: OutreachTriggerRequest, request: Request) -> dict[str, Any]:
+    _enforce_member_task_limit(request, "outreach")
+    user = getattr(request.state, "client_user", None)
     header_cfg = None
-    raw_hdr = request.headers.get("x-outreach-config")
-    if raw_hdr:
-        try:
-            header_cfg = json.loads(raw_hdr)
-        except Exception:
-            header_cfg = None
-    merged_cfg = {**(header_cfg or {}), **(req.outreach_config or {})} or None
+    if not user or user.get("is_owner"):
+        raw_hdr = request.headers.get("x-outreach-config")
+        if raw_hdr:
+            try:
+                header_cfg = json.loads(raw_hdr)
+            except Exception:
+                header_cfg = None
+    merged_cfg = {**(header_cfg or {}), **(req.outreach_config or {})} if (not user or user.get("is_owner")) else None
     return await trigger_outreach_campaign(
         leads=req.leads,
         channels=list(req.channels),
@@ -949,12 +1023,20 @@ async def outreach_trigger_route(req: OutreachTriggerRequest, request: Request) 
 
 
 @app.post("/api/leads/pitch")
-async def lead_pitch_route(req: LeadPitchRequest) -> dict[str, str]:
+async def lead_pitch_route(req: LeadPitchRequest, request: Request) -> dict[str, str]:
+    _enforce_member_task_limit(request, "ai_calls")
     return await generate_lead_pitch(req.lead, req.service_type.strip())
 
 
 @app.get("/api/settings")
 async def get_settings(request: Request) -> dict[str, Any]:
+    user = getattr(request.state, "client_user", None)
+    if user and not user.get("is_owner"):
+        return {
+            "theme": get_setting("theme", "dark"),
+            "default_max_results": int(get_setting("default_max_results", "5") or "5"),
+            "restricted": True,
+        }
     return {
         "ai": get_public_ai_status(),
         "outreach": get_public_outreach_status(_parse_outreach_header(request)),
@@ -968,6 +1050,12 @@ async def get_settings(request: Request) -> dict[str, Any]:
 
 @app.put("/api/settings")
 async def update_settings(req: SettingsUpdateRequest, request: Request) -> dict[str, Any]:
+    user = getattr(request.state, "client_user", None)
+    if user and not user.get("is_owner"):
+        if req.theme is not None:
+            set_setting("theme", req.theme)
+            return await get_settings(request)
+        raise HTTPException(status_code=403, detail="Technical settings are restricted to the account owner.")
     if req.ai_provider is not None:
         set_setting("ai_provider", req.ai_provider)
     if req.gemini_api_key is not None and req.gemini_api_key.strip() and "•" not in req.gemini_api_key:
@@ -1016,7 +1104,8 @@ async def update_settings(req: SettingsUpdateRequest, request: Request) -> dict[
 
 
 @app.post("/api/settings/test-ai")
-async def test_ai_route() -> dict[str, Any]:
+async def test_ai_route(request: Request) -> dict[str, Any]:
+    _require_owner_if_member(request)
     return await test_ai_connection()
 
 
@@ -1050,24 +1139,28 @@ async def social_ai_delete_profile_route(profile_id: str) -> dict[str, Any]:
 
 
 @app.post("/api/social-ai/discover-leaders")
-async def social_ai_discover_leaders_route(req: SocialDiscoverLeadersRequest) -> dict[str, Any]:
+async def social_ai_discover_leaders_route(req: SocialDiscoverLeadersRequest, request: Request) -> dict[str, Any]:
+    _enforce_member_task_limit(request, "social_ai")
     profiles = await discover_market_leaders(req.niche.strip(), req.platform)
     return {"profiles": profiles, "count": len(profiles)}
 
 
 @app.post("/api/social-ai/analyze")
-async def social_ai_analyze_route(req: SocialAnalyzeRequest) -> dict[str, Any]:
+async def social_ai_analyze_route(req: SocialAnalyzeRequest, request: Request) -> dict[str, Any]:
+    _enforce_member_task_limit(request, "social_ai")
     return await analyze_social_accounts(req.role)
 
 
 @app.post("/api/social-ai/trends/scan")
-async def social_ai_trends_route(req: SocialTrendsRequest) -> dict[str, Any]:
+async def social_ai_trends_route(req: SocialTrendsRequest, request: Request) -> dict[str, Any]:
+    _enforce_member_task_limit(request, "social_ai")
     trends = await scan_viral_trends(req.niche.strip(), platform_filter=req.platform)
     return {"trends": trends, "count": len(trends)}
 
 
 @app.post("/api/social-ai/creatives/generate")
-async def social_ai_generate_creatives_route(req: SocialGenerateCreativesRequest) -> dict[str, Any]:
+async def social_ai_generate_creatives_route(req: SocialGenerateCreativesRequest, request: Request) -> dict[str, Any]:
+    _enforce_member_task_limit(request, "social_ai")
     creatives = await generate_brand_creatives(
         platform=req.platform,
         format_type=req.format_type,
@@ -1139,6 +1232,7 @@ async def social_ai_delete_brand_route(brand_id: str) -> dict[str, Any]:
 
 @app.post("/api/social-ai/brands/analyze")
 async def social_ai_analyze_brand_route(request: Request) -> dict[str, Any]:
+    _enforce_member_task_limit(request, "social_ai")
     body = await request.json()
     if not isinstance(body, dict):
         body = {}
@@ -1183,18 +1277,59 @@ class ClientLoginRequest(BaseModel):
 
 
 @app.get("/api/auth/client/status")
-async def client_auth_status_route() -> dict[str, Any]:
-    return get_client_auth_status()
+async def client_auth_status_route(request: Request) -> dict[str, Any]:
+    user = getattr(request.state, "client_user", None)
+    return get_client_auth_status(include_technical=bool(user and user.get("is_owner")))
 
 
 @app.get("/api/auth/session")
 async def client_auth_session_route(request: Request) -> dict[str, Any]:
     user = verify_client_session_token(request.cookies.get(CLIENT_SESSION_COOKIE))
+    is_owner = bool(user and user.get("is_owner"))
     return {
         "authenticated": bool(user),
         "user": user,
-        "auth_status": get_client_auth_status(),
+        "auth_status": get_client_auth_status(include_technical=is_owner),
     }
+
+
+@app.get("/api/usage/me")
+async def client_usage_me_route(request: Request) -> JSONResponse:
+    user = getattr(request.state, "client_user", None)
+    if not user:
+        return JSONResponse(status_code=401, content={"detail": "Please sign in first.", "code": "AUTH_REQUIRED"})
+    return JSONResponse(status_code=200, content=get_user_daily_usage(user["id"], is_owner=bool(user.get("is_owner"))))
+
+
+@app.get("/api/admin/controls")
+async def admin_get_controls_route(request: Request) -> JSONResponse:
+    try:
+        require_full_account_session(request.cookies.get(CLIENT_SESSION_COOKIE))
+        return JSONResponse(
+            status_code=200,
+            content={
+                "limits": get_owner_control_limits(),
+                "auth_status": get_client_auth_status(include_technical=True),
+                "ai": get_public_ai_status(),
+                "outreach": get_public_outreach_status(_parse_outreach_header(request)),
+                "error_logs": list_system_error_logs(50),
+            },
+        )
+    except AuthFlowError as exc:
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.message, "code": exc.code})
+
+
+@app.put("/api/admin/controls")
+async def admin_update_controls_route(request: Request) -> JSONResponse:
+    try:
+        require_full_account_session(request.cookies.get(CLIENT_SESSION_COOKIE))
+        body = await request.json()
+        if not isinstance(body, dict):
+            body = {}
+        limits = save_owner_control_limits(body.get("limits") if isinstance(body.get("limits"), dict) else body)
+        return JSONResponse(status_code=200, content={"limits": limits})
+    except AuthFlowError as exc:
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.message, "code": exc.code})
 
 
 @app.post("/api/auth/signup/request-otp")

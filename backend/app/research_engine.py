@@ -10,7 +10,7 @@ from collections import defaultdict
 from typing import Any
 
 from .ai_provider import synthesize_research
-from .db import get_conn, json_dumps, utc_now
+from .db import get_active_user_id, get_conn, json_dumps, utc_now
 from .reach_runner import build_channel_command, run_agent_reach
 
 # Live subscriber queues per task_id for SSE updates
@@ -550,15 +550,20 @@ async def execute_research_task(
 
         report_id = f"rep_{uuid.uuid4().hex[:12]}"
         title = query if len(query) <= 84 else query[:81].rstrip() + "..."
+        uid = get_active_user_id()
         with get_conn() as conn:
+            t_owner = conn.execute("SELECT user_id FROM research_tasks WHERE id = ?", (task_id,)).fetchone()
+            if t_owner and t_owner["user_id"]:
+                uid = str(t_owner["user_id"])
             conn.execute(
                 """
                 INSERT INTO reports
-                (id, task_id, title, query, mode, summary, key_findings_json, insights_json, limitations_json, ai_synthesis, ai_provider, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (id, user_id, task_id, title, query, mode, summary, key_findings_json, insights_json, limitations_json, ai_synthesis, ai_provider, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     report_id,
+                    uid,
                     task_id,
                     title,
                     query,

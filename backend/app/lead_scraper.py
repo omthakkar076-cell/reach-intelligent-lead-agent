@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, unquote, urljoin, urlparse
 import httpx
 
 from .ai_provider import _call_anthropic, _call_gemini, _call_openai_compatible, get_ai_config
-from .db import get_conn, json_dumps, utc_now
+from .db import get_active_user_id, get_conn, json_dumps, utc_now
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -371,15 +371,20 @@ def get_excluded_lead_sets(
     extra_domains: list[str] | None = None,
     extra_companies: list[str] | None = None,
 ) -> tuple[set[str], set[str]]:
-    """Return persistent sets of previously scraped domain/listing keys and normalized company keys."""
+    """Return persistent per-profile sets of previously scraped domain/listing keys and normalized company keys."""
+    uid = get_active_user_id()
     dom_keys: set[str] = set()
     comp_keys: set[str] = set()
     try:
         with get_conn() as conn:
-            rows = conn.execute("SELECT lead_key, domain, company_key FROM scraped_lead_history").fetchall()
+            rows = conn.execute(
+                "SELECT lead_key, domain, company_key FROM scraped_lead_history WHERE user_id = ?",
+                (uid,),
+            ).fetchall()
             for r in rows:
                 if r["lead_key"]:
-                    dom_keys.add(str(r["lead_key"]).lower())
+                    raw_lk = str(r["lead_key"]).lower()
+                    dom_keys.add(raw_lk.split("::", 1)[1] if "::" in raw_lk else raw_lk)
                 if r["domain"]:
                     dom_keys.add(str(r["domain"]).lower().lstrip("www."))
                 if r["company_key"]:
@@ -398,9 +403,10 @@ def get_excluded_lead_sets(
 
 
 def get_excluded_lead_count() -> int:
+    uid = get_active_user_id()
     try:
         with get_conn() as conn:
-            row = conn.execute("SELECT COUNT(*) AS c FROM scraped_lead_history").fetchone()
+            row = conn.execute("SELECT COUNT(*) AS c FROM scraped_lead_history WHERE user_id = ?", (uid,)).fetchone()
             return int(row["c"] or 0)
     except Exception:
         return 0
@@ -445,15 +451,17 @@ def save_lead_scrape_report(payload: dict[str, Any]) -> dict[str, Any]:
     title = str(payload.get("title") or f"{industry} · {service_type} ({location})")
     hot_count = sum(1 for l in leads if l.get("heat_tier") == "hot")
 
+    uid = get_active_user_id()
     with get_conn() as conn:
         conn.execute(
             """
             INSERT OR REPLACE INTO lead_scrape_reports
-            (id, title, industry, service_type, location, company_type, accuracy_mode, engine_used, queries_json, notes_json, total_leads, hot_leads, leads_json, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (id, user_id, title, industry, service_type, location, company_type, accuracy_mode, engine_used, queries_json, notes_json, total_leads, hot_leads, leads_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 report_id,
+                uid,
                 title,
                 industry,
                 service_type,
@@ -478,14 +486,16 @@ def save_lead_scrape_report(payload: dict[str, Any]) -> dict[str, Any]:
             if not lkey:
                 continue
             comp_key = normalize_company_key(str(lead.get("company_name") or domain))
+            scoped_key = f"{uid}::{lkey}"
             conn.execute(
                 """
                 INSERT OR IGNORE INTO scraped_lead_history
-                (lead_key, domain, company_key, website, company_name, report_id, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                (lead_key, user_id, domain, company_key, website, company_name, report_id, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    lkey,
+                    scoped_key,
+                    uid,
                     domain or lkey,
                     comp_key,
                     website,
@@ -514,19 +524,23 @@ def save_lead_scrape_report(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def list_lead_scrape_reports(q: str = "") -> list[dict[str, Any]]:
+    uid = get_active_user_id()
     term = f"%{q.strip()}%"
     with get_conn() as conn:
         if q.strip():
             rows = conn.execute(
                 """
                 SELECT * FROM lead_scrape_reports
-                WHERE title LIKE ? OR industry LIKE ? OR service_type LIKE ? OR location LIKE ?
+                WHERE user_id = ? AND (title LIKE ? OR industry LIKE ? OR service_type LIKE ? OR location LIKE ?)
                 ORDER BY created_at DESC LIMIT 100
                 """,
-                (term, term, term, term),
+                (uid, term, term, term, term),
             ).fetchall()
         else:
-            rows = conn.execute("SELECT * FROM lead_scrape_reports ORDER BY created_at DESC LIMIT 100").fetchall()
+            rows = conn.execute(
+                "SELECT * FROM lead_scrape_reports WHERE user_id = ? ORDER BY created_at DESC LIMIT 100",
+                (uid,),
+            ).fetchall()
     out: list[dict[str, Any]] = []
     for r in rows:
         out.append(
@@ -551,8 +565,9 @@ def list_lead_scrape_reports(q: str = "") -> list[dict[str, Any]]:
 
 
 def delete_lead_scrape_report(report_id: str) -> bool:
+    uid = get_active_user_id()
     with get_conn() as conn:
-        cur = conn.execute("DELETE FROM lead_scrape_reports WHERE id = ?", (report_id,))
+        cur = conn.execute("DELETE FROM lead_scrape_reports WHERE id = ? AND user_id = ?", (report_id, uid))
         return cur.rowcount > 0
 
 

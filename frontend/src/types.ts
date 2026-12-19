@@ -537,7 +537,7 @@ export interface ClientUser {
   company_name: string;
   mobile: string;
   email: string;
-  role: "owner" | "admin" | "client";
+  role: "owner" | "member" | "admin";
   access_level: "full_account" | "workspace";
   permissions: string[];
   is_owner: boolean;
@@ -548,16 +548,55 @@ export interface ClientUser {
   last_login_at: string;
 }
 
+export interface TaskControlLimits {
+  lead_scrape_per_day: number;
+  max_leads_per_scrape: number;
+  research_per_day: number;
+  social_ai_per_day: number;
+  outreach_per_day: number;
+  ai_calls_per_day: number;
+}
+
+export interface UserUsageSummary {
+  date: string;
+  is_owner: boolean;
+  limits: TaskControlLimits;
+  used: {
+    lead_scrape: number;
+    research: number;
+    social_ai: number;
+    outreach: number;
+    ai_calls: number;
+  };
+}
+
+export interface SystemErrorLog {
+  id: string;
+  source: string;
+  code: string;
+  message: string;
+  user_email: string;
+  created_at: string;
+}
+
+export interface AdminControlsResponse {
+  limits: TaskControlLimits;
+  auth_status: ClientAuthStatus;
+  ai: AppSettings["ai"];
+  outreach: OutreachStatusResponse;
+  error_logs: SystemErrorLog[];
+}
+
 export interface ClientAuthStatus {
-  storage_configured: boolean;
-  storage_backend: string;
-  email_otp_configured: boolean;
-  email_otp_provider: string;
+  storage_configured?: boolean;
+  storage_backend?: string;
+  email_otp_configured?: boolean;
+  email_otp_provider?: string;
   mobile_otp_required?: boolean;
   mobile_otp_configured?: boolean;
   mobile_otp_provider?: string;
   ready: boolean;
-  missing_setup: string[];
+  missing_setup?: string[];
 }
 
 export interface ClientSessionResponse {

@@ -16,7 +16,7 @@ from typing import Any
 
 import httpx
 
-from .db import get_conn, get_setting, set_setting, utc_now
+from .db import get_conn, get_setting, log_system_error, set_setting, utc_now
 from .lead_scraper import is_safe_public_url
 from .outreach import _send_smtp_sync, get_outreach_config, normalize_phone_digits
 
@@ -54,14 +54,11 @@ def resolve_access_profile(
     stored_role: str | None = None,
     stored_access_level: str | None = None,
 ) -> tuple[str, str, list[str], bool]:
+    """Strict RBAC: ONLY owner emails (omthakkar076@gmail.com) get owner/admin access; all others get member access."""
     clean_email = str(email or "").strip().lower()
     if clean_email in get_owner_emails():
         return ("owner", "full_account", list(FULL_ACCOUNT_PERMISSIONS), True)
-    role_val = (stored_role or "client").strip().lower()
-    access_val = (stored_access_level or "workspace").strip().lower()
-    if role_val in ("owner", "admin") or access_val == "full_account":
-        return ("admin" if role_val != "owner" else "owner", "full_account", list(FULL_ACCOUNT_PERMISSIONS), role_val == "owner")
-    return ("client", "workspace", list(WORKSPACE_PERMISSIONS), False)
+    return ("member", "workspace", list(WORKSPACE_PERMISSIONS), False)
 
 
 class AuthFlowError(Exception):
@@ -266,8 +263,14 @@ def _resolve_otp_provider_config() -> dict[str, Any]:
     }
 
 
-def get_client_auth_status() -> dict[str, Any]:
+def get_client_auth_status(*, include_technical: bool = False) -> dict[str, Any]:
     cfg = _resolve_otp_provider_config()
+    ready = bool(cfg["email_provider"])
+    if not include_technical:
+        return {
+            "ready": ready,
+            "mobile_otp_required": False,
+        }
     missing: list[str] = []
     if not cfg["email_provider"]:
         missing.append("Email OTP provider (RESEND_API_KEY, SMTP_*, or AUTH_EMAIL_WEBHOOK_URL)")
@@ -279,7 +282,7 @@ def get_client_auth_status() -> dict[str, Any]:
         "mobile_otp_required": False,
         "mobile_otp_configured": bool(cfg["mobile_provider"]),
         "mobile_otp_provider": cfg["mobile_provider"] or "none",
-        "ready": bool(cfg["email_provider"]),
+        "ready": ready,
         "missing_setup": missing,
     }
 
@@ -433,11 +436,16 @@ async def request_signup_otps(
     cfg = _resolve_otp_provider_config()
     if not cfg["email_provider"]:
         missing = ["Email OTP (RESEND_API_KEY, SMTP_*, or AUTH_EMAIL_WEBHOOK_URL)"]
+        log_system_error(
+            "auth_signup",
+            "OTP_PROVIDERS_NOT_CONFIGURED",
+            f"Email OTP provider missing during signup request: {', '.join(missing)}",
+            clean_email,
+        )
         raise AuthFlowError(
             503,
             "OTP_PROVIDERS_NOT_CONFIGURED",
-            f"Cannot send verification OTP yet — configure: {', '.join(missing)}.",
-            detail={"missing": missing},
+            "Email verification is temporarily unavailable. Please contact the administrator.",
         )
 
     challenge_id = f"otp_{uuid.uuid4().hex[:14]}"
@@ -445,7 +453,15 @@ async def request_signup_otps(
     pw_hash = hash_password(password)
     email_otp_hash = _hash_otp(challenge_id, "email", email_otp)
 
-    email_channel = await _dispatch_email_otp(clean_email, clean_name, email_otp, cfg)
+    try:
+        email_channel = await _dispatch_email_otp(clean_email, clean_name, email_otp, cfg)
+    except AuthFlowError as exc:
+        log_system_error("auth_email_otp", exc.code, exc.message, clean_email)
+        raise AuthFlowError(
+            exc.status_code,
+            exc.code,
+            "Unable to deliver verification email right now. Please try again shortly.",
+        ) from exc
 
     now_s = int(time.time())
     with get_conn() as conn:
@@ -474,9 +490,9 @@ async def request_signup_otps(
         "challenge_id": challenge_id,
         "email": clean_email,
         "mobile": clean_mobile,
-        "email_sent_via": email_channel,
+        "email_sent_via": "Email",
         "expires_in_seconds": OTP_TTL_SECONDS,
-        "message": f"6-digit Email OTP sent to {clean_email} ({email_channel}).",
+        "message": f"6-digit verification code sent to {clean_email}.",
     }
 
 
@@ -598,18 +614,18 @@ def require_full_account_session(token: str | None) -> dict[str, Any]:
     user = verify_client_session_token(token)
     if not user:
         raise AuthFlowError(401, "AUTH_REQUIRED", "Please sign in first.")
-    if user.get("access_level") != "full_account" and user.get("role") not in ("owner", "admin"):
+    if not user.get("is_owner"):
         raise AuthFlowError(
             403,
             "OWNER_ACCESS_REQUIRED",
-            f"Full account-level access is restricted to the workspace owner ({PRIMARY_OWNER_EMAIL}) or granted admins.",
+            f"Admin settings and technical controls are restricted strictly to {PRIMARY_OWNER_EMAIL}.",
         )
     return user
 
 
 def list_client_accounts(acting_user: dict[str, Any]) -> list[dict[str, Any]]:
-    if acting_user.get("access_level") != "full_account" and acting_user.get("role") not in ("owner", "admin"):
-        raise AuthFlowError(403, "OWNER_ACCESS_REQUIRED", "Full account access required.")
+    if not acting_user.get("is_owner"):
+        raise AuthFlowError(403, "OWNER_ACCESS_REQUIRED", "Owner access required.")
     with get_conn() as conn:
         rows = conn.execute("SELECT * FROM client_users ORDER BY created_at DESC").fetchall()
     return [sanitize_public_user(dict(r)) for r in rows]
@@ -623,8 +639,8 @@ def update_client_account_access(
     access_level: str | None = None,
     is_active: bool | None = None,
 ) -> dict[str, Any]:
-    if acting_user.get("access_level") != "full_account" and acting_user.get("role") not in ("owner", "admin"):
-        raise AuthFlowError(403, "OWNER_ACCESS_REQUIRED", "Full account access required.")
+    if not acting_user.get("is_owner"):
+        raise AuthFlowError(403, "OWNER_ACCESS_REQUIRED", "Owner access required.")
 
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM client_users WHERE id = ?", (target_user_id,)).fetchone()
@@ -633,17 +649,11 @@ def update_client_account_access(
         cur = dict(row)
         target_email = normalize_email(cur["email"])
         if target_email in get_owner_emails():
-            # Owner account always keeps full account access & active state
             next_role, next_access, perms, _ = resolve_access_profile(target_email)
             next_active = 1
         else:
-            wanted_role = (role or cur.get("role") or "client").strip().lower()
-            if wanted_role not in ("client", "admin"):
-                wanted_role = "client"
-            wanted_access = (access_level or ("full_account" if wanted_role == "admin" else "workspace")).strip().lower()
-            if wanted_access not in ("workspace", "full_account"):
-                wanted_access = "full_account" if wanted_role == "admin" else "workspace"
-            next_role, next_access, perms, _ = resolve_access_profile(target_email, wanted_role, wanted_access)
+            # Strict rule: non-owner accounts always stay member / workspace
+            next_role, next_access, perms, _ = resolve_access_profile(target_email)
             next_active = cur.get("is_active", 1) if is_active is None else (1 if is_active else 0)
 
         conn.execute(
@@ -656,3 +666,118 @@ def update_client_account_access(
         )
         updated = conn.execute("SELECT * FROM client_users WHERE id = ?", (target_user_id,)).fetchone()
     return sanitize_public_user(dict(updated))
+
+
+DEFAULT_TASK_LIMITS: dict[str, int] = {
+    "lead_scrape_per_day": 10,
+    "max_leads_per_scrape": 50,
+    "research_per_day": 15,
+    "social_ai_per_day": 25,
+    "outreach_per_day": 10,
+    "ai_calls_per_day": 60,
+}
+
+
+def get_owner_control_limits() -> dict[str, int]:
+    raw = get_setting("owner_task_control_limits", "").strip()
+    out = dict(DEFAULT_TASK_LIMITS)
+    if raw:
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                for k, default_v in DEFAULT_TASK_LIMITS.items():
+                    if k in parsed:
+                        out[k] = max(0, min(10000, int(parsed[k])))
+        except Exception:
+            pass
+    return out
+
+
+def save_owner_control_limits(patch: dict[str, Any]) -> dict[str, int]:
+    cur = get_owner_control_limits()
+    for k in DEFAULT_TASK_LIMITS:
+        if k in patch and patch[k] is not None:
+            cur[k] = max(0, min(10000, int(patch[k])))
+    set_setting("owner_task_control_limits", json.dumps(cur))
+    return cur
+
+
+def _today_utc() -> str:
+    return utc_now()[:10]
+
+
+def get_user_daily_usage(user_id: str, is_owner: bool = False) -> dict[str, Any]:
+    day = _today_utc()
+    limits = get_owner_control_limits()
+    used = {"lead_scrape": 0, "research": 0, "social_ai": 0, "outreach": 0, "ai_calls": 0}
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT task_type, count FROM client_task_usage WHERE user_id = ? AND usage_date = ?",
+            (user_id, day),
+        ).fetchall()
+        for r in rows:
+            if r["task_type"] in used:
+                used[r["task_type"]] = int(r["count"] or 0)
+    return {
+        "date": day,
+        "is_owner": is_owner,
+        "limits": limits,
+        "used": used,
+    }
+
+
+def check_and_consume_task_limit(user: dict[str, Any] | None, task_type: str) -> None:
+    """Enforce owner-configured per-task daily API limits for non-owner members."""
+    if not user or user.get("is_owner"):
+        return
+    uid = str(user.get("id") or "")
+    if not uid:
+        return
+    limits = get_owner_control_limits()
+    limit_key_map = {
+        "lead_scrape": "lead_scrape_per_day",
+        "research": "research_per_day",
+        "social_ai": "social_ai_per_day",
+        "outreach": "outreach_per_day",
+        "ai_calls": "ai_calls_per_day",
+    }
+    limit_key = limit_key_map.get(task_type)
+    if not limit_key:
+        return
+    max_allowed = int(limits.get(limit_key, 0))
+    day = _today_utc()
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT count FROM client_task_usage WHERE user_id = ? AND usage_date = ? AND task_type = ?",
+            (uid, day, task_type),
+        ).fetchone()
+        cur_count = int(row["count"] or 0) if row else 0
+        if max_allowed <= 0 or cur_count >= max_allowed:
+            log_system_error(
+                "task_limit",
+                "TASK_LIMIT_REACHED",
+                f"Member reached daily limit for {task_type} ({cur_count}/{max_allowed})",
+                str(user.get("email") or ""),
+            )
+            raise AuthFlowError(
+                429,
+                "TASK_LIMIT_REACHED",
+                f"Daily limit reached for this task ({cur_count}/{max_allowed}). Please try again tomorrow.",
+            )
+        conn.execute(
+            """
+            INSERT INTO client_task_usage (user_id, usage_date, task_type, count, updated_at)
+            VALUES (?, ?, ?, 1, ?)
+            ON CONFLICT(user_id, usage_date, task_type) DO UPDATE SET count = count + 1, updated_at = excluded.updated_at
+            """,
+            (uid, day, task_type, utc_now()),
+        )
+
+
+def list_system_error_logs(limit: int = 50) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT id, source, code, message, user_email, created_at FROM system_error_logs ORDER BY created_at DESC LIMIT ?",
+            (max(1, min(100, limit)),),
+        ).fetchall()
+    return [dict(r) for r in rows]

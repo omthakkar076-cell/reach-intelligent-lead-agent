@@ -766,14 +766,31 @@ def test_owner_full_account_access_and_client_management(monkeypatch):
 
     def _cleanup():
         with get_conn() as conn:
+            rows = conn.execute("SELECT id FROM client_users WHERE email IN (?, ?)", (owner_email, client_email)).fetchall()
+            uids = [r["id"] for r in rows]
+            for uid in uids:
+                conn.execute("DELETE FROM lead_scrape_reports WHERE user_id = ?", (uid,))
+                conn.execute("DELETE FROM scraped_lead_history WHERE user_id = ?", (uid,))
+                conn.execute("DELETE FROM user_social_goals WHERE user_id = ?", (uid,))
+                conn.execute("DELETE FROM social_brands WHERE user_id = ?", (uid,))
+                conn.execute("DELETE FROM client_task_usage WHERE user_id = ?", (uid,))
             conn.execute("DELETE FROM client_users WHERE email IN (?, ?)", (owner_email, client_email))
             conn.execute("DELETE FROM client_otp_challenges WHERE email IN (?, ?)", (owner_email, client_email))
+            conn.execute("DELETE FROM system_error_logs WHERE user_email IN (?, ?)", (owner_email, client_email))
 
     _cleanup()
     try:
-        # Unauthenticated / standard client cannot manage client roster
+        # 1. Unauthenticated public auth status must NOT leak technical backend fields
+        with TestClient(app) as anon:
+            pub_st = anon.get("/api/auth/client/status").json()
+            assert "storage_backend" not in pub_st
+            assert "email_otp_provider" not in pub_st
+            assert pub_st["ready"] is True
+
+        # 2. Standard client signup gets strictly "member" access (never admin) and cannot view admin controls or technical endpoints
         with TestClient(app) as std_client:
             assert std_client.get("/api/auth/clients").status_code == 401
+            assert std_client.get("/api/admin/controls").status_code == 401
             r1 = std_client.post(
                 "/api/auth/signup/request-otp",
                 json={
@@ -785,19 +802,40 @@ def test_owner_full_account_access_and_client_management(monkeypatch):
                 },
             )
             assert r1.status_code == 200
+            assert r1.json()["email_sent_via"] == "Email"
             v1 = std_client.post(
                 "/api/auth/signup/verify-otp",
                 json={"challenge_id": r1.json()["challenge_id"], "email_otp": sent_otps["email"]},
             )
             assert v1.status_code == 200
             u1 = v1.json()["user"]
-            assert u1["role"] == "client"
+            assert u1["role"] == "member"
             assert u1["access_level"] == "workspace"
             assert u1["is_owner"] is False
             assert std_client.get("/api/auth/clients").status_code == 403
+            assert std_client.get("/api/admin/controls").status_code == 403
+            assert std_client.get("/api/channels").status_code == 403
             std_id = u1["id"]
 
-        # Owner account signs up -> full_account access -> can list & manage clients
+            # Member saves private brand & private lead report in their isolated profile
+            b_save = std_client.post(
+                "/api/social-ai/brands",
+                json={"brand_name": "SecretMemberBrand", "niche": "Fintech", "brand_overview": "Private member overview.", "activate": True},
+            )
+            assert b_save.status_code == 200
+            l_save = std_client.post(
+                "/api/leads/reports",
+                json={
+                    "id": f"leadrep_iso_{std_id[-6:]}",
+                    "title": "Secret Member Leads",
+                    "industry": "SaaS",
+                    "service_type": "SEO",
+                    "leads": [{"company_name": "SecretCo", "domain": "secretco.example.com", "heat_tier": "hot"}],
+                },
+            )
+            assert l_save.status_code == 200
+
+        # 3. Owner account signs up -> owner access + technical controls + complete profile isolation from Member
         with TestClient(app) as owner_client:
             r2 = owner_client.post(
                 "/api/auth/signup/request-otp",
@@ -820,29 +858,61 @@ def test_owner_full_account_access_and_client_management(monkeypatch):
             assert u2["access_level"] == "full_account"
             assert u2["is_owner"] is True
 
+            # Owner sees technical auth_status and admin controls
+            adm = owner_client.get("/api/admin/controls")
+            assert adm.status_code == 200
+            assert adm.json()["auth_status"]["storage_backend"] == "sqlite_local"
+
+            # Owner profile must NOT see Member's private leads or brands
+            owner_leads = owner_client.get("/api/leads/reports").json()["reports"]
+            assert all(rep["title"] != "Secret Member Leads" for rep in owner_leads)
+            owner_brands = owner_client.get("/api/social-ai/brands").json()["brands"]
+            assert all(b["brand_name"] != "SecretMemberBrand" for b in owner_brands)
+
             roster = owner_client.get("/api/auth/clients")
             assert roster.status_code == 200
             emails = {c["email"] for c in roster.json()["clients"]}
             assert client_email in emails
             assert owner_email in emails
 
-            # Promote standard client to full_account admin, then revert
+            # Even if PATCH attempts role=admin on a non-owner, backend enforces strict "member" role
             prom = owner_client.patch(
                 f"/api/auth/clients/{std_id}",
                 json={"role": "admin", "access_level": "full_account"},
             )
             assert prom.status_code == 200
-            assert prom.json()["client"]["access_level"] == "full_account"
-            assert prom.json()["client"]["role"] == "admin"
+            assert prom.json()["client"]["role"] == "member"
+            assert prom.json()["client"]["access_level"] == "workspace"
+
+            # Owner sets strict per-task limit: ai_calls_per_day = 1
+            prev_limits = adm.json()["limits"]
+            lim_upd = owner_client.put("/api/admin/controls", json={"limits": {"ai_calls_per_day": 1}})
+            assert lim_upd.status_code == 200
+            assert lim_upd.json()["limits"]["ai_calls_per_day"] == 1
 
             # Owner account remains protected against deactivation/demotion
             prot = owner_client.patch(
                 f"/api/auth/clients/{u2['id']}",
-                json={"role": "client", "access_level": "workspace", "is_active": False},
+                json={"role": "member", "access_level": "workspace", "is_active": False},
             )
             assert prot.status_code == 200
             assert prot.json()["client"]["role"] == "owner"
             assert prot.json()["client"]["access_level"] == "full_account"
             assert prot.json()["client"]["is_active"] is True
+
+        # 4. Member hits ai_calls_per_day limit on 2nd pitch call (429), and Owner sees it in error_logs
+        with TestClient(app) as std_client2:
+            lp = std_client2.post("/api/auth/login", json={"email": client_email, "password": "ClientPassword!12"})
+            assert lp.status_code == 200
+            p1 = std_client2.post("/api/leads/pitch", json={"lead": {"company_name": "Demo"}, "service_type": "SEO"})
+            assert p1.status_code == 200
+            p2 = std_client2.post("/api/leads/pitch", json={"lead": {"company_name": "Demo"}, "service_type": "SEO"})
+            assert p2.status_code == 429
+
+        with TestClient(app) as owner_client2:
+            owner_client2.post("/api/auth/login", json={"email": owner_email, "password": "OwnerPassword!99"})
+            adm2 = owner_client2.get("/api/admin/controls").json()
+            assert any(e["code"] == "TASK_LIMIT_REACHED" for e in adm2["error_logs"])
+            owner_client2.put("/api/admin/controls", json={"limits": prev_limits})
     finally:
         _cleanup()

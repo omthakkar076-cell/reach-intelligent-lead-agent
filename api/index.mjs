@@ -1210,20 +1210,23 @@ function maskKey(val) {
   return `${val.slice(0, 3)}${"•".repeat(8)}${val.slice(-4)}`;
 }
 
-function resolveAiConfig(req, body = {}) {
+function resolveAiConfig(req, body = {}, ownerOverride = null, allowClientHeaders = true) {
   let headerCfg = {};
-  const rawHeader = req.headers.get("x-ai-config");
-  if (rawHeader) {
-    try {
-      headerCfg = JSON.parse(rawHeader);
-    } catch {
-      headerCfg = {};
+  if (allowClientHeaders) {
+    const rawHeader = req.headers.get("x-ai-config");
+    if (rawHeader) {
+      try {
+        headerCfg = JSON.parse(rawHeader);
+      } catch {
+        headerCfg = {};
+      }
     }
   }
-  const inline = body?.ai_config || {};
-  const merged = { ...headerCfg, ...inline };
+  const inline = allowClientHeaders ? body?.ai_config || {} : {};
+  const srv = ownerOverride && typeof ownerOverride === "object" ? ownerOverride : {};
+  const merged = { ...srv, ...headerCfg, ...inline };
 
-  const provider = (merged.provider || process.env.REACH_AI_PROVIDER || "gemini").trim();
+  const provider = (merged.provider || merged.ai_provider || process.env.REACH_AI_PROVIDER || "gemini").trim();
   const geminiKey = (merged.gemini_api_key || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim();
   const geminiModel = (merged.gemini_model || process.env.GEMINI_MODEL || "gemini-2.5-flash").trim();
   const anthropicKey = (merged.anthropic_api_key || process.env.ANTHROPIC_API_KEY || "").trim();
@@ -1868,7 +1871,7 @@ function getCloudOwnerEmails() {
   return set;
 }
 
-function resolveCloudAccessProfile(email, storedRole, storedAccessLevel) {
+function resolveCloudAccessProfile(email) {
   const clean = String(email || "").trim().toLowerCase();
   if (getCloudOwnerEmails().has(clean)) {
     return {
@@ -1878,22 +1881,142 @@ function resolveCloudAccessProfile(email, storedRole, storedAccessLevel) {
       is_owner: true,
     };
   }
-  const r = String(storedRole || "client").trim().toLowerCase();
-  const a = String(storedAccessLevel || "workspace").trim().toLowerCase();
-  if (r === "owner" || r === "admin" || a === "full_account") {
-    return {
-      role: r === "owner" ? "owner" : "admin",
-      access_level: "full_account",
-      permissions: [...FULL_ACCOUNT_PERMISSIONS],
-      is_owner: r === "owner",
-    };
-  }
   return {
-    role: "client",
+    role: "member",
     access_level: "workspace",
     permissions: [...WORKSPACE_PERMISSIONS],
     is_owner: false,
   };
+}
+
+const DEFAULT_CLOUD_TASK_LIMITS = {
+  lead_scrape_per_day: 10,
+  max_leads_per_scrape: 50,
+  research_per_day: 15,
+  social_ai_per_day: 25,
+  outreach_per_day: 10,
+  ai_calls_per_day: 60,
+};
+
+function sanitizeTaskLimits(raw = {}) {
+  const out = { ...DEFAULT_CLOUD_TASK_LIMITS };
+  for (const [k, defV] of Object.entries(DEFAULT_CLOUD_TASK_LIMITS)) {
+    if (raw && raw[k] !== undefined && raw[k] !== null && raw[k] !== "") {
+      const num = Number(raw[k]);
+      if (Number.isFinite(num)) out[k] = Math.max(0, Math.min(10000, Math.floor(num)));
+    } else {
+      out[k] = defV;
+    }
+  }
+  return out;
+}
+
+async function cloudReadAdminDoc(env, keyPath, fallback) {
+  try {
+    if (env.storageBackend === "vercel_private_blob") {
+      const res = await blobReadJson(env, keyPath);
+      return res || fallback;
+    }
+    if (env.storageBackend === "upstash_kv") {
+      const raw = await upstashCmd(env, ["GET", `reach:${keyPath}`]);
+      return raw ? JSON.parse(raw) : fallback;
+    }
+  } catch {}
+  return fallback;
+}
+
+async function cloudWriteAdminDoc(env, keyPath, data) {
+  if (env.storageBackend === "vercel_private_blob") {
+    await blobWriteJson(env, keyPath, data, true);
+    return;
+  }
+  if (env.storageBackend === "upstash_kv") {
+    await upstashCmd(env, ["SET", `reach:${keyPath}`, JSON.stringify(data)]);
+  }
+}
+
+async function loadCloudOwnerControls(env) {
+  const doc = await cloudReadAdminDoc(env, "reach-auth/admin/control-config.json", {});
+  return {
+    limits: sanitizeTaskLimits(doc?.limits || {}),
+    global_ai: doc?.global_ai && typeof doc.global_ai === "object" ? doc.global_ai : {},
+    global_outreach: doc?.global_outreach && typeof doc.global_outreach === "object" ? doc.global_outreach : {},
+  };
+}
+
+async function logCloudSystemError(env, source, code, message, userEmail = "") {
+  try {
+    if (!env.storageConfigured) return;
+    const logs = await cloudReadAdminDoc(env, "reach-auth/admin/error-logs.json", []);
+    const arr = Array.isArray(logs) ? logs : [];
+    arr.unshift({
+      id: `err_${crypto.randomBytes(5).toString("hex")}`,
+      source: String(source || "api").slice(0, 64),
+      code: String(code || "ERROR").slice(0, 64),
+      message: String(message || "").slice(0, 600),
+      user_email: String(userEmail || "").slice(0, 200),
+      created_at: nowIso(),
+    });
+    await cloudWriteAdminDoc(env, "reach-auth/admin/error-logs.json", arr.slice(0, 50));
+  } catch {}
+}
+
+async function getCloudUserUsage(env, userId, isOwner, limitsOverride = null) {
+  const day = nowIso().slice(0, 10);
+  const limits = limitsOverride || (await loadCloudOwnerControls(env)).limits;
+  const blank = { lead_scrape: 0, research: 0, social_ai: 0, outreach: 0, ai_calls: 0 };
+  if (!userId || !env.storageConfigured) return { date: day, is_owner: Boolean(isOwner), limits, used: blank };
+  const usageDoc = await cloudReadAdminDoc(env, `reach-data/${userId}/usage-${day}.json`, blank);
+  const used = { ...blank, ...(usageDoc && typeof usageDoc === "object" ? usageDoc : {}) };
+  return { date: day, is_owner: Boolean(isOwner), limits, used };
+}
+
+async function checkAndConsumeCloudTaskLimit(env, user, taskType, limits) {
+  if (!user || user.is_owner) return null;
+  const keyMap = {
+    lead_scrape: "lead_scrape_per_day",
+    research: "research_per_day",
+    social_ai: "social_ai_per_day",
+    outreach: "outreach_per_day",
+    ai_calls: "ai_calls_per_day",
+  };
+  const limitKey = keyMap[taskType];
+  if (!limitKey) return null;
+  const maxAllowed = Number(limits?.[limitKey] ?? DEFAULT_CLOUD_TASK_LIMITS[limitKey]);
+  const day = nowIso().slice(0, 10);
+  const pathKey = `reach-data/${user.id}/usage-${day}.json`;
+  const blank = { lead_scrape: 0, research: 0, social_ai: 0, outreach: 0, ai_calls: 0 };
+  const curDoc = { ...blank, ...(await cloudReadAdminDoc(env, pathKey, blank)) };
+  const curCount = Number(curDoc[taskType] || 0);
+  if (maxAllowed <= 0 || curCount >= maxAllowed) {
+    await logCloudSystemError(env, "task_limit", "TASK_LIMIT_REACHED", `Member reached daily limit for ${taskType} (${curCount}/${maxAllowed})`, user.email);
+    return {
+      status: 429,
+      code: "TASK_LIMIT_REACHED",
+      detail: `Daily limit reached for this task (${curCount}/${maxAllowed}). Please try again tomorrow.`,
+    };
+  }
+  curDoc[taskType] = curCount + 1;
+  await cloudWriteAdminDoc(env, pathKey, curDoc).catch(() => {});
+  return null;
+}
+
+async function loadCloudUserWorkspace(env, userId) {
+  if (!userId || !env.storageConfigured) return null;
+  return await cloudReadAdminDoc(env, `reach-data/${userId}/workspace.json`, null);
+}
+
+async function saveCloudUserWorkspace(env, userId, payload) {
+  if (!userId || !env.storageConfigured) return;
+  const safeDoc = {
+    bundles: Array.isArray(payload?.bundles) ? payload.bundles.slice(0, 50) : [],
+    lead_reports: Array.isArray(payload?.lead_reports) ? payload.lead_reports.slice(0, 60) : [],
+    excluded_domains: Array.isArray(payload?.excluded_domains) ? payload.excluded_domains.slice(0, 5000) : [],
+    excluded_companies: Array.isArray(payload?.excluded_companies) ? payload.excluded_companies.slice(0, 5000) : [],
+    social: payload?.social && typeof payload.social === "object" ? payload.social : null,
+    updated_at: nowIso(),
+  };
+  await cloudWriteAdminDoc(env, `reach-data/${userId}/workspace.json`, safeDoc);
 }
 
 function getCloudAuthEnv() {
@@ -1992,7 +2115,14 @@ function getCloudAuthEnv() {
   };
 }
 
-function buildPublicClientAuthStatus(env) {
+function buildPublicClientAuthStatus(env, includeTechnical = false) {
+  const ready = Boolean(env.storageConfigured && env.emailOtpConfigured);
+  if (!includeTechnical) {
+    return {
+      ready,
+      mobile_otp_required: false,
+    };
+  }
   const missing = [];
   if (!env.storageConfigured) missing.push("Permanent Cloud DB (BLOB_READ_WRITE_TOKEN, UPSTASH_REDIS_REST_*, or SUPABASE_*)");
   if (!env.emailOtpConfigured) missing.push("Email OTP (RESEND_API_KEY, SMTP_HOST + SMTP_USER + SMTP_PASSWORD, or AUTH_EMAIL_WEBHOOK_URL)");
@@ -2004,7 +2134,7 @@ function buildPublicClientAuthStatus(env) {
     mobile_otp_required: false,
     mobile_otp_configured: env.mobileOtpConfigured,
     mobile_otp_provider: env.mobileProvider || "none",
-    ready: Boolean(env.storageConfigured && env.emailOtpConfigured),
+    ready,
     missing_setup: missing,
   };
 }
@@ -2253,9 +2383,7 @@ async function cloudUpdateUserAccess(env, targetId, patch) {
     nextPerms = resolved.permissions;
     nextActive = true;
   } else {
-    const wantedRole = String(patch.role || full.role || "client").toLowerCase() === "admin" ? "admin" : "client";
-    const wantedAccess = String(patch.access_level || (wantedRole === "admin" ? "full_account" : "workspace")).toLowerCase() === "full_account" ? "full_account" : "workspace";
-    const resolved = resolveCloudAccessProfile(full.email, wantedRole, wantedAccess);
+    const resolved = resolveCloudAccessProfile(full.email);
     nextRole = resolved.role;
     nextAccess = resolved.access_level;
     nextPerms = resolved.permissions;
@@ -2438,32 +2566,59 @@ async function dispatchCloudMobileOtp(env, mobile, name, otpCode) {
 
 export async function GET(request) {
   const { url, path } = resolvePath(request);
-  const cfg = resolveAiConfig(request);
-  const oCfg = resolveOutreachConfig(request);
   const metaCfg = getMetaOAuthConfig(request, url);
   const cookies = parseCookies(request);
   const igSession = decryptSessionCookie(metaCfg.stateSecret, cookies[IG_SESSION_COOKIE]);
   const authEnv = getCloudAuthEnv();
+  const actingUser = await verifyClientSessionFromCookies(authEnv, cookies);
+  const ownerControls = await loadCloudOwnerControls(authEnv);
+  const isOwner = Boolean(actingUser?.is_owner);
+  const cfg = resolveAiConfig(request, {}, ownerControls.global_ai, !actingUser || isOwner);
+  const oCfg = !actingUser || isOwner ? resolveOutreachConfig(request, ownerControls.global_outreach) : { email_mode: "none", whatsapp_mode: "none" };
 
   if (path === "/api/auth/client/status") {
-    return json(buildPublicClientAuthStatus(authEnv));
+    return json(buildPublicClientAuthStatus(authEnv, isOwner));
   }
 
   if (path === "/api/auth/session") {
-    const user = await verifyClientSessionFromCookies(authEnv, cookies);
-    return json({ authenticated: Boolean(user), user, auth_status: buildPublicClientAuthStatus(authEnv) });
+    return json({ authenticated: Boolean(actingUser), user: actingUser, auth_status: buildPublicClientAuthStatus(authEnv, isOwner) });
+  }
+
+  if (path === "/api/usage/me") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    return json(await getCloudUserUsage(authEnv, actingUser.id, isOwner, ownerControls.limits));
+  }
+
+  if (path === "/api/workspace/state") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    const ws = await loadCloudUserWorkspace(authEnv, actingUser.id);
+    return json({ workspace: ws });
+  }
+
+  if (path === "/api/admin/controls") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    if (!isOwner) {
+      return json({ detail: `Admin settings are restricted strictly to ${PRIMARY_OWNER_EMAIL}.`, code: "OWNER_ACCESS_REQUIRED" }, 403);
+    }
+    const errorLogs = await cloudReadAdminDoc(authEnv, "reach-auth/admin/error-logs.json", []);
+    return json({
+      limits: ownerControls.limits,
+      auth_status: buildPublicClientAuthStatus(authEnv, true),
+      ai: publicAiStatus(cfg),
+      outreach: buildOutreachPublicStatus(oCfg),
+      error_logs: Array.isArray(errorLogs) ? errorLogs : [],
+    });
   }
 
   if (path === "/api/auth/clients") {
     if (!authEnv.storageConfigured) {
       return json({ detail: "Cloud DB not configured.", code: "CLOUD_DB_NOT_CONFIGURED" }, 503);
     }
-    const acting = await verifyClientSessionFromCookies(authEnv, cookies);
-    if (!acting) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
-    if (acting.access_level !== "full_account" && acting.role !== "owner" && acting.role !== "admin") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    if (!isOwner) {
       return json(
         {
-          detail: `Full account-level access is restricted to the workspace owner (${PRIMARY_OWNER_EMAIL}) or granted admins.`,
+          detail: `Admin settings and client roster are restricted strictly to ${PRIMARY_OWNER_EMAIL}.`,
           code: "OWNER_ACCESS_REQUIRED",
         },
         403
@@ -2810,6 +2965,24 @@ export async function GET(request) {
   }
 
   if (path === "/api/overview") {
+    if (actingUser && !isOwner) {
+      return json({
+        runtime: "vercel-cloud",
+        metrics: {
+          total_tasks: 0,
+          completed_tasks: 0,
+          failed_tasks: 0,
+          connected_channels: 0,
+          available_channels: 0,
+          login_required_channels: 0,
+          partial_channels: 0,
+        },
+        channels: [],
+        recent_tasks: [],
+        recent_reports: [],
+        ai_status: { configured: publicAiStatus(cfg).configured, provider: "managed" },
+      });
+    }
     const channels = [...buildCloudChannelsSnapshot(), ...buildOutreachCloudCards(oCfg)];
     return json({
       runtime: "vercel-cloud",
@@ -2830,6 +3003,7 @@ export async function GET(request) {
   }
 
   if (path === "/api/channels") {
+    if (actingUser && !isOwner) return json({ detail: "Channel connections are restricted to the account owner.", code: "OWNER_ACCESS_REQUIRED" }, 403);
     return json({
       runtime: "vercel-cloud",
       agent_reach_bin: null,
@@ -2847,6 +3021,9 @@ export async function GET(request) {
   }
 
   if (path === "/api/settings") {
+    if (actingUser && !isOwner) {
+      return json({ theme: "dark", default_max_results: 5, restricted: true });
+    }
     return json({
       runtime: "vercel-cloud",
       ai: publicAiStatus(cfg),
@@ -2991,8 +3168,12 @@ export async function POST(request) {
   }
 
   const body = await request.json().catch(() => ({}));
-  const cfg = resolveAiConfig(request, body);
   const authEnv = getCloudAuthEnv();
+  const cookies = parseCookies(request);
+  const actingUser = await verifyClientSessionFromCookies(authEnv, cookies);
+  const isOwner = Boolean(actingUser?.is_owner);
+  const ownerControls = await loadCloudOwnerControls(authEnv);
+  const cfg = resolveAiConfig(request, body, ownerControls.global_ai, !actingUser || isOwner);
 
   if (path === "/api/auth/logout") {
     const clr = serializeCookie(CLIENT_SESSION_COOKIE, "", {
@@ -3013,11 +3194,11 @@ export async function POST(request) {
     const password = String(body.password || "");
     if (!email || !password) return json({ detail: "Please enter both Email ID and Password.", code: "MISSING_CREDENTIALS" }, 400);
     if (!authEnv.storageConfigured) {
+      await logCloudSystemError(authEnv, "auth_login", "CLOUD_DB_NOT_CONFIGURED", "Cloud storage missing on login attempt", email);
       return json(
         {
-          detail: "Permanent Cloud Database is not configured on Vercel yet. Link Upstash Redis / Vercel KV or Supabase in Vercel Project Settings.",
+          detail: "Sign in is temporarily unavailable. Please try again shortly.",
           code: "CLOUD_DB_NOT_CONFIGURED",
-          missing_setup: buildPublicClientAuthStatus(authEnv).missing_setup,
         },
         503
       );
@@ -3066,13 +3247,13 @@ export async function POST(request) {
     if (!CLIENT_EMAIL_RE.test(email)) return json({ detail: "Please enter a valid email address.", code: "INVALID_EMAIL" }, 400);
     if (password.length < 8) return json({ detail: "Password must be at least 8 characters long.", code: "WEAK_PASSWORD" }, 400);
 
-    const status = buildPublicClientAuthStatus(authEnv);
+    const status = buildPublicClientAuthStatus(authEnv, true);
     if (!status.ready) {
+      await logCloudSystemError(authEnv, "auth_signup", "OTP_PROVIDERS_NOT_CONFIGURED", `Missing setup: ${status.missing_setup.join("; ")}`, email);
       return json(
         {
-          detail: `Signup verification requires backend configuration: ${status.missing_setup.join("; ")}`,
+          detail: "Email verification is temporarily unavailable. Please contact the administrator.",
           code: "OTP_PROVIDERS_NOT_CONFIGURED",
-          missing_setup: status.missing_setup,
         },
         503
       );
@@ -3086,7 +3267,7 @@ export async function POST(request) {
     const challengeId = `otp_${crypto.randomBytes(7).toString("hex")}`;
     const emailOtp = String(crypto.randomInt(100000, 1000000));
     try {
-      const emailVia = await dispatchCloudEmailOtp(authEnv, email, name, emailOtp);
+      await dispatchCloudEmailOtp(authEnv, email, name, emailOtp);
       await cloudSaveOtpChallenge(authEnv, {
         id: challengeId,
         email,
@@ -3107,12 +3288,13 @@ export async function POST(request) {
         challenge_id: challengeId,
         email,
         mobile,
-        email_sent_via: emailVia,
+        email_sent_via: "Email",
         expires_in_seconds: CLIENT_OTP_TTL_S,
-        message: `6-digit Email OTP sent to ${email} (${emailVia}).`,
+        message: `6-digit verification code sent to ${email}.`,
       });
     } catch (e) {
-      return json({ detail: String(e.message || "Failed to send verification Email OTP."), code: "OTP_DELIVERY_FAILED" }, 502);
+      await logCloudSystemError(authEnv, "auth_email_otp", "OTP_DELIVERY_FAILED", String(e?.message || e), email);
+      return json({ detail: "Unable to send verification email right now. Please try again shortly.", code: "OTP_DELIVERY_FAILED" }, 502);
     }
   }
 
@@ -3187,6 +3369,7 @@ export async function POST(request) {
   }
 
   if (path === "/api/channels/diagnostics") {
+    if (actingUser && !isOwner) return json({ detail: "Admin access required.", code: "OWNER_ACCESS_REQUIRED" }, 403);
     const oCfg = resolveOutreachConfig(request, body);
     const channels = [...buildCloudChannelsSnapshot(), ...buildOutreachCloudCards(oCfg)];
     return json({
@@ -3205,6 +3388,7 @@ export async function POST(request) {
 
   const testMatch = /^\/api\/channels\/([^/]+)\/test$/.exec(path);
   if (testMatch) {
+    if (actingUser && !isOwner) return json({ detail: "Admin access required.", code: "OWNER_ACCESS_REQUIRED" }, 403);
     const ch = decodeURIComponent(testMatch[1]);
     const oCfg = resolveOutreachConfig(request, body);
     const started = Date.now();
@@ -3367,6 +3551,7 @@ export async function POST(request) {
   }
 
   if (path === "/api/settings/test-ai") {
+    if (actingUser && !isOwner) return json({ detail: "Admin access required.", code: "OWNER_ACCESS_REQUIRED" }, 403);
     const status = publicAiStatus(cfg);
     if (!status.configured) {
       return json({
@@ -3408,6 +3593,8 @@ export async function POST(request) {
   }
 
   if (path === "/api/research") {
+    const limErr = await checkAndConsumeCloudTaskLimit(authEnv, actingUser, "research", ownerControls.limits);
+    if (limErr) return json({ detail: limErr.detail, code: limErr.code }, limErr.status);
     const query = String(body.query || "").trim();
     if (!query) return json({ detail: "Query is required" }, 400);
     const mode = body.mode || "general";
@@ -3555,6 +3742,8 @@ export async function POST(request) {
   }
 
   if (path === "/api/assistant/chat") {
+    const limErr = await checkAndConsumeCloudTaskLimit(authEnv, actingUser, "ai_calls", ownerControls.limits);
+    if (limErr) return json({ detail: limErr.detail, code: limErr.code }, limErr.status);
     const question = String(body.question || "").trim();
     const bundle = body.bundle || {};
     const items = bundle.items || [];
@@ -3579,6 +3768,8 @@ export async function POST(request) {
   }
 
   if (path === "/api/leads/discover" || path === "/api/leads/scrape") {
+    const limErr = await checkAndConsumeCloudTaskLimit(authEnv, actingUser, "lead_scrape", ownerControls.limits);
+    if (limErr) return json({ detail: limErr.detail, code: limErr.code }, limErr.status);
     const isDiscoverOnly = path === "/api/leads/discover";
     const industry = String(body.industry || "").trim();
     const serviceType = String(body.service_type || "").trim();
@@ -3592,7 +3783,8 @@ export async function POST(request) {
       for (const s of ["instagram", "directories"]) if (!sources.includes(s)) sources.push(s);
     }
     const engine = body.engine || "auto";
-    const maxResults = Math.max(3, Math.min(100, Number(body.max_results || 25)));
+    const ownerMaxLeads = actingUser && !isOwner ? Math.max(1, Number(ownerControls.limits?.max_leads_per_scrape || 50)) : 100;
+    const maxResults = Math.max(3, Math.min(ownerMaxLeads, Number(body.max_results || 25)));
 
     const queriesExecuted = [];
     const notes = [];
@@ -3791,13 +3983,15 @@ export async function POST(request) {
   }
 
   if (path === "/api/outreach/trigger") {
+    const limErr = await checkAndConsumeCloudTaskLimit(authEnv, actingUser, "outreach", ownerControls.limits);
+    if (limErr) return json({ detail: limErr.detail, code: limErr.code }, limErr.status);
     const leads = Array.isArray(body.leads) ? body.leads.slice(0, 100) : [];
     const channels = Array.isArray(body.channels) ? body.channels : [];
     const serviceType = String(body.service_type || "Digital Marketing").trim();
     const subjectTpl = String(body.email_subject || "Quick {{service_type}} audit for {{company_name}}");
     const bodyTpl = String(body.email_body || "");
     const waTpl = String(body.whatsapp_message || "");
-    const oCfg = resolveOutreachConfig(request, body);
+    const oCfg = !actingUser || isOwner ? resolveOutreachConfig(request, { ...ownerControls.global_outreach, ...body }) : { email_mode: "none", whatsapp_mode: "none" };
 
     const out = { triggered_at: nowIso(), total_selected: leads.length, channels: {} };
 
@@ -3969,6 +4163,8 @@ export async function POST(request) {
   }
 
   if (path === "/api/leads/pitch") {
+    const limErr = await checkAndConsumeCloudTaskLimit(authEnv, actingUser, "ai_calls", ownerControls.limits);
+    if (limErr) return json({ detail: limErr.detail, code: limErr.code }, limErr.status);
     const lead = body.lead || {};
     const serviceType = String(body.service_type || "Digital Marketing").trim();
     const company = lead.company_name || lead.domain || "there";
@@ -3995,6 +4191,8 @@ export async function POST(request) {
   }
 
   if (path === "/api/social-ai/discover-leaders") {
+    const limErr = await checkAndConsumeCloudTaskLimit(authEnv, actingUser, "social_ai", ownerControls.limits);
+    if (limErr) return json({ detail: limErr.detail, code: limErr.code }, limErr.status);
     const niche = String(body.niche || "AI & Digital Marketing").trim();
     const platform = String(body.platform || "instagram").toLowerCase();
     const domMap = {
@@ -4045,6 +4243,8 @@ export async function POST(request) {
   }
 
   if (path === "/api/social-ai/analyze") {
+    const limErr = await checkAndConsumeCloudTaskLimit(authEnv, actingUser, "social_ai", ownerControls.limits);
+    if (limErr) return json({ detail: limErr.detail, code: limErr.code }, limErr.status);
     const niche = String(body.niche || "AI & Digital Marketing").trim();
     const goals = body.goals || {};
     const profiles = Array.isArray(body.profiles) ? body.profiles.slice(0, 20) : [];
@@ -4128,6 +4328,8 @@ export async function POST(request) {
   }
 
   if (path === "/api/social-ai/brands/analyze") {
+    const limErr = await checkAndConsumeCloudTaskLimit(authEnv, actingUser, "social_ai", ownerControls.limits);
+    if (limErr) return json({ detail: limErr.detail, code: limErr.code }, limErr.status);
     const goals = body.goals || {};
     const overview = clamp200Words(body.brand_overview ?? goals.brand_overview ?? "");
     const brandName = goals.brand_name || body.brand_name || "My Brand";
@@ -4199,6 +4401,8 @@ export async function POST(request) {
   }
 
   if (path === "/api/social-ai/trends/scan") {
+    const limErr = await checkAndConsumeCloudTaskLimit(authEnv, actingUser, "social_ai", ownerControls.limits);
+    if (limErr) return json({ detail: limErr.detail, code: limErr.code }, limErr.status);
     const niche = String(body.niche || "AI Automation & Digital Growth").trim();
     const goals = body.goals || {};
     const brandName = goals.brand_name || "My Brand";
@@ -4285,6 +4489,8 @@ export async function POST(request) {
   }
 
   if (path === "/api/social-ai/creatives/generate") {
+    const limErr = await checkAndConsumeCloudTaskLimit(authEnv, actingUser, "social_ai", ownerControls.limits);
+    if (limErr) return json({ detail: limErr.detail, code: limErr.code }, limErr.status);
     const platform = String(body.platform || "linkedin").toLowerCase();
     const formatType = String(body.format_type || "carousel").toLowerCase();
     const topicOverride = String(body.topic_override || "").trim();
@@ -4613,9 +4819,70 @@ export async function POST(request) {
 
 export async function PUT(request) {
   const { url, path } = resolvePath(request);
-  if (path === "/api/settings") {
+  const authEnv = getCloudAuthEnv();
+  const cookies = parseCookies(request);
+  const actingUser = await verifyClientSessionFromCookies(authEnv, cookies);
+  const isOwner = Boolean(actingUser?.is_owner);
+
+  if (path === "/api/workspace/state") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
     const body = await request.json().catch(() => ({}));
-    const cfg = resolveAiConfig(request, body);
+    await saveCloudUserWorkspace(authEnv, actingUser.id, body);
+    return json({ ok: true, user_id: actingUser.id });
+  }
+
+  if (path === "/api/admin/controls") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    if (!isOwner) return json({ detail: `Admin settings are restricted strictly to ${PRIMARY_OWNER_EMAIL}.`, code: "OWNER_ACCESS_REQUIRED" }, 403);
+    const body = await request.json().catch(() => ({}));
+    const cur = await loadCloudOwnerControls(authEnv);
+    const nextLimits = sanitizeTaskLimits(body?.limits || body || cur.limits);
+    const nextGlobalAi = { ...cur.global_ai };
+    if (body?.global_ai && typeof body.global_ai === "object") {
+      for (const k of ["provider", "gemini_api_key", "gemini_model", "anthropic_api_key", "anthropic_model", "openai_api_key", "openai_base_url", "openai_model"]) {
+        const v = body.global_ai[k];
+        if (typeof v === "string" && v.trim() && !v.includes("•")) nextGlobalAi[k] = v.trim();
+      }
+    }
+    await cloudWriteAdminDoc(authEnv, "reach-auth/admin/control-config.json", {
+      limits: nextLimits,
+      global_ai: nextGlobalAi,
+      global_outreach: cur.global_outreach,
+      updated_at: nowIso(),
+    });
+    return json({ limits: nextLimits, ai: publicAiStatus(resolveAiConfig(request, {}, nextGlobalAi, true)) });
+  }
+
+  if (path === "/api/settings") {
+    if (actingUser && !isOwner) {
+      const body = await request.json().catch(() => ({}));
+      return json({ theme: body.theme || "dark", default_max_results: 5, restricted: true });
+    }
+    const body = await request.json().catch(() => ({}));
+    const cur = await loadCloudOwnerControls(authEnv);
+    const nextGlobalAi = { ...cur.global_ai };
+    for (const [bk, ak] of [
+      ["ai_provider", "provider"],
+      ["gemini_api_key", "gemini_api_key"],
+      ["gemini_model", "gemini_model"],
+      ["anthropic_api_key", "anthropic_api_key"],
+      ["anthropic_model", "anthropic_model"],
+      ["openai_api_key", "openai_api_key"],
+      ["openai_base_url", "openai_base_url"],
+      ["openai_model", "openai_model"],
+    ]) {
+      const val = body?.[bk];
+      if (typeof val === "string" && val.trim() && !val.includes("•")) nextGlobalAi[ak] = val.trim();
+    }
+    if (authEnv.storageConfigured) {
+      await cloudWriteAdminDoc(authEnv, "reach-auth/admin/control-config.json", {
+        limits: cur.limits,
+        global_ai: nextGlobalAi,
+        global_outreach: cur.global_outreach,
+        updated_at: nowIso(),
+      }).catch(() => {});
+    }
+    const cfg = resolveAiConfig(request, body, nextGlobalAi, true);
     return json({
       runtime: "vercel-cloud",
       ai: publicAiStatus(cfg),
@@ -4642,8 +4909,8 @@ export async function PATCH(request) {
     }
     const acting = await verifyClientSessionFromCookies(authEnv, cookies);
     if (!acting) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
-    if (acting.access_level !== "full_account" && acting.role !== "owner" && acting.role !== "admin") {
-      return json({ detail: "Full account access required.", code: "OWNER_ACCESS_REQUIRED" }, 403);
+    if (!acting.is_owner) {
+      return json({ detail: `Admin access is restricted strictly to ${PRIMARY_OWNER_EMAIL}.`, code: "OWNER_ACCESS_REQUIRED" }, 403);
     }
     const targetId = decodeURIComponent(mClient[1]);
     const updated = await cloudUpdateUserAccess(authEnv, targetId, {

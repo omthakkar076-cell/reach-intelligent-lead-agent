@@ -15,7 +15,7 @@ import httpx
 
 from .ai_provider import generate_text, get_ai_config, mask_secret
 from .creative_renderer import render_carousel_deck_html, render_motion_video_html
-from .db import get_conn, json_dumps, utc_now
+from .db import get_active_user_id, get_conn, json_dumps, utc_now
 from .lead_scraper import USER_AGENT, _clean_text, _extract_meta, _search_duckduckgo, _search_exa, is_safe_public_url
 
 PEAK_POST_WINDOWS: dict[str, list[tuple[int, int, str]]] = {
@@ -100,22 +100,30 @@ def _parse_json_safe(raw: str, fallback: Any) -> Any:
         return fallback
 
 
-def _sync_active_brand_row(conn: Any, goals_dict: dict[str, Any]) -> None:
-    bid = str(goals_dict.get("active_brand_id") or "brand_default").strip() or "brand_default"
+def _default_brand_id(uid: str) -> str:
+    return "brand_default" if uid == "legacy_local" else f"brand_default_{uid}"
+
+
+def _sync_active_brand_row(conn: Any, goals_dict: dict[str, Any], uid: str | None = None) -> None:
+    user_id = uid or get_active_user_id()
+    bid = str(goals_dict.get("active_brand_id") or _default_brand_id(user_id)).strip() or _default_brand_id(user_id)
+    if user_id != "legacy_local" and bid == "brand_default":
+        bid = _default_brand_id(user_id)
     now = utc_now()
     conn.execute(
         """
         INSERT OR REPLACE INTO social_brands (
-            id, brand_name, niche, brand_stage, brand_overview, what_we_do, real_proof_points,
+            id, user_id, brand_name, niche, brand_stage, brand_overview, what_we_do, real_proof_points,
             content_dna, target_audience, voice_persona, brand_primary_hex, brand_accent_hex,
             brand_strategy_json, created_at, updated_at
         ) VALUES (
-            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-            COALESCE((SELECT created_at FROM social_brands WHERE id = ?), ?), ?
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+            COALESCE((SELECT created_at FROM social_brands WHERE id = ? AND user_id = ?), ?), ?
         )
         """,
         (
             bid,
+            user_id,
             goals_dict.get("brand_name") or "My Brand",
             goals_dict.get("niche") or "AI Automation & Digital Growth",
             goals_dict.get("brand_stage") or "Early-Stage Startup",
@@ -129,6 +137,7 @@ def _sync_active_brand_row(conn: Any, goals_dict: dict[str, Any]) -> None:
             goals_dict.get("brand_accent_hex") or "#6366f1",
             json_dumps(goals_dict.get("brand_strategy") or {}),
             bid,
+            user_id,
             now,
             now,
         ),
@@ -136,28 +145,32 @@ def _sync_active_brand_row(conn: Any, goals_dict: dict[str, Any]) -> None:
 
 
 def get_social_goals(include_secrets: bool = False) -> dict[str, Any]:
+    uid = get_active_user_id()
+    def_bid = _default_brand_id(uid)
     with get_conn() as conn:
-        row = conn.execute("SELECT * FROM social_goals WHERE id = 1").fetchone()
+        row = conn.execute("SELECT * FROM user_social_goals WHERE user_id = ?", (uid,)).fetchone()
         if not row:
             now = utc_now()
             conn.execute(
                 """
-                INSERT INTO social_goals (
-                    id, brand_name, niche, brand_stage, what_we_do, real_proof_points, content_dna,
+                INSERT INTO user_social_goals (
+                    user_id, brand_name, niche, brand_stage, what_we_do, real_proof_points, content_dna,
                     brand_overview, brand_strategy_json, active_brand_id,
                     target_audience, voice_persona, brand_primary_hex, brand_accent_hex,
                     monthly_followers_goal, current_followers, monthly_reach_goal, current_reach, posts_per_week,
                     timezone, autopilot_enabled, trend_interval_hours, last_autopilot_run,
                     publisher_webhook_url, instagram_ig_user_id, instagram_access_token, linkedin_author_urn, linkedin_access_token, updated_at
-                ) VALUES (1, ?, ?, ?, ?, ?, ?, '', '{}', 'brand_default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '', '', '', '', '', ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, '', '{}', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '', '', '', '', '', ?)
                 """,
                 (
+                    uid,
                     DEFAULT_GOALS["brand_name"],
                     DEFAULT_GOALS["niche"],
                     DEFAULT_GOALS["brand_stage"],
                     DEFAULT_GOALS["what_we_do"],
                     DEFAULT_GOALS["real_proof_points"],
                     DEFAULT_GOALS["content_dna"],
+                    def_bid,
                     DEFAULT_GOALS["target_audience"],
                     DEFAULT_GOALS["voice_persona"],
                     DEFAULT_GOALS["brand_primary_hex"],
@@ -173,14 +186,14 @@ def get_social_goals(include_secrets: bool = False) -> dict[str, Any]:
                     now,
                 ),
             )
-            row = conn.execute("SELECT * FROM social_goals WHERE id = 1").fetchone()
+            row = conn.execute("SELECT * FROM user_social_goals WHERE user_id = ?", (uid,)).fetchone()
 
     d = dict(row)
     if not (d.get("content_dna") or "").strip():
         d["content_dna"] = DEFAULT_CONTENT_DNA
     d["brand_overview"] = clamp_brand_overview(d.get("brand_overview") or "")
     d["brand_strategy"] = _parse_json_safe(d.pop("brand_strategy_json", "{}"), {})
-    d["active_brand_id"] = d.get("active_brand_id") or "brand_default"
+    d["active_brand_id"] = d.get("active_brand_id") or def_bid
     d["autopilot_enabled"] = bool(d.get("autopilot_enabled"))
     d["publisher_configured"] = bool(
         (d.get("publisher_webhook_url") and is_safe_public_url(d["publisher_webhook_url"]))
@@ -247,11 +260,12 @@ def update_social_goals(patch: dict[str, Any]) -> dict[str, Any]:
         strat = cur.get("brand_strategy") or {}
     merged["brand_strategy"] = strat
 
+    uid = get_active_user_id()
     now = utc_now()
     with get_conn() as conn:
         conn.execute(
             """
-            UPDATE social_goals SET
+            UPDATE user_social_goals SET
                 brand_name = ?, niche = ?, brand_stage = ?, brand_overview = ?, brand_strategy_json = ?, active_brand_id = ?,
                 what_we_do = ?, real_proof_points = ?, content_dna = ?,
                 target_audience = ?, voice_persona = ?,
@@ -263,7 +277,7 @@ def update_social_goals(patch: dict[str, Any]) -> dict[str, Any]:
                 publisher_webhook_url = ?, instagram_ig_user_id = ?,
                 instagram_access_token = ?, linkedin_author_urn = ?,
                 linkedin_access_token = ?, updated_at = ?
-            WHERE id = 1
+            WHERE user_id = ?
             """,
             (
                 merged["brand_name"],
@@ -271,7 +285,7 @@ def update_social_goals(patch: dict[str, Any]) -> dict[str, Any]:
                 merged["brand_stage"],
                 merged["brand_overview"],
                 json_dumps(merged["brand_strategy"]),
-                merged["active_brand_id"] or "brand_default",
+                merged["active_brand_id"] or _default_brand_id(uid),
                 merged["what_we_do"],
                 merged["real_proof_points"],
                 merged["content_dna"],
@@ -294,20 +308,22 @@ def update_social_goals(patch: dict[str, Any]) -> dict[str, Any]:
                 merged["linkedin_author_urn"],
                 merged["linkedin_access_token"],
                 now,
+                uid,
             ),
         )
-        _sync_active_brand_row(conn, merged)
+        _sync_active_brand_row(conn, merged, uid)
     return get_social_goals()
 
 
 def list_brands() -> list[dict[str, Any]]:
-    """List all saved brand profiles, ensuring the active brand is always present."""
+    """List all saved brand profiles strictly for the active profile."""
+    uid = get_active_user_id()
     goals = get_social_goals()
     with get_conn() as conn:
-        rows = conn.execute("SELECT * FROM social_brands ORDER BY updated_at DESC").fetchall()
+        rows = conn.execute("SELECT * FROM social_brands WHERE user_id = ? ORDER BY updated_at DESC", (uid,)).fetchall()
         if not rows:
-            _sync_active_brand_row(conn, goals)
-            rows = conn.execute("SELECT * FROM social_brands ORDER BY updated_at DESC").fetchall()
+            _sync_active_brand_row(conn, goals, uid)
+            rows = conn.execute("SELECT * FROM social_brands WHERE user_id = ? ORDER BY updated_at DESC", (uid,)).fetchall()
     out: list[dict[str, Any]] = []
     for r in rows:
         d = dict(r)
@@ -318,12 +334,17 @@ def list_brands() -> list[dict[str, Any]]:
 
 
 def upsert_brand(payload: dict[str, Any], activate: bool = True) -> dict[str, Any]:
-    """Create or update a brand profile with <=200-word Brand Overview."""
+    """Create or update a brand profile with <=200-word Brand Overview scoped to active profile."""
+    uid = get_active_user_id()
     bid = str(payload.get("id") or f"brand_{uuid.uuid4().hex[:8]}").strip()
     overview = clamp_brand_overview(str(payload.get("brand_overview") or ""))
     now = utc_now()
     with get_conn() as conn:
-        existing = conn.execute("SELECT * FROM social_brands WHERE id = ?", (bid,)).fetchone()
+        existing = conn.execute("SELECT * FROM social_brands WHERE id = ? AND user_id = ?", (bid, uid)).fetchone()
+        if not existing:
+            collision = conn.execute("SELECT user_id FROM social_brands WHERE id = ?", (bid,)).fetchone()
+            if collision and collision["user_id"] != uid:
+                bid = f"brand_{uuid.uuid4().hex[:8]}"
         ex = dict(existing) if existing else {}
         rec = {
             "id": bid,
@@ -343,16 +364,16 @@ def upsert_brand(payload: dict[str, Any], activate: bool = True) -> dict[str, An
         conn.execute(
             """
             INSERT OR REPLACE INTO social_brands (
-                id, brand_name, niche, brand_stage, brand_overview, what_we_do, real_proof_points,
+                id, user_id, brand_name, niche, brand_stage, brand_overview, what_we_do, real_proof_points,
                 content_dna, target_audience, voice_persona, brand_primary_hex, brand_accent_hex,
                 brand_strategy_json, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT created_at FROM social_brands WHERE id = ?), ?), ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT created_at FROM social_brands WHERE id = ? AND user_id = ?), ?), ?)
             """,
             (
-                rec["id"], rec["brand_name"], rec["niche"], rec["brand_stage"], rec["brand_overview"],
+                rec["id"], uid, rec["brand_name"], rec["niche"], rec["brand_stage"], rec["brand_overview"],
                 rec["what_we_do"], rec["real_proof_points"], rec["content_dna"], rec["target_audience"],
                 rec["voice_persona"], rec["brand_primary_hex"], rec["brand_accent_hex"],
-                json_dumps(rec["brand_strategy"]), rec["id"], now, now,
+                json_dumps(rec["brand_strategy"]), rec["id"], uid, now, now,
             ),
         )
     if activate:
@@ -377,8 +398,9 @@ def upsert_brand(payload: dict[str, Any], activate: bool = True) -> dict[str, An
 
 
 def switch_active_brand(brand_id: str) -> dict[str, Any]:
+    uid = get_active_user_id()
     with get_conn() as conn:
-        row = conn.execute("SELECT * FROM social_brands WHERE id = ?", (brand_id.strip(),)).fetchone()
+        row = conn.execute("SELECT * FROM social_brands WHERE id = ? AND user_id = ?", (brand_id.strip(), uid)).fetchone()
         if not row:
             raise ValueError("Brand not found.")
         b = dict(row)
@@ -403,11 +425,12 @@ def switch_active_brand(brand_id: str) -> dict[str, Any]:
 
 
 def delete_brand(brand_id: str) -> bool:
+    uid = get_active_user_id()
     brands = list_brands()
     if len(brands) <= 1:
         raise ValueError("At least one brand profile must remain active.")
     with get_conn() as conn:
-        cur = conn.execute("DELETE FROM social_brands WHERE id = ?", (brand_id.strip(),))
+        cur = conn.execute("DELETE FROM social_brands WHERE id = ? AND user_id = ?", (brand_id.strip(), uid))
         deleted = cur.rowcount > 0
     if deleted and get_social_goals().get("active_brand_id") == brand_id:
         remaining = [b for b in brands if b["id"] != brand_id]
@@ -565,12 +588,13 @@ def _contains_hype_slop(text: str, real_proof: str) -> bool:
 
 
 def get_social_ai_state() -> dict[str, Any]:
+    uid = get_active_user_id()
     goals = get_social_goals()
     brands = list_brands()
     with get_conn() as conn:
-        profiles = [_row_to_profile(r) for r in conn.execute("SELECT * FROM social_profiles ORDER BY role ASC, created_at DESC").fetchall()]
-        trends = [dict(r) for r in conn.execute("SELECT * FROM social_trends ORDER BY virality_score DESC, discovered_at DESC LIMIT 20").fetchall()]
-        creatives = [_row_to_creative(r) for r in conn.execute("SELECT * FROM social_creatives ORDER BY created_at DESC LIMIT 60").fetchall()]
+        profiles = [_row_to_profile(r) for r in conn.execute("SELECT * FROM social_profiles WHERE user_id = ? ORDER BY role ASC, created_at DESC", (uid,)).fetchall()]
+        trends = [dict(r) for r in conn.execute("SELECT * FROM social_trends WHERE user_id = ? ORDER BY virality_score DESC, discovered_at DESC LIMIT 20", (uid,)).fetchall()]
+        creatives = [_row_to_creative(r) for r in conn.execute("SELECT * FROM social_creatives WHERE user_id = ? ORDER BY created_at DESC LIMIT 60", (uid,)).fetchall()]
     return {
         "goals": goals,
         "brands": brands,
@@ -592,38 +616,40 @@ def get_social_ai_state() -> dict[str, Any]:
 
 
 def upsert_social_profile(*, role: str, name: str, platform: str, handle: str, niche: str = "") -> dict[str, Any]:
+    uid = get_active_user_id()
     clean_handle, url = _normalize_profile_url(platform, handle)
     pid = f"prof_{uuid.uuid4().hex[:10]}"
     now = utc_now()
     with get_conn() as conn:
         existing = conn.execute(
-            "SELECT id FROM social_profiles WHERE lower(role) = lower(?) AND lower(platform) = lower(?) AND lower(handle) = lower(?)",
-            (role, platform, clean_handle),
+            "SELECT id FROM social_profiles WHERE user_id = ? AND lower(role) = lower(?) AND lower(platform) = lower(?) AND lower(handle) = lower(?)",
+            (uid, role, platform, clean_handle),
         ).fetchone()
         if existing:
             pid = existing["id"]
             conn.execute(
-                "UPDATE social_profiles SET name = ?, url = ?, niche = ? WHERE id = ?",
-                (name.strip() or clean_handle, url, niche.strip(), pid),
+                "UPDATE social_profiles SET name = ?, url = ?, niche = ? WHERE id = ? AND user_id = ?",
+                (name.strip() or clean_handle, url, niche.strip(), pid, uid),
             )
         else:
             conn.execute(
                 """
                 INSERT INTO social_profiles (
-                    id, role, name, platform, handle, url, followers_label, niche, bio_summary,
+                    id, user_id, role, name, platform, handle, url, followers_label, niche, bio_summary,
                     content_patterns_json, top_hooks_json, posting_cadence, analysis_json,
                     verification_status, last_analyzed_at, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '[]', ?, '{}', 'pending', NULL, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '[]', ?, '{}', 'pending', NULL, ?)
                 """,
-                (pid, role, name.strip() or clean_handle, platform.lower(), clean_handle, url, "Not analyzed yet", niche.strip(), "", "Unknown", now),
+                (pid, uid, role, name.strip() or clean_handle, platform.lower(), clean_handle, url, "Not analyzed yet", niche.strip(), "", "Unknown", now),
             )
-        row = conn.execute("SELECT * FROM social_profiles WHERE id = ?", (pid,)).fetchone()
+        row = conn.execute("SELECT * FROM social_profiles WHERE id = ? AND user_id = ?", (pid, uid)).fetchone()
     return _row_to_profile(row)
 
 
 def delete_social_profile(profile_id: str) -> None:
+    uid = get_active_user_id()
     with get_conn() as conn:
-        conn.execute("DELETE FROM social_profiles WHERE id = ?", (profile_id,))
+        conn.execute("DELETE FROM social_profiles WHERE id = ? AND user_id = ?", (profile_id, uid))
 
 
 async def _fetch_public_profile_signals(client: httpx.AsyncClient, profile: dict[str, Any], niche: str) -> dict[str, Any]:
@@ -721,9 +747,10 @@ async def discover_market_leaders(niche: str, platform: str = "instagram") -> li
 
 async def analyze_social_accounts(role_filter: str | None = None) -> dict[str, Any]:
     """Run live public analysis across self accounts and market leader accounts + competitive gap playbook."""
+    uid = get_active_user_id()
     goals = get_social_goals()
     with get_conn() as conn:
-        rows = conn.execute("SELECT * FROM social_profiles ORDER BY role ASC, created_at DESC").fetchall()
+        rows = conn.execute("SELECT * FROM social_profiles WHERE user_id = ? ORDER BY role ASC, created_at DESC", (uid,)).fetchall()
     profiles = [_row_to_profile(r) for r in rows if not role_filter or r["role"] == role_filter]
     if not profiles:
         return {"analyzed_count": 0, "profiles": [], "gap_playbook": "Add at least one account under My Accounts or Market Leaders first."}
@@ -908,16 +935,19 @@ async def scan_viral_trends(niche_override: str = "", platform_filter: str = "al
             except Exception:
                 pass
 
+        uid = get_active_user_id()
         with get_conn() as conn:
             for d in discovered[:16]:
+                tid = d["id"] if uid == "legacy_local" else f"{d['id']}_{uid[-6:]}"
                 conn.execute(
                     """
                     INSERT OR REPLACE INTO social_trends
-                    (id, topic, platform, hook_pattern, why_viral, brand_angle, source_title, source_url, published_at, virality_score, discovered_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (id, user_id, topic, platform, hook_pattern, why_viral, brand_angle, source_title, source_url, published_at, virality_score, discovered_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
-                        d["id"],
+                        tid,
+                        uid,
                         d["topic"],
                         d["platform"],
                         d["hook_pattern"],
@@ -976,22 +1006,23 @@ async def generate_brand_creatives(
     count: int = 2,
 ) -> list[dict[str, Any]]:
     """Generate realistic, niche-grounded creatives & captions strictly following the Content DNA Report."""
+    uid = get_active_user_id()
     goals = get_social_goals()
     with get_conn() as conn:
         trends = [
             dict(r)
             for r in conn.execute(
-                "SELECT * FROM social_trends ORDER BY CASE WHEN platform = ? THEN 0 ELSE 1 END, virality_score DESC, discovered_at DESC LIMIT 8",
-                (platform.lower(),),
+                "SELECT * FROM social_trends WHERE user_id = ? ORDER BY CASE WHEN platform = ? THEN 0 ELSE 1 END, virality_score DESC, discovered_at DESC LIMIT 8",
+                (uid, platform.lower()),
             ).fetchall()
         ]
         existing_slots = [
             r["scheduled_for"]
-            for r in conn.execute("SELECT scheduled_for FROM social_creatives WHERE status = 'scheduled' AND scheduled_for IS NOT NULL").fetchall()
+            for r in conn.execute("SELECT scheduled_for FROM social_creatives WHERE user_id = ? AND status = 'scheduled' AND scheduled_for IS NOT NULL", (uid,)).fetchall()
         ]
         leaders = [
             _row_to_profile(r)
-            for r in conn.execute("SELECT * FROM social_profiles WHERE role = 'leader' ORDER BY last_analyzed_at DESC LIMIT 4").fetchall()
+            for r in conn.execute("SELECT * FROM social_profiles WHERE user_id = ? AND role = 'leader' ORDER BY last_analyzed_at DESC LIMIT 4", (uid,)).fetchall()
         ]
 
     if not trends and not topic_override:
@@ -1172,14 +1203,15 @@ async def generate_brand_creatives(
             conn.execute(
                 """
                 INSERT INTO social_creatives (
-                    id, platform, format, status, title, hook_line_1, hook_line_2, caption, pinned_comment,
+                    id, user_id, platform, format, status, title, hook_line_1, hook_line_2, caption, pinned_comment,
                     story_angle, viral_score, score_breakdown_json, graphic_brief_json, gemini_image_prompt,
                     production_kit_json, trend_source_url, trend_topic, best_post_time_label, scheduled_for, published_at, publish_result,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, 'pending_approval', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)
+                ) VALUES (?, ?, ?, ?, 'pending_approval', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)
                 """,
                 (
                     cid,
+                    uid,
                     platform.lower(),
                     format_type.lower(),
                     title_clean,
@@ -1372,8 +1404,9 @@ async def approve_and_schedule_creative(
     edited_hook_2: str | None = None,
 ) -> dict[str, Any]:
     """Approve, edit, post now, build premium production kit, or reject a creative in the approval queue."""
+    uid = get_active_user_id()
     with get_conn() as conn:
-        row = conn.execute("SELECT * FROM social_creatives WHERE id = ?", (creative_id,)).fetchone()
+        row = conn.execute("SELECT * FROM social_creatives WHERE id = ? AND user_id = ?", (creative_id, uid)).fetchone()
         if not row:
             raise ValueError("Creative not found.")
         cur = _row_to_creative(row)
@@ -1381,8 +1414,8 @@ async def approve_and_schedule_creative(
     now = utc_now()
     if action == "reject":
         with get_conn() as conn:
-            conn.execute("UPDATE social_creatives SET status = 'rejected', updated_at = ? WHERE id = ?", (now, creative_id))
-            updated = conn.execute("SELECT * FROM social_creatives WHERE id = ?", (creative_id,)).fetchone()
+            conn.execute("UPDATE social_creatives SET status = 'rejected', updated_at = ? WHERE id = ? AND user_id = ?", (now, creative_id, uid))
+            updated = conn.execute("SELECT * FROM social_creatives WHERE id = ? AND user_id = ?", (creative_id, uid)).fetchone()
         return _row_to_creative(updated)
 
     new_caption = edited_caption if edited_caption is not None else cur["caption"]
@@ -1398,24 +1431,24 @@ async def approve_and_schedule_creative(
     if action == "build_kit":
         with get_conn() as conn:
             conn.execute(
-                "UPDATE social_creatives SET caption = ?, hook_line_1 = ?, hook_line_2 = ?, production_kit_json = ?, updated_at = ? WHERE id = ?",
-                (new_caption, new_h1, new_h2, json_dumps(kit), now, creative_id),
+                "UPDATE social_creatives SET caption = ?, hook_line_1 = ?, hook_line_2 = ?, production_kit_json = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+                (new_caption, new_h1, new_h2, json_dumps(kit), now, creative_id, uid),
             )
-            updated = conn.execute("SELECT * FROM social_creatives WHERE id = ?", (creative_id,)).fetchone()
+            updated = conn.execute("SELECT * FROM social_creatives WHERE id = ? AND user_id = ?", (creative_id, uid)).fetchone()
         return _row_to_creative(updated)
 
     if action == "post_now":
         with get_conn() as conn:
             conn.execute(
-                "UPDATE social_creatives SET caption = ?, hook_line_1 = ?, hook_line_2 = ?, production_kit_json = ?, updated_at = ? WHERE id = ?",
-                (new_caption, new_h1, new_h2, json_dumps(kit), now, creative_id),
+                "UPDATE social_creatives SET caption = ?, hook_line_1 = ?, hook_line_2 = ?, production_kit_json = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+                (new_caption, new_h1, new_h2, json_dumps(kit), now, creative_id, uid),
             )
         return await publish_creative_now(creative_id)
 
     with get_conn() as conn:
         existing_slots = [
             r["scheduled_for"]
-            for r in conn.execute("SELECT scheduled_for FROM social_creatives WHERE status = 'scheduled' AND id != ?", (creative_id,)).fetchall()
+            for r in conn.execute("SELECT scheduled_for FROM social_creatives WHERE user_id = ? AND status = 'scheduled' AND id != ?", (uid, creative_id)).fetchall()
             if r["scheduled_for"]
         ]
     sched_iso = custom_scheduled_for or cur.get("scheduled_for")
@@ -1429,19 +1462,20 @@ async def approve_and_schedule_creative(
             UPDATE social_creatives SET
                 status = 'scheduled', caption = ?, hook_line_1 = ?, hook_line_2 = ?,
                 production_kit_json = ?, scheduled_for = ?, best_post_time_label = ?, updated_at = ?
-            WHERE id = ?
+            WHERE id = ? AND user_id = ?
             """,
-            (new_caption, new_h1, new_h2, json_dumps(kit), sched_iso, label, now, creative_id),
+            (new_caption, new_h1, new_h2, json_dumps(kit), sched_iso, label, now, creative_id, uid),
         )
-        updated = conn.execute("SELECT * FROM social_creatives WHERE id = ?", (creative_id,)).fetchone()
+        updated = conn.execute("SELECT * FROM social_creatives WHERE id = ? AND user_id = ?", (creative_id, uid)).fetchone()
     return _row_to_creative(updated)
 
 
 async def publish_creative_now(creative_id: str) -> dict[str, Any]:
     """Actually dispatch the post via configured Social Publisher Webhook or LinkedIn API; never fakes success."""
+    uid = get_active_user_id()
     goals = get_social_goals(include_secrets=True)
     with get_conn() as conn:
-        row = conn.execute("SELECT * FROM social_creatives WHERE id = ?", (creative_id,)).fetchone()
+        row = conn.execute("SELECT * FROM social_creatives WHERE id = ? AND user_id = ?", (creative_id, uid)).fetchone()
         if not row:
             raise ValueError("Creative not found.")
         cr = _row_to_creative(row)
@@ -1541,6 +1575,7 @@ async def publish_creative_now(creative_id: str) -> dict[str, Any]:
 
 async def run_autopilot_cycle(force: bool = False) -> dict[str, Any]:
     """24/7 Autopilot step: scan viral trends, keep Approval Queue topped up, and publish any scheduled posts whose peak time arrived."""
+    uid = get_active_user_id()
     goals = get_social_goals()
     now = utc_now()
     published_ids: list[str] = []
@@ -1549,8 +1584,8 @@ async def run_autopilot_cycle(force: bool = False) -> dict[str, Any]:
     # 1. Dispatch any due scheduled posts whose peak-reach window has arrived
     with get_conn() as conn:
         due = conn.execute(
-            "SELECT id FROM social_creatives WHERE status = 'scheduled' AND scheduled_for IS NOT NULL AND scheduled_for <= ?",
-            (now,),
+            "SELECT id FROM social_creatives WHERE user_id = ? AND status = 'scheduled' AND scheduled_for IS NOT NULL AND scheduled_for <= ?",
+            (uid, now),
         ).fetchall()
     for row in due:
         res = await publish_creative_now(row["id"])
@@ -1561,7 +1596,7 @@ async def run_autopilot_cycle(force: bool = False) -> dict[str, Any]:
     should_generate = force
     if not should_generate and goals["autopilot_enabled"]:
         with get_conn() as conn:
-            pending_cnt = conn.execute("SELECT COUNT(*) AS c FROM social_creatives WHERE status = 'pending_approval'").fetchone()["c"]
+            pending_cnt = conn.execute("SELECT COUNT(*) AS c FROM social_creatives WHERE user_id = ? AND status = 'pending_approval'", (uid,)).fetchone()["c"]
         if pending_cnt < 3:
             last_run = goals.get("last_autopilot_run")
             if not last_run:
@@ -1590,5 +1625,6 @@ async def run_autopilot_cycle(force: bool = False) -> dict[str, Any]:
 
 
 def delete_creative(creative_id: str) -> None:
+    uid = get_active_user_id()
     with get_conn() as conn:
-        conn.execute("DELETE FROM social_creatives WHERE id = ?", (creative_id,))
+        conn.execute("DELETE FROM social_creatives WHERE id = ? AND user_id = ?", (creative_id, uid))
