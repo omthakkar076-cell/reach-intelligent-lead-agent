@@ -4614,7 +4614,6 @@ export async function POST(request) {
             addRandomSuffix: true,
           };
         },
-        onUploadCompleted: async () => {},
       });
       return json(jsonResponse);
     } catch (e) {

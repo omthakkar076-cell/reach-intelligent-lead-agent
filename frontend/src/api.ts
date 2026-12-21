@@ -1,4 +1,4 @@
-import { upload as blobClientUpload } from "@vercel/blob/client";
+import { put as blobClientPut } from "@vercel/blob/client";
 import type {
   AdminControlsResponse,
   AppSettings,
@@ -835,7 +835,12 @@ export const api = {
   uploadBrandLogo: async (brandId: string, file: File): Promise<{ brand_logo_url: string; goals: SocialGoals }> => {
     if (runtimeMode === "vercel-cloud") {
       const cur = readCloudSocial() || (await api.getSocialAiState());
-      const cleanName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 60) || "logo.png";
+      const cleanName = (() => {
+        const dot = file.name.lastIndexOf(".");
+        const ext = dot > 0 ? file.name.slice(dot).replace(/[^a-zA-Z0-9.]/g, "").toLowerCase() : ".png";
+        const stem = (dot > 0 ? file.name.slice(0, dot) : file.name).replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 48) || "logo";
+        return `${stem}${ext || ".png"}`;
+      })();
       const scopeUid = activeUserScopeId || "anon";
       const inferredLogoMime =
         file.type && file.type !== "application/octet-stream"
@@ -849,9 +854,18 @@ export const api = {
                 : "image/png";
       let logoUrl = "";
       try {
-        const blob = await blobClientUpload(`reach-data/${scopeUid}/logos/${brandId}-${cleanName}`, file, {
+        const targetLogoPath = `reach-data/${scopeUid}/logos/${brandId}-${cleanName}`;
+        const tok = await request<{ clientToken?: string }>("/api/social-ai/references/blob-upload", {
+          method: "POST",
+          body: JSON.stringify({
+            type: "blob.generate-client-token",
+            payload: { pathname: targetLogoPath, multipart: false, clientPayload: null },
+          }),
+        });
+        if (!tok?.clientToken) throw new Error("Missing upload token.");
+        const blob = await blobClientPut(targetLogoPath, file, {
           access: "private",
-          handleUploadUrl: apiUrl("/api/social-ai/references/blob-upload"),
+          token: tok.clientToken,
           contentType: inferredLogoMime,
         });
         logoUrl = apiUrl(`/api/social-ai/references/media?path=${encodeURIComponent(blob.pathname)}`);
@@ -1087,18 +1101,33 @@ export const api = {
 
     if (runtimeMode === "vercel-cloud") {
       const cur = readCloudSocial() || (await api.getSocialAiState());
-      const cleanName = payload.file.name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80) || "reference.mp4";
+      const cleanName = (() => {
+        const dot = payload.file.name.lastIndexOf(".");
+        const rawExt = dot > 0 ? payload.file.name.slice(dot).replace(/[^a-zA-Z0-9.]/g, "").toLowerCase() : "";
+        const ext = rawExt || (mediaType === "video" ? ".mp4" : ".png");
+        const stem = (dot > 0 ? payload.file.name.slice(0, dot) : payload.file.name).replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 60) || "reference";
+        return `${stem}${ext}`;
+      })();
       const resolvedMime = inferMimeFromExt(cleanName, payload.file.type);
       const scopeUid = activeUserScopeId || "anon";
       const targetPath = `reach-data/${scopeUid}/references/${Date.now()}-${cleanName}`;
+      const isMultipart = payload.file.size > 4 * 1024 * 1024;
       let mediaUrl = "";
       let blobPath = "";
       try {
-        const blob = await blobClientUpload(targetPath, payload.file, {
+        const tok = await request<{ clientToken?: string }>("/api/social-ai/references/blob-upload", {
+          method: "POST",
+          body: JSON.stringify({
+            type: "blob.generate-client-token",
+            payload: { pathname: targetPath, multipart: isMultipart, clientPayload: null },
+          }),
+        });
+        if (!tok?.clientToken) throw new Error("Server did not issue an upload token.");
+        const blob = await blobClientPut(targetPath, payload.file, {
           access: "private",
-          handleUploadUrl: apiUrl("/api/social-ai/references/blob-upload"),
+          token: tok.clientToken,
           contentType: resolvedMime,
-          multipart: payload.file.size > 4 * 1024 * 1024,
+          multipart: isMultipart,
         });
         blobPath = blob.pathname;
         mediaUrl = apiUrl(`/api/social-ai/references/media?path=${encodeURIComponent(blob.pathname)}`);
