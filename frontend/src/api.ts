@@ -1,3 +1,4 @@
+import { upload as blobClientUpload } from "@vercel/blob/client";
 import type {
   AdminControlsResponse,
   AppSettings,
@@ -27,10 +28,15 @@ import type {
   SignupOtpRequestResponse,
   SocialAiState,
   SocialBrand,
+  SocialCompetitorAd,
+  SocialCompetitorPost,
   SocialCreative,
   SocialGoals,
+  SocialIdea,
   SocialProfile,
+  SocialReferenceAsset,
   SocialTrend,
+  SocialVoice,
   TaskControlLimits,
   UserUsageSummary,
 } from "./types";
@@ -709,7 +715,16 @@ export const api = {
         const syncedBrands = local.brands?.length
           ? local.brands
           : [{ ...mergedGoals, id: mergedGoals.active_brand_id || "brand_default", is_active: true }];
-        return { ...local, goals: mergedGoals, brands: syncedBrands };
+        return {
+          ...local,
+          goals: mergedGoals,
+          brands: syncedBrands,
+          voices: mergedGoals.voices || local.voices || [],
+          ideas: local.ideas || [],
+          competitor_ads: local.competitor_ads || [],
+          competitor_posts: local.competitor_posts || [],
+          references: local.references || [],
+        };
       }
       const seeded: SocialAiState = {
         ...res,
@@ -950,12 +965,250 @@ export const api = {
         ...payload,
         goals: cur?.goals,
         trends: channelTrends.length ? channelTrends : cur?.trends,
+        references: cur?.references || [],
+        profiles: cur?.profiles || [],
       }),
     });
     if (runtimeMode === "vercel-cloud" && cur) {
       writeCloudSocial({ ...cur, creatives: [...(res.creatives || []), ...cur.creatives] });
     }
     return res;
+  },
+
+  uploadSocialReference: async (payload: {
+    file: File;
+    title?: string;
+    notes?: string;
+    focus_tags?: string[];
+    competitor_name?: string;
+  }): Promise<{ reference: SocialReferenceAsset }> => {
+    const tags = payload.focus_tags || [];
+    const mediaType: "image" | "video" =
+      payload.file.type.startsWith("video/") || /\.(mp4|mov|webm|m4v)$/i.test(payload.file.name) ? "video" : "image";
+
+    if (runtimeMode === "vercel-cloud") {
+      const cur = readCloudSocial() || (await api.getSocialAiState());
+      const cleanName = payload.file.name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80) || "reference.bin";
+      const scopeUid = activeUserScopeId || "anon";
+      const targetPath = `reach-data/${scopeUid}/references/${Date.now()}-${cleanName}`;
+      let mediaUrl = "";
+      let blobPath = "";
+      try {
+        const blob = await blobClientUpload(targetPath, payload.file, {
+          access: "private",
+          handleUploadUrl: apiUrl("/api/social-ai/references/blob-upload"),
+          multipart: payload.file.size > 4 * 1024 * 1024,
+        });
+        blobPath = blob.pathname;
+        mediaUrl = apiUrl(`/api/social-ai/references/media?path=${encodeURIComponent(blob.pathname)}`);
+      } catch (e: any) {
+        if (payload.file.size <= 1.5 * 1024 * 1024 && mediaType === "image") {
+          mediaUrl = await new Promise<string>((resolve, reject) => {
+            const fr = new FileReader();
+            fr.onload = () => resolve(String(fr.result || ""));
+            fr.onerror = () => reject(new Error("Could not read file."));
+            fr.readAsDataURL(payload.file);
+          });
+        } else {
+          throw new Error(e?.message || "Reference upload failed.");
+        }
+      }
+      const analyzed = await request<{ extracted_dna: SocialReferenceAsset["extracted_dna"] }>("/api/social-ai/references/analyze", {
+        method: "POST",
+        body: JSON.stringify({
+          title: payload.title || cleanName,
+          file_name: cleanName,
+          media_type: mediaType,
+          notes: payload.notes || "",
+          focus_tags: tags,
+          competitor_name: payload.competitor_name || "",
+          goals: cur.goals,
+        }),
+      }).catch(() => ({ extracted_dna: {} }));
+      const refObj: SocialReferenceAsset = {
+        id: `ref_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        title: (payload.title || cleanName.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ")).trim(),
+        media_type: mediaType,
+        mime_type: payload.file.type || (mediaType === "video" ? "video/mp4" : "image/png"),
+        file_name: cleanName,
+        file_size: payload.file.size,
+        media_url: mediaUrl,
+        blob_path: blobPath || undefined,
+        notes: (payload.notes || "").trim(),
+        focus_tags: tags,
+        competitor_name: (payload.competitor_name || "").trim() || undefined,
+        extracted_dna: analyzed.extracted_dna || {},
+        created_at: new Date().toISOString(),
+      };
+      writeCloudSocial({ ...cur, references: [refObj, ...(cur.references || [])] });
+      return { reference: refObj };
+    }
+
+    const fd = new FormData();
+    fd.append("file", payload.file);
+    fd.append("title", payload.title || "");
+    fd.append("notes", payload.notes || "");
+    fd.append("focus_tags", JSON.stringify(tags));
+    fd.append("competitor_name", payload.competitor_name || "");
+    const res = await fetch(apiUrl("/api/social-ai/references/upload"), {
+      method: "POST",
+      credentials: "include",
+      body: fd,
+    });
+    if (!res.ok) {
+      const txt = await res.text().catch(() => "");
+      let detail = `Upload failed (HTTP ${res.status})`;
+      try {
+        detail = JSON.parse(txt).detail || detail;
+      } catch {}
+      throw new Error(detail);
+    }
+    const data = (await res.json()) as { reference: SocialReferenceAsset };
+    if (data.reference?.media_url?.startsWith("/api/")) {
+      data.reference.media_url = apiUrl(data.reference.media_url);
+    }
+    return data;
+  },
+
+  deleteSocialReference: async (refId: string) => {
+    if (runtimeMode === "vercel-cloud") {
+      const cur = readCloudSocial();
+      const target = (cur?.references || []).find((r) => r.id === refId);
+      if (target?.blob_path) {
+        await request("/api/social-ai/references/delete", {
+          method: "POST",
+          body: JSON.stringify({ blob_path: target.blob_path }),
+        }).catch(() => {});
+      }
+      if (cur) writeCloudSocial({ ...cur, references: (cur.references || []).filter((r) => r.id !== refId) });
+      return { ok: true };
+    }
+    return request<{ ok: boolean }>(`/api/social-ai/references/${encodeURIComponent(refId)}`, { method: "DELETE" });
+  },
+
+  scanCompetitorIntelligence: async (): Promise<{ ads: SocialCompetitorAd[]; posts: SocialCompetitorPost[]; scanned_competitors: number }> => {
+    const cur = runtimeMode === "vercel-cloud" ? readCloudSocial() : null;
+    const res = await request<{ ads: SocialCompetitorAd[]; posts: SocialCompetitorPost[]; scanned_competitors: number }>(
+      "/api/social-ai/competitors/scan",
+      {
+        method: "POST",
+        body: JSON.stringify({ goals: cur?.goals, profiles: cur?.profiles || [] }),
+      }
+    );
+    if (runtimeMode === "vercel-cloud" && cur) {
+      const seenAds = new Set((res.ads || []).map((a) => a.headline.toLowerCase()));
+      const keptAds = (cur.competitor_ads || []).filter((a) => !seenAds.has(a.headline.toLowerCase()));
+      const seenPosts = new Set((res.posts || []).map((p) => p.url));
+      const keptPosts = (cur.competitor_posts || []).filter((p) => !seenPosts.has(p.url));
+      writeCloudSocial({
+        ...cur,
+        competitor_ads: [...(res.ads || []), ...keptAds].slice(0, 200),
+        competitor_posts: [...(res.posts || []), ...keptPosts].slice(0, 200),
+      });
+    }
+    return res;
+  },
+
+  hideCompetitorPost: async (postId: string, hidden = true) => {
+    if (runtimeMode === "vercel-cloud") {
+      const cur = readCloudSocial();
+      if (cur) {
+        writeCloudSocial({
+          ...cur,
+          competitor_posts: (cur.competitor_posts || []).map((p) => (p.id === postId ? { ...p, hidden } : p)),
+        });
+      }
+      return { ok: true };
+    }
+    return request<{ ok: boolean }>(`/api/social-ai/competitor-posts/${encodeURIComponent(postId)}/hide`, {
+      method: "POST",
+      body: JSON.stringify({ hidden }),
+    });
+  },
+
+  generateSocialIdeas: async (prompt_override = "", count = 6): Promise<{ ideas: SocialIdea[]; count: number }> => {
+    const cur = runtimeMode === "vercel-cloud" ? readCloudSocial() : null;
+    const res = await request<{ ideas: SocialIdea[]; count: number }>("/api/social-ai/ideas/generate", {
+      method: "POST",
+      body: JSON.stringify({
+        prompt_override,
+        count,
+        goals: cur?.goals,
+        references: cur?.references || [],
+        profiles: cur?.profiles || [],
+      }),
+    });
+    if (runtimeMode === "vercel-cloud" && cur) {
+      writeCloudSocial({ ...cur, ideas: [...(res.ideas || []), ...(cur.ideas || [])].slice(0, 120) });
+    }
+    return res;
+  },
+
+  writeIdeaToDraft: async (idea: SocialIdea): Promise<{ idea: SocialIdea; creative: SocialCreative | null }> => {
+    if (runtimeMode === "vercel-cloud") {
+      const cur = readCloudSocial() || (await api.getSocialAiState());
+      const plat = (idea.platforms?.[0] || "linkedin") as SocialCreative["platform"];
+      const fmtRaw = String(idea.format || "Carousel").toLowerCase();
+      const fmt = fmtRaw.includes("video") ? "reel_script" : fmtRaw.includes("text") ? "post" : "carousel";
+      const gen = await api.generateSocialCreatives({
+        platform: (["linkedin", "instagram", "x", "youtube"].includes(plat) ? plat : "linkedin") as SocialCreative["platform"],
+        format_type: fmt,
+        topic_override: idea.title,
+        count: 1,
+      });
+      const draft = gen.creatives?.[0] || null;
+      const updatedIdea: SocialIdea = { ...idea, status: "written", draft_id: draft?.id || null };
+      const fresh = readCloudSocial() || cur;
+      writeCloudSocial({
+        ...fresh,
+        ideas: (fresh.ideas || []).map((x) => (x.id === idea.id ? updatedIdea : x)),
+      });
+      return { idea: updatedIdea, creative: draft };
+    }
+    return request<{ idea: SocialIdea; creative: SocialCreative | null }>(
+      `/api/social-ai/ideas/${encodeURIComponent(idea.id)}/write`,
+      { method: "POST" }
+    );
+  },
+
+  dropSocialIdea: async (ideaId: string) => {
+    if (runtimeMode === "vercel-cloud") {
+      const cur = readCloudSocial();
+      if (cur) {
+        writeCloudSocial({
+          ...cur,
+          ideas: (cur.ideas || []).map((x) => (x.id === ideaId ? { ...x, status: "dropped" } : x)),
+        });
+      }
+      return { ok: true };
+    }
+    return request<{ idea: SocialIdea }>(`/api/social-ai/ideas/${encodeURIComponent(ideaId)}/drop`, { method: "POST" });
+  },
+
+  selectCreativeHook: async (creativeId: string, hook: string): Promise<{ creative: SocialCreative }> => {
+    if (runtimeMode === "vercel-cloud") {
+      const cur = readCloudSocial();
+      if (!cur) throw new Error("State not loaded");
+      let updated: SocialCreative | undefined;
+      const nextCreatives = cur.creatives.map((c) => {
+        if (c.id !== creativeId) return c;
+        const lines = (c.caption || "").split("\n");
+        const nextCaption = lines.length > 1 ? [hook, ...lines.slice(1)].join("\n") : hook;
+        updated = { ...c, hook_line_1: hook.slice(0, 120), caption: nextCaption, updated_at: new Date().toISOString() };
+        return updated;
+      });
+      writeCloudSocial({ ...cur, creatives: nextCreatives });
+      if (!updated) throw new Error("Creative not found");
+      return { creative: updated };
+    }
+    return request<{ creative: SocialCreative }>(`/api/social-ai/creatives/${encodeURIComponent(creativeId)}/hook`, {
+      method: "PUT",
+      body: JSON.stringify({ hook }),
+    });
+  },
+
+  saveSocialVoices: async (voices: SocialVoice[], activeVoiceId: string) => {
+    return api.updateSocialGoals({ voices, active_voice_id: activeVoiceId });
   },
 
   actionSocialCreative: async (

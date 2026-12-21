@@ -368,6 +368,75 @@ def init_db() -> None:
                     created_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS social_references (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL DEFAULT 'legacy_local',
+                    title TEXT NOT NULL,
+                    media_type TEXT NOT NULL,
+                    mime_type TEXT NOT NULL,
+                    file_name TEXT NOT NULL,
+                    file_size INTEGER NOT NULL DEFAULT 0,
+                    file_path TEXT NOT NULL,
+                    notes TEXT NOT NULL DEFAULT '',
+                    focus_tags_json TEXT NOT NULL DEFAULT '[]',
+                    competitor_name TEXT NOT NULL DEFAULT '',
+                    extracted_dna_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS social_ideas (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL DEFAULT 'legacy_local',
+                    title TEXT NOT NULL,
+                    summary TEXT NOT NULL DEFAULT '',
+                    score INTEGER NOT NULL DEFAULT 75,
+                    category TEXT NOT NULL DEFAULT 'Teach',
+                    status TEXT NOT NULL DEFAULT 'new',
+                    format_type TEXT NOT NULL DEFAULT 'Carousel',
+                    platforms_json TEXT NOT NULL DEFAULT '["linkedin"]',
+                    voice_name TEXT NOT NULL DEFAULT 'Company page',
+                    slide_count INTEGER NOT NULL DEFAULT 1,
+                    draft_id TEXT,
+                    source_url TEXT NOT NULL DEFAULT '',
+                    inspiration_label TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS social_competitor_ads (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL DEFAULT 'legacy_local',
+                    competitor_name TEXT NOT NULL,
+                    platform TEXT NOT NULL,
+                    format_type TEXT NOT NULL DEFAULT 'Image',
+                    headline TEXT NOT NULL,
+                    body TEXT NOT NULL DEFAULT '',
+                    theme TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'running',
+                    running_days INTEGER NOT NULL DEFAULT 7,
+                    first_seen TEXT NOT NULL,
+                    source_url TEXT NOT NULL DEFAULT '',
+                    thumbnail_url TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS social_competitor_posts (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL DEFAULT 'legacy_local',
+                    competitor_name TEXT NOT NULL,
+                    platform TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    url TEXT NOT NULL DEFAULT '',
+                    thumbnail_url TEXT NOT NULL DEFAULT '',
+                    media_type TEXT NOT NULL DEFAULT 'post',
+                    likes_count INTEGER NOT NULL DEFAULT 0,
+                    engagement_label TEXT NOT NULL DEFAULT '0 likes',
+                    published_label TEXT NOT NULL DEFAULT '',
+                    published_at TEXT NOT NULL,
+                    hidden INTEGER NOT NULL DEFAULT 0,
+                    hook_summary TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS client_otp_challenges (
                     id TEXT PRIMARY KEY,
                     email TEXT NOT NULL,
@@ -408,6 +477,13 @@ def init_db() -> None:
                 "ALTER TABLE social_profiles ADD COLUMN user_id TEXT NOT NULL DEFAULT 'legacy_local'",
                 "ALTER TABLE social_trends ADD COLUMN user_id TEXT NOT NULL DEFAULT 'legacy_local'",
                 "ALTER TABLE social_creatives ADD COLUMN user_id TEXT NOT NULL DEFAULT 'legacy_local'",
+                "ALTER TABLE social_creatives ADD COLUMN hooks_json TEXT NOT NULL DEFAULT '[]'",
+                "ALTER TABLE social_creatives ADD COLUMN proof_notes_json TEXT NOT NULL DEFAULT '[]'",
+                "ALTER TABLE social_creatives ADD COLUMN needs_checking TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE social_creatives ADD COLUMN voice_name TEXT NOT NULL DEFAULT 'Company page'",
+                "ALTER TABLE social_creatives ADD COLUMN source_mode TEXT NOT NULL DEFAULT 'Automatic'",
+                "ALTER TABLE user_social_goals ADD COLUMN voices_json TEXT NOT NULL DEFAULT '[]'",
+                "ALTER TABLE user_social_goals ADD COLUMN active_voice_id TEXT NOT NULL DEFAULT ''",
             ):
                 try:
                     conn.execute(stmt)

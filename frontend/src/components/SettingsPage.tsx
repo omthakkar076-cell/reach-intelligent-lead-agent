@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { AlertTriangle, CheckCircle2, Crown, ExternalLink, Gauge, Globe, KeyRound, Loader2, Mail, MessageCircle, Moon, Plus, RefreshCw, Save, ShieldCheck, Sparkles, Sun, Trash2, TrendingUp, Users } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Crown, ExternalLink, Film, Gauge, Globe, Image as ImageIcon, KeyRound, Loader2, Mail, MessageCircle, Moon, Palette, Plus, RefreshCw, Save, ShieldCheck, Sparkles, Sun, Trash2, TrendingUp, Upload, Users, Video } from "lucide-react";
 import { api, getApiBaseUrl, getLocalAiConfig, getOutreachConfig, saveLocalAiConfig, saveOutreachConfig, setApiBaseUrl } from "../api";
-import type { AdminControlsResponse, AppSettings, BrandStrategy, ClientUser, OutreachConfig, SocialBrand, TaskControlLimits, UserUsageSummary } from "../types";
+import type { AdminControlsResponse, AppSettings, BrandStrategy, ClientUser, OutreachConfig, SocialBrand, SocialProfile, SocialReferenceAsset, TaskControlLimits, UserUsageSummary } from "../types";
 
 function wordCount(text: string): number {
   return text.trim() ? text.trim().split(/\s+/).length : 0;
@@ -139,6 +139,24 @@ export function SettingsPage({
   const [brandBusy, setBrandBusy] = useState(false);
   const [brandNotice, setBrandNotice] = useState<string | null>(null);
 
+  // Unlimited Competitors & Reference Creatives / Videos State
+  const [competitorsList, setCompetitorsList] = useState<SocialProfile[]>([]);
+  const [compName, setCompName] = useState("");
+  const [compPlatform, setCompPlatform] = useState<SocialProfile["platform"]>("linkedin");
+  const [compHandle, setCompHandle] = useState("");
+  const [compBulkText, setCompBulkText] = useState("");
+  const [compBulkOpen, setCompBulkOpen] = useState(false);
+  const [compBusy, setCompBusy] = useState(false);
+  const [compNotice, setCompNotice] = useState<string | null>(null);
+
+  const [referencesList, setReferencesList] = useState<SocialReferenceAsset[]>([]);
+  const [refTitle, setRefTitle] = useState("");
+  const [refCompName, setRefCompName] = useState("");
+  const [refNotes, setRefNotes] = useState("");
+  const [refTags, setRefTags] = useState<string[]>(["Hook Pattern", "Visual Design", "Virality"]);
+  const [refUploading, setRefUploading] = useState(false);
+  const [refNotice, setRefNotice] = useState<string | null>(null);
+
   const syncBrandEditorFromGoals = (g: any, list?: SocialBrand[]) => {
     setActiveBrandId(g.active_brand_id || "brand_default");
     setBrandName(g.brand_name || "");
@@ -154,8 +172,94 @@ export function SettingsPage({
   const loadSocialBrands = () => {
     api
       .getSocialAiState()
-      .then((s) => syncBrandEditorFromGoals(s.goals, s.brands || []))
+      .then((s) => {
+        syncBrandEditorFromGoals(s.goals, s.brands || []);
+        setCompetitorsList((s.profiles || []).filter((p) => p.role === "leader"));
+        setReferencesList(s.references || []);
+      })
       .catch(() => {});
+  };
+
+  const handleAddCompetitor = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!compHandle.trim() && !compName.trim()) return;
+    setCompBusy(true);
+    setCompNotice(null);
+    try {
+      await api.addSocialProfile({
+        role: "leader",
+        name: compName.trim() || compHandle.trim(),
+        platform: compPlatform,
+        handle: compHandle.trim() || compName.trim(),
+        niche: brandNiche,
+      });
+      setCompName("");
+      setCompHandle("");
+      await loadSocialBrands();
+      setCompNotice("Competitor added (no limit on total competitors tracked).");
+    } catch (err: any) {
+      setCompNotice(err?.message || "Failed to add competitor.");
+    } finally {
+      setCompBusy(false);
+    }
+  };
+
+  const handleBulkAddCompetitors = async () => {
+    const entries = compBulkText
+      .split(/[\n,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!entries.length) return;
+    setCompBusy(true);
+    setCompNotice(null);
+    try {
+      for (const raw of entries) {
+        const cleanName = raw.replace(/^https?:\/\/(www\.)?/, "").split("/")[0].replace(/^@/, "");
+        await api.addSocialProfile({
+          role: "leader",
+          name: cleanName || raw,
+          platform: compPlatform,
+          handle: raw,
+          niche: brandNiche,
+        });
+      }
+      setCompBulkText("");
+      setCompBulkOpen(false);
+      await loadSocialBrands();
+      setCompNotice(`Added ${entries.length} competitor(s).`);
+    } catch (err: any) {
+      setCompNotice(err?.message || "Bulk add failed.");
+    } finally {
+      setCompBusy(false);
+    }
+  };
+
+  const handleUploadReferences = async (files: FileList | File[] | null) => {
+    if (!files || !files.length) return;
+    const fileArr = Array.from(files);
+    setRefUploading(true);
+    setRefNotice(null);
+    try {
+      let okCount = 0;
+      for (const f of fileArr) {
+        await api.uploadSocialReference({
+          file: f,
+          title: fileArr.length === 1 && refTitle.trim() ? refTitle.trim() : "",
+          notes: refNotes.trim(),
+          focus_tags: refTags,
+          competitor_name: refCompName.trim(),
+        });
+        okCount++;
+      }
+      setRefTitle("");
+      setRefNotes("");
+      await loadSocialBrands();
+      setRefNotice(`Uploaded & extracted virality DNA from ${okCount} reference file(s). AI will automatically reference these for hooks, designs & content.`);
+    } catch (err: any) {
+      setRefNotice(err?.message || "Reference upload failed.");
+    } finally {
+      setRefUploading(false);
+    }
   };
 
   const loadSettings = () => {
@@ -944,6 +1048,302 @@ export function SettingsPage({
           </button>
         </div>
       </form>
+
+      {/* Social AI — Unlimited Competitors (Names / IDs / Handles) */}
+      <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-6 space-y-4 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+              <Users className="h-4 w-4 text-indigo-400" />
+              Social AI — Tracked Competitors ({competitorsList.length} added · No Limit)
+            </div>
+            <p className="mt-0.5 text-xs text-zinc-500">
+              Add unlimited competitor names, page IDs, handles, or profile URLs. Social AI tracks their ads, posts &amp; winning angles continuously.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setCompBulkOpen((v) => !v)}
+              className="rounded-lg border border-zinc-300 dark:border-zinc-700 px-3 py-1.5 text-[11px] font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800"
+            >
+              {compBulkOpen ? "Single Entry" : "Bulk Paste Competitors"}
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                setCompBusy(true);
+                setCompNotice(null);
+                try {
+                  const res = await api.scanCompetitorIntelligence();
+                  setCompNotice(`Scanned ${res.scanned_competitors} competitor(s): found ${res.ads.length} ads & ${res.posts.length} posts.`);
+                } catch (err: any) {
+                  setCompNotice(err?.message || "Scan failed.");
+                } finally {
+                  setCompBusy(false);
+                }
+              }}
+              disabled={compBusy || competitorsList.length === 0}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+            >
+              {compBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
+              Scan Competitor Ads &amp; Posts
+            </button>
+          </div>
+        </div>
+
+        {compBulkOpen ? (
+          <div className="space-y-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] text-zinc-400">Paste unlimited competitor names, handles, IDs, or URLs (one per line or comma-separated)</span>
+              <select
+                value={compPlatform}
+                onChange={(e) => setCompPlatform(e.target.value as SocialProfile["platform"])}
+                className="rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1 text-xs"
+              >
+                <option value="linkedin">LinkedIn</option>
+                <option value="instagram">Instagram</option>
+                <option value="youtube">YouTube</option>
+                <option value="facebook">Facebook</option>
+                <option value="x">X / Twitter</option>
+                <option value="web">Website</option>
+              </select>
+            </div>
+            <textarea
+              rows={4}
+              value={compBulkText}
+              onChange={(e) => setCompBulkText(e.target.value)}
+              placeholder={"Freshworks\nSprinklr\nhttps://www.linkedin.com/company/yellow-ai/\n@haptik"}
+              className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent p-2.5 text-xs outline-none focus:border-indigo-500"
+            />
+            <button
+              type="button"
+              onClick={handleBulkAddCompetitors}
+              disabled={compBusy}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-medium text-white hover:bg-indigo-500"
+            >
+              <Plus className="h-3.5 w-3.5" /> Add All Competitors
+            </button>
+          </div>
+        ) : (
+          <form onSubmit={handleAddCompetitor} className="grid gap-2.5 sm:grid-cols-12">
+            <input
+              value={compName}
+              onChange={(e) => setCompName(e.target.value)}
+              placeholder="Competitor Name (e.g. Yellow.ai)"
+              className="sm:col-span-4 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2 outline-none focus:border-indigo-500"
+            />
+            <select
+              value={compPlatform}
+              onChange={(e) => setCompPlatform(e.target.value as SocialProfile["platform"])}
+              className="sm:col-span-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2.5 py-2 outline-none"
+            >
+              <option value="linkedin">LinkedIn</option>
+              <option value="instagram">Instagram</option>
+              <option value="youtube">YouTube</option>
+              <option value="facebook">Facebook</option>
+              <option value="x">X / Twitter</option>
+              <option value="web">Website</option>
+            </select>
+            <input
+              value={compHandle}
+              onChange={(e) => setCompHandle(e.target.value)}
+              placeholder="Competitor Handle, ID, or Profile URL"
+              className="sm:col-span-4 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2 outline-none focus:border-indigo-500"
+            />
+            <button
+              type="submit"
+              disabled={compBusy}
+              className="sm:col-span-2 inline-flex items-center justify-center gap-1 rounded-xl bg-indigo-600 px-3 py-2 font-medium text-white hover:bg-indigo-500"
+            >
+              <Plus className="h-3.5 w-3.5" /> Add Rival
+            </button>
+          </form>
+        )}
+
+        {compNotice && <div className="text-[11px] text-emerald-400">{compNotice}</div>}
+
+        {competitorsList.length > 0 && (
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 pt-1">
+            {competitorsList.map((c) => (
+              <div
+                key={c.id}
+                className="flex items-center justify-between rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/60 px-3 py-2"
+              >
+                <div className="min-w-0">
+                  <div className="truncate font-semibold text-zinc-900 dark:text-zinc-100">{c.name}</div>
+                  <div className="truncate text-[10px] text-zinc-500">
+                    {c.platform.toUpperCase()} · @{c.handle}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => api.deleteSocialProfile(c.id).then(loadSocialBrands)}
+                  className="rounded p-1 text-zinc-500 hover:text-rose-400"
+                  title="Remove competitor"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Social AI — Unlimited Reference Creatives & Videos Uploader */}
+      <div className="rounded-xl border border-indigo-500/30 bg-white dark:bg-zinc-900/60 p-6 space-y-4 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+              <Film className="h-4 w-4 text-indigo-400" />
+              Social AI — Reference Creatives &amp; Videos ({referencesList.length} uploaded · No Limit)
+            </div>
+            <p className="mt-0.5 text-xs text-zinc-500">
+              Upload unlimited winning images, carousels, and reference videos. Social AI extracts hook patterns, design layout, pacing &amp; virality DNA to power your ideas, drafts, and carousels.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid gap-3 md:grid-cols-3">
+          <div>
+            <label className="mb-1 block text-zinc-400">Reference Title (optional)</label>
+            <input
+              value={refTitle}
+              onChange={(e) => setRefTitle(e.target.value)}
+              placeholder="e.g. Competitor Reel — Fast Hook Breakdown"
+              className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2 outline-none focus:border-indigo-500"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-zinc-400">Competitor / Brand Source (optional)</label>
+            <input
+              value={refCompName}
+              onChange={(e) => setRefCompName(e.target.value)}
+              placeholder="e.g. Synup / Birdeye / Custom"
+              className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2 outline-none focus:border-indigo-500"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-zinc-400">What AI Should Emulate</label>
+            <div className="flex flex-wrap gap-1.5 pt-1">
+              {["Hook Pattern", "Visual Design", "Virality", "Video Pacing", "Storytelling", "Carousel Layout"].map((tg) => {
+                const active = refTags.includes(tg);
+                return (
+                  <button
+                    key={tg}
+                    type="button"
+                    onClick={() =>
+                      setRefTags((prev) => (prev.includes(tg) ? prev.filter((x) => x !== tg) : [...prev, tg]))
+                    }
+                    className={`rounded-full border px-2.5 py-0.5 text-[10px] font-medium transition ${
+                      active
+                        ? "border-indigo-500 bg-indigo-500/15 text-indigo-300"
+                        : "border-zinc-300 dark:border-zinc-700 text-zinc-500"
+                    }`}
+                  >
+                    {tg}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <label className="mb-1 block text-zinc-400">Creative / Hook / Virality Notes for AI</label>
+          <textarea
+            rows={2}
+            value={refNotes}
+            onChange={(e) => setRefNotes(e.target.value)}
+            placeholder="Describe why this creative or video went viral (e.g. 'Opens with 2-sec bold warning overlay, crisp minimal UI mockup, problem-first story')..."
+            className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent p-2.5 outline-none focus:border-indigo-500"
+          />
+        </div>
+
+        <label
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => {
+            e.preventDefault();
+            handleUploadReferences(e.dataTransfer.files);
+          }}
+          className="flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-indigo-500/40 bg-indigo-500/5 px-4 py-6 text-center transition hover:border-indigo-500 hover:bg-indigo-500/10"
+        >
+          <input
+            type="file"
+            multiple
+            accept="image/*,video/mp4,video/quicktime,video/webm,video/x-m4v"
+            className="hidden"
+            onChange={(e) => {
+              handleUploadReferences(e.target.files);
+              e.target.value = "";
+            }}
+          />
+          {refUploading ? (
+            <div className="flex items-center gap-2 text-indigo-400 font-medium">
+              <Loader2 className="h-4 w-4 animate-spin" /> Uploading &amp; extracting Creative / Video Virality DNA...
+            </div>
+          ) : (
+            <>
+              <Upload className="h-6 w-6 text-indigo-400 mb-2" />
+              <div className="font-semibold text-zinc-900 dark:text-zinc-100">
+                Drop or Select Unlimited Reference Creatives &amp; Videos
+              </div>
+              <div className="mt-1 text-[11px] text-zinc-500">
+                Supports multi-file upload: PNG, JPG, WEBP, GIF, MP4, MOV, WEBM — zero count cap
+              </div>
+            </>
+          )}
+        </label>
+
+        {refNotice && <div className="text-[11px] text-emerald-400">{refNotice}</div>}
+
+        {referencesList.length > 0 && (
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 pt-2">
+            {referencesList.map((ref) => (
+              <div
+                key={ref.id}
+                className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/70 p-3 space-y-2.5 flex flex-col justify-between"
+              >
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-indigo-400 truncate">
+                      {ref.media_type === "video" ? <Video className="h-3.5 w-3.5 shrink-0" /> : <ImageIcon className="h-3.5 w-3.5 shrink-0" />}
+                      <span className="truncate">{ref.title}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => api.deleteSocialReference(ref.id).then(loadSocialBrands)}
+                      className="rounded p-1 text-zinc-500 hover:text-rose-400"
+                      title="Delete reference"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <div className="aspect-video overflow-hidden rounded-lg border border-zinc-200 dark:border-zinc-800 bg-black flex items-center justify-center">
+                    {ref.media_type === "video" ? (
+                      <video src={ref.media_url} controls className="h-full w-full object-cover" />
+                    ) : (
+                      <img src={ref.media_url} alt={ref.title} className="h-full w-full object-cover" />
+                    )}
+                  </div>
+                  {ref.extracted_dna?.hook_pattern && (
+                    <div className="text-[11px] text-zinc-600 dark:text-zinc-300 line-clamp-2">
+                      <span className="font-semibold text-indigo-400">Hook DNA:</span> {ref.extracted_dna.hook_pattern}
+                    </div>
+                  )}
+                  <div className="flex flex-wrap gap-1">
+                    {(ref.focus_tags || []).slice(0, 4).map((t) => (
+                      <span key={t} className="rounded bg-indigo-500/10 border border-indigo-500/20 px-1.5 py-0.5 text-[10px] text-indigo-300">
+                        {t}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
 
       {hasFullAccountAccess && currentUser && (
         <form onSubmit={handleSaveLimits} className="rounded-2xl border border-indigo-500/30 bg-white dark:bg-zinc-900/70 p-5 text-xs space-y-4">

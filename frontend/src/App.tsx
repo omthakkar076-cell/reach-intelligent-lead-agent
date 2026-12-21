@@ -510,7 +510,7 @@ export default function App() {
             />
           )}
 
-          {nav === "social-ai" && <SocialAiPage />}
+          {nav === "social-ai" && <SocialAiPage onNavigateSettings={() => setNav("settings")} />}
 
           {nav === "competitor-research" && (
             <CompetitorResearchPage

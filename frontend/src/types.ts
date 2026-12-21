@@ -363,6 +363,89 @@ export interface SocialBrand {
   is_active?: boolean;
 }
 
+export interface SocialVoice {
+  id: string;
+  name: string;
+  role_title: string;
+  handle: string;
+  platform: "linkedin" | "instagram" | "youtube" | "x" | "facebook";
+  tone_notes: string;
+  created_at: string;
+}
+
+export interface SocialIdea {
+  id: string;
+  title: string;
+  summary: string;
+  score: number;
+  category: "News" | "Rival ad" | "Teach" | "Opinion" | "Trend" | "Reference" | string;
+  status: "new" | "picked" | "written" | "dropped";
+  format: "Carousel" | "Image" | "Text" | "Video" | string;
+  platforms: Array<"linkedin" | "instagram" | "youtube" | "x" | "facebook" | string>;
+  voice_name: string;
+  slide_count: number;
+  draft_id?: string | null;
+  source_url?: string;
+  inspiration_label?: string;
+  created_at: string;
+}
+
+export interface SocialCompetitorAd {
+  id: string;
+  competitor_name: string;
+  platform: "linkedin" | "meta" | "google";
+  format: "Image" | "Document" | "Video" | "Carousel" | string;
+  headline: string;
+  body: string;
+  theme: string;
+  status: "running" | "stopped";
+  running_days: number;
+  first_seen: string;
+  source_url?: string;
+  thumbnail_url?: string;
+  created_at: string;
+}
+
+export interface SocialCompetitorPost {
+  id: string;
+  competitor_name: string;
+  platform: "linkedin" | "instagram" | "facebook" | "youtube";
+  title: string;
+  url: string;
+  thumbnail_url?: string;
+  media_type: "video" | "image" | "post";
+  likes_count: number;
+  engagement_label: string;
+  published_label: string;
+  published_at: string;
+  hidden?: boolean;
+  hook_summary?: string;
+  created_at: string;
+}
+
+export interface SocialReferenceAsset {
+  id: string;
+  title: string;
+  media_type: "image" | "video";
+  mime_type: string;
+  file_name: string;
+  file_size: number;
+  media_url: string;
+  blob_path?: string;
+  notes: string;
+  focus_tags: string[];
+  competitor_name?: string;
+  extracted_dna?: {
+    hook_pattern?: string;
+    visual_style?: string;
+    pacing_notes?: string;
+    virality_triggers?: string[];
+    copy_takeaway?: string;
+    ai_provider?: string;
+  };
+  created_at: string;
+}
+
 export interface SocialGoals {
   brand_name: string;
   niche: string;
@@ -370,6 +453,8 @@ export interface SocialGoals {
   brand_overview?: string;
   brand_strategy?: BrandStrategy;
   active_brand_id?: string;
+  voices?: SocialVoice[];
+  active_voice_id?: string;
   what_we_do?: string;
   real_proof_points?: string;
   content_dna?: string;
@@ -398,7 +483,7 @@ export interface SocialProfile {
   id: string;
   role: "self" | "leader";
   name: string;
-  platform: "instagram" | "linkedin" | "youtube" | "x" | "web";
+  platform: "instagram" | "linkedin" | "youtube" | "x" | "facebook" | "web";
   handle: string;
   url: string;
   followers_label: string;
@@ -494,6 +579,11 @@ export interface SocialCreative {
   scheduled_for?: string | null;
   published_at?: string | null;
   publish_result?: string | null;
+  hooks?: string[];
+  proof_notes?: Array<{ text: string; url?: string }>;
+  needs_checking?: string;
+  voice_name?: string;
+  source_mode?: string;
   created_at: string;
   updated_at: string;
 }
@@ -502,8 +592,13 @@ export interface SocialAiState {
   runtime?: string;
   goals: SocialGoals;
   brands?: SocialBrand[];
+  voices?: SocialVoice[];
   profiles: SocialProfile[];
   trends: SocialTrend[];
+  ideas?: SocialIdea[];
+  competitor_ads?: SocialCompetitorAd[];
+  competitor_posts?: SocialCompetitorPost[];
+  references?: SocialReferenceAsset[];
   creatives: SocialCreative[];
   skills_installed: string[];
 }

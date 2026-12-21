@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from urllib.parse import urlencode
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -90,18 +90,28 @@ from .social_ai import (
     approve_and_schedule_creative,
     delete_brand,
     delete_creative,
+    delete_reference_asset,
     delete_social_profile,
     discover_market_leaders,
+    drop_idea,
     generate_brand_creatives,
+    generate_social_ideas,
+    get_reference_file_path,
     get_social_ai_state,
     get_social_goals,
+    hide_competitor_post,
     list_brands,
+    list_reference_assets,
     run_autopilot_cycle,
+    save_reference_asset,
+    scan_competitor_intelligence,
     scan_viral_trends,
+    select_creative_hook,
     switch_active_brand,
     update_social_goals,
     upsert_brand,
     upsert_social_profile,
+    write_idea_to_draft,
 )
 
 CHANNEL_SETUP_GUIDES: dict[str, dict[str, Any]] = {
@@ -228,7 +238,7 @@ class LeadPitchRequest(BaseModel):
 class SocialProfileRequest(BaseModel):
     role: Literal["self", "leader"]
     name: str = Field(..., min_length=1, max_length=120)
-    platform: Literal["instagram", "linkedin", "youtube", "x", "web"]
+    platform: Literal["instagram", "linkedin", "youtube", "x", "facebook", "web"]
     handle: str = Field(..., min_length=1, max_length=300)
     niche: str = Field(default="", max_length=200)
 
@@ -1255,6 +1265,105 @@ async def social_ai_render_html_route(request: Request) -> dict[str, Any]:
         "carousel_html": render_carousel_deck_html(cr, kit, goals, theme=theme),
         "video_html": render_motion_video_html(cr, kit, goals, theme=theme),
     }
+
+
+@app.get("/api/social-ai/references")
+async def social_ai_list_references_route() -> dict[str, Any]:
+    return {"references": list_reference_assets()}
+
+
+@app.post("/api/social-ai/references/upload")
+async def social_ai_upload_reference_route(
+    file: UploadFile = File(...),
+    title: str = Form(default=""),
+    notes: str = Form(default=""),
+    focus_tags: str = Form(default="[]"),
+    competitor_name: str = Form(default=""),
+) -> dict[str, Any]:
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    try:
+        tags = json.loads(focus_tags or "[]")
+        if not isinstance(tags, list):
+            tags = []
+    except Exception:
+        tags = [x.strip() for x in str(focus_tags).split(",") if x.strip()]
+    asset = await save_reference_asset(
+        file_name=file.filename or "reference.bin",
+        mime_type=file.content_type or "application/octet-stream",
+        file_bytes=raw,
+        title=title,
+        notes=notes,
+        focus_tags=tags,
+        competitor_name=competitor_name,
+    )
+    return {"reference": asset}
+
+
+@app.get("/api/social-ai/references/{ref_id}/file")
+async def social_ai_get_reference_file_route(ref_id: str) -> Any:
+    info = get_reference_file_path(ref_id)
+    if not info:
+        raise HTTPException(status_code=404, detail="Reference media not found.")
+    fpath, mime_type, fname = info
+    return FileResponse(path=str(fpath), media_type=mime_type, filename=fname)
+
+
+@app.delete("/api/social-ai/references/{ref_id}")
+async def social_ai_delete_reference_route(ref_id: str) -> dict[str, Any]:
+    delete_reference_asset(ref_id)
+    return {"ok": True}
+
+
+@app.post("/api/social-ai/competitors/scan")
+async def social_ai_scan_competitors_route(request: Request) -> dict[str, Any]:
+    _enforce_member_task_limit(request, "social_ai")
+    return await scan_competitor_intelligence()
+
+
+@app.post("/api/social-ai/competitor-posts/{post_id}/hide")
+async def social_ai_hide_comp_post_route(post_id: str, request: Request) -> dict[str, Any]:
+    body = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
+    hide_competitor_post(post_id, hidden=bool(body.get("hidden", True)))
+    return {"ok": True}
+
+
+@app.post("/api/social-ai/ideas/generate")
+async def social_ai_generate_ideas_route(request: Request) -> dict[str, Any]:
+    _enforce_member_task_limit(request, "social_ai")
+    body = await request.json()
+    prompt_override = str((body or {}).get("prompt_override") or "")
+    count = int((body or {}).get("count") or 6)
+    ideas = await generate_social_ideas(prompt_override=prompt_override, count=count)
+    return {"ideas": ideas, "count": len(ideas)}
+
+
+@app.post("/api/social-ai/ideas/{idea_id}/write")
+async def social_ai_write_idea_route(idea_id: str, request: Request) -> dict[str, Any]:
+    _enforce_member_task_limit(request, "social_ai")
+    try:
+        return await write_idea_to_draft(idea_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/social-ai/ideas/{idea_id}/drop")
+async def social_ai_drop_idea_route(idea_id: str) -> dict[str, Any]:
+    try:
+        return {"idea": drop_idea(idea_id)}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.put("/api/social-ai/creatives/{creative_id}/hook")
+async def social_ai_select_hook_route(creative_id: str, request: Request) -> dict[str, Any]:
+    body = await request.json()
+    try:
+        cr = select_creative_hook(creative_id, str((body or {}).get("hook") or ""))
+        return {"creative": cr}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
 
 
 class ClientSignupOtpRequest(BaseModel):

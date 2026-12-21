@@ -916,3 +916,109 @@ def test_owner_full_account_access_and_client_management(monkeypatch):
             owner_client2.put("/api/admin/controls", json={"limits": prev_limits})
     finally:
         _cleanup()
+
+
+def test_unlimited_competitors_references_ideas_and_hooks():
+    import json
+
+    from app.db import get_conn
+
+    created_profiles: list[str] = []
+    created_refs: list[str] = []
+    created_ideas: list[str] = []
+    created_creatives: list[str] = []
+    try:
+        with TestClient(app) as client:
+            # 1. Unlimited competitors (add 6 distinct competitors without cap)
+            for idx in range(6):
+                res = client.post(
+                    "/api/social-ai/profiles",
+                    json={
+                        "role": "leader",
+                        "name": f"RivalOrg{idx}",
+                        "platform": "linkedin" if idx % 2 == 0 else "instagram",
+                        "handle": f"rival_handle_{idx}",
+                        "niche": "AI Automation",
+                    },
+                )
+                assert res.status_code == 200
+                created_profiles.append(res.json()["profile"]["id"])
+
+            # 2. Unlimited reference creatives (PNG) and reference videos (MP4)
+            png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
+            mp4_bytes = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
+            r_img = client.post(
+                "/api/social-ai/references/upload",
+                files={"file": ("hook-carousel.png", png_bytes, "image/png")},
+                data={
+                    "title": "High Contrast Hook Slide",
+                    "notes": "Bold 2-line contrast opener with clean whitespace",
+                    "focus_tags": json.dumps(["Hook Pattern", "Visual Design"]),
+                    "competitor_name": "RivalOrg0",
+                },
+            )
+            assert r_img.status_code == 200
+            img_ref = r_img.json()["reference"]
+            created_refs.append(img_ref["id"])
+            assert img_ref["media_type"] == "image"
+            assert img_ref["extracted_dna"]["hook_pattern"]
+
+            r_vid = client.post(
+                "/api/social-ai/references/upload",
+                files={"file": ("viral-reel-ref.mp4", mp4_bytes, "video/mp4")},
+                data={
+                    "title": "Fast-Paced Demo Reel",
+                    "notes": "2s kinetic caption hook + quick product walkthrough",
+                    "focus_tags": json.dumps(["Video Pacing", "Virality"]),
+                },
+            )
+            assert r_vid.status_code == 200
+            vid_ref = r_vid.json()["reference"]
+            created_refs.append(vid_ref["id"])
+            assert vid_ref["media_type"] == "video"
+
+            # Verify file streaming endpoint serves uploaded bytes securely
+            f_res = client.get(vid_ref["media_url"])
+            assert f_res.status_code == 200
+            assert f_res.content == mp4_bytes
+
+            # 3. Generate scored Ideas + Write one Idea to Draft + swap active Hook
+            ideas_res = client.post(
+                "/api/social-ai/ideas/generate",
+                json={"prompt_override": "Contrarian WhatsApp bot audit checklist", "count": 3},
+            )
+            assert ideas_res.status_code == 200
+            ideas_list = ideas_res.json()["ideas"]
+            assert len(ideas_list) >= 2
+            created_ideas.extend(i["id"] for i in ideas_list)
+
+            wr = client.post(f"/api/social-ai/ideas/{ideas_list[0]['id']}/write")
+            assert wr.status_code == 200
+            draft = wr.json()["creative"]
+            assert draft is not None
+            created_creatives.append(draft["id"])
+            assert len(draft["hooks"]) == 3
+            assert draft["needs_checking"]
+
+            sw = client.put(
+                f"/api/social-ai/creatives/{draft['id']}/hook",
+                json={"hook": draft["hooks"][1]},
+            )
+            assert sw.status_code == 200
+            assert sw.json()["creative"]["hook_line_1"] == draft["hooks"][1][:120]
+
+            # 4. State returns all voices, ideas, references, profiles, creatives
+            st = client.get("/api/social-ai/state").json()
+            assert len([r for r in st["references"] if r["id"] in created_refs]) == 2
+            assert len([p for p in st["profiles"] if p["id"] in created_profiles]) == 6
+    finally:
+        with get_conn() as conn:
+            for pid in created_profiles:
+                conn.execute("DELETE FROM social_profiles WHERE id = ?", (pid,))
+            for iid in created_ideas:
+                conn.execute("DELETE FROM social_ideas WHERE id = ?", (iid,))
+            for cid in created_creatives:
+                conn.execute("DELETE FROM social_creatives WHERE id = ?", (cid,))
+        with TestClient(app) as client:
+            for rid in created_refs:
+                client.delete(f"/api/social-ai/references/{rid}")

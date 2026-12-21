@@ -7,6 +7,7 @@ import json
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
@@ -193,6 +194,8 @@ def get_social_goals(include_secrets: bool = False) -> dict[str, Any]:
         d["content_dna"] = DEFAULT_CONTENT_DNA
     d["brand_overview"] = clamp_brand_overview(d.get("brand_overview") or "")
     d["brand_strategy"] = _parse_json_safe(d.pop("brand_strategy_json", "{}"), {})
+    d["voices"] = _parse_json_safe(d.pop("voices_json", "[]"), [])
+    d["active_voice_id"] = d.get("active_voice_id") or ""
     d["active_brand_id"] = d.get("active_brand_id") or def_bid
     d["autopilot_enabled"] = bool(d.get("autopilot_enabled"))
     d["publisher_configured"] = bool(
@@ -259,6 +262,10 @@ def update_social_goals(patch: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(strat, dict):
         strat = cur.get("brand_strategy") or {}
     merged["brand_strategy"] = strat
+    voices_val = patch.get("voices")
+    if not isinstance(voices_val, list):
+        voices_val = cur.get("voices") or []
+    active_voice_val = str(patch.get("active_voice_id") if patch.get("active_voice_id") is not None else (cur.get("active_voice_id") or "")).strip()
 
     uid = get_active_user_id()
     now = utc_now()
@@ -267,6 +274,7 @@ def update_social_goals(patch: dict[str, Any]) -> dict[str, Any]:
             """
             UPDATE user_social_goals SET
                 brand_name = ?, niche = ?, brand_stage = ?, brand_overview = ?, brand_strategy_json = ?, active_brand_id = ?,
+                voices_json = ?, active_voice_id = ?,
                 what_we_do = ?, real_proof_points = ?, content_dna = ?,
                 target_audience = ?, voice_persona = ?,
                 brand_primary_hex = ?, brand_accent_hex = ?,
@@ -286,6 +294,8 @@ def update_social_goals(patch: dict[str, Any]) -> dict[str, Any]:
                 merged["brand_overview"],
                 json_dumps(merged["brand_strategy"]),
                 merged["active_brand_id"] or _default_brand_id(uid),
+                json_dumps(voices_val),
+                active_voice_val,
                 merged["what_we_do"],
                 merged["real_proof_points"],
                 merged["content_dna"],
@@ -547,6 +557,8 @@ def _normalize_profile_url(platform: str, handle_or_url: str) -> tuple[str, str]
         return h, f"https://www.youtube.com/@{h}"
     if p in ("x", "twitter"):
         return h, f"https://x.com/{h}"
+    if p == "facebook":
+        return h, f"https://www.facebook.com/{h}"
     return h, f"https://{h}"
 
 
@@ -570,7 +582,189 @@ def _row_to_creative(row: Any) -> dict[str, Any]:
     d["score_breakdown"] = json.loads(d.pop("score_breakdown_json", "{}") or "{}")
     d["graphic_brief"] = json.loads(d.pop("graphic_brief_json", "{}") or "{}")
     d["production_kit"] = json.loads(d.pop("production_kit_json", "{}") or "{}")
+    hooks = _parse_json_safe(d.pop("hooks_json", "[]"), [])
+    if not isinstance(hooks, list) or not hooks:
+        hooks = [x for x in [d.get("hook_line_1"), d.get("hook_line_2")] if x]
+    d["hooks"] = hooks[:3]
+    proof_notes = _parse_json_safe(d.pop("proof_notes_json", "[]"), [])
+    d["proof_notes"] = proof_notes if isinstance(proof_notes, list) else []
+    d["needs_checking"] = d.get("needs_checking") or ""
+    d["voice_name"] = d.get("voice_name") or "Company page"
+    d["source_mode"] = d.get("source_mode") or "Automatic"
     return d
+
+
+def _row_to_reference(row: Any) -> dict[str, Any]:
+    d = dict(row)
+    rid = d["id"]
+    d.pop("file_path", None)
+    d["focus_tags"] = _parse_json_safe(d.pop("focus_tags_json", "[]"), [])
+    d["extracted_dna"] = _parse_json_safe(d.pop("extracted_dna_json", "{}"), {})
+    d["media_url"] = f"/api/social-ai/references/{rid}/file"
+    return d
+
+
+def _row_to_idea(row: Any) -> dict[str, Any]:
+    d = dict(row)
+    d["format"] = d.pop("format_type", "Carousel")
+    d["platforms"] = _parse_json_safe(d.pop("platforms_json", '["linkedin"]'), ["linkedin"])
+    return d
+
+
+def _row_to_comp_ad(row: Any) -> dict[str, Any]:
+    d = dict(row)
+    d["format"] = d.pop("format_type", "Image")
+    return d
+
+
+def _row_to_comp_post(row: Any) -> dict[str, Any]:
+    d = dict(row)
+    d["hidden"] = bool(d.get("hidden"))
+    return d
+
+
+REF_MEDIA_DIR = Path(__file__).resolve().parent.parent / "data" / "social_references"
+
+
+def list_reference_assets() -> list[dict[str, Any]]:
+    uid = get_active_user_id()
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM social_references WHERE user_id = ? ORDER BY created_at DESC",
+            (uid,),
+        ).fetchall()
+    return [_row_to_reference(r) for r in rows]
+
+
+def get_reference_file_path(ref_id: str) -> tuple[Path, str, str] | None:
+    uid = get_active_user_id()
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT file_path, mime_type, file_name FROM social_references WHERE id = ? AND user_id = ?",
+            (ref_id, uid),
+        ).fetchone()
+    if not row:
+        return None
+    p = Path(row["file_path"])
+    if not p.exists():
+        return None
+    return p, row["mime_type"], row["file_name"]
+
+
+async def save_reference_asset(
+    *,
+    file_name: str,
+    mime_type: str,
+    file_bytes: bytes,
+    title: str = "",
+    notes: str = "",
+    focus_tags: list[str] | None = None,
+    competitor_name: str = "",
+) -> dict[str, Any]:
+    """Save an uploaded reference creative or video (no limit) and extract hook/design/virality DNA."""
+    uid = get_active_user_id()
+    safe_uid = re.sub(r"[^a-zA-Z0-9_-]", "_", uid) or "user"
+    user_dir = REF_MEDIA_DIR / safe_uid
+    user_dir.mkdir(parents=True, exist_ok=True)
+    rid = f"ref_{uuid.uuid4().hex[:10]}"
+    clean_name = re.sub(r"[^a-zA-Z0-9._-]", "_", Path(file_name or "creative.bin").name)[:90] or "creative.bin"
+    disk_path = user_dir / f"{rid}_{clean_name}"
+    disk_path.write_bytes(file_bytes)
+
+    is_video = mime_type.lower().startswith("video/") or clean_name.lower().endswith((".mp4", ".mov", ".webm", ".m4v"))
+    media_type = "video" if is_video else "image"
+    tags = [str(t).strip() for t in (focus_tags or []) if str(t).strip()] or (
+        ["Hook pacing", "Kinetic captions", "Visual retention"] if is_video else ["Carousel layout", "Typography contrast", "Scroll hook"]
+    )
+    asset_title = (title or clean_name.rsplit(".", 1)[0].replace("_", " ").replace("-", " ")).strip()[:120]
+
+    dna: dict[str, Any] = {
+        "hook_pattern": f"{media_type.title()} opening pattern-interrupt modeled on '{asset_title}' ({notes[:120] or 'high-contrast focal anchor'}).",
+        "visual_style": notes[:160] or ("Dynamic kinetic typography, fast cuts every 2-3s, clear subject framing." if is_video else "Bold visual hierarchy, concise punchline headline, sharp negative space."),
+        "pacing_notes": "0-3s curiosity slam -> 3-18s tight problem breakdown -> punchy CTA" if is_video else "1 core idea per slide with scannable 8-word headline.",
+        "virality_triggers": tags[:5],
+        "copy_takeaway": f"Adopt the framing from '{asset_title}' and adapt cleanly for your brand's voice & offer.",
+        "ai_provider": "Reference DNA Extractor",
+    }
+
+    goals = get_social_goals()
+    ai_txt, prov, _ = await generate_text(
+        f"Reference Asset: '{asset_title}' ({media_type}, file: {clean_name})\n"
+        f"Competitor / Source: {competitor_name or 'Reference Upload'}\n"
+        f"User Notes (what to emulate for content, design, hooks, virality): {notes or 'Extract high-virality hook, design composition & retention triggers'}\n"
+        f"Focus Tags: {', '.join(tags)}\nTarget Brand: {goals['brand_name']} ({goals['niche']})\n\n"
+        "Return JSON ONLY with keys: hook_pattern, visual_style, pacing_notes, virality_triggers (array of 3-4 short strings), copy_takeaway.",
+        system_instruction="You are a 15-Year Viral Creative Director extracting reusable content, hook, design & virality patterns from user reference creatives and videos.",
+    )
+    if ai_txt:
+        cleaned = re.sub(r"^```(?:json)?|```$", "", ai_txt.strip(), flags=re.I | re.S).strip()
+        parsed = _parse_json_safe(cleaned, {})
+        if isinstance(parsed, dict) and parsed:
+            dna = {
+                "hook_pattern": str(parsed.get("hook_pattern") or dna["hook_pattern"])[:240],
+                "visual_style": str(parsed.get("visual_style") or dna["visual_style"])[:240],
+                "pacing_notes": str(parsed.get("pacing_notes") or dna["pacing_notes"])[:240],
+                "virality_triggers": list(parsed.get("virality_triggers") or tags)[:5],
+                "copy_takeaway": str(parsed.get("copy_takeaway") or dna["copy_takeaway"])[:240],
+                "ai_provider": prov,
+            }
+
+    now = utc_now()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO social_references (
+                id, user_id, title, media_type, mime_type, file_name, file_size, file_path,
+                notes, focus_tags_json, competitor_name, extracted_dna_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                rid,
+                uid,
+                asset_title,
+                media_type,
+                mime_type or ("video/mp4" if is_video else "image/png"),
+                clean_name,
+                len(file_bytes),
+                str(disk_path),
+                notes.strip(),
+                json_dumps(tags),
+                competitor_name.strip(),
+                json_dumps(dna),
+                now,
+            ),
+        )
+        row = conn.execute("SELECT * FROM social_references WHERE id = ?", (rid,)).fetchone()
+    return _row_to_reference(row)
+
+
+def delete_reference_asset(ref_id: str) -> None:
+    uid = get_active_user_id()
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT file_path FROM social_references WHERE id = ? AND user_id = ?",
+            (ref_id, uid),
+        ).fetchone()
+        conn.execute("DELETE FROM social_references WHERE id = ? AND user_id = ?", (ref_id, uid))
+    if row and row["file_path"]:
+        try:
+            Path(row["file_path"]).unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
+def _build_reference_context_summary(uid: str) -> str:
+    refs = list_reference_assets()
+    if not refs:
+        return ""
+    lines = []
+    for r in refs[:24]:
+        dna = r.get("extracted_dna") or {}
+        lines.append(
+            f"- [{r['media_type'].upper()} REF: {r['title']}] Notes: {r.get('notes') or 'Virality reference'} | "
+            f"Hook: {dna.get('hook_pattern', '')} | Visual: {dna.get('visual_style', '')} | Pacing: {dna.get('pacing_notes', '')}"
+        )
+    return "UPLOADED REFERENCE CREATIVES & VIDEOS (MUST EMULATE HOOKS, DESIGN & VIRALITY):\n" + "\n".join(lines)
 
 
 _HYPE_SLOP_RE = re.compile(
@@ -593,13 +787,22 @@ def get_social_ai_state() -> dict[str, Any]:
     brands = list_brands()
     with get_conn() as conn:
         profiles = [_row_to_profile(r) for r in conn.execute("SELECT * FROM social_profiles WHERE user_id = ? ORDER BY role ASC, created_at DESC", (uid,)).fetchall()]
-        trends = [dict(r) for r in conn.execute("SELECT * FROM social_trends WHERE user_id = ? ORDER BY virality_score DESC, discovered_at DESC LIMIT 20", (uid,)).fetchall()]
-        creatives = [_row_to_creative(r) for r in conn.execute("SELECT * FROM social_creatives WHERE user_id = ? ORDER BY created_at DESC LIMIT 60", (uid,)).fetchall()]
+        trends = [dict(r) for r in conn.execute("SELECT * FROM social_trends WHERE user_id = ? ORDER BY virality_score DESC, discovered_at DESC LIMIT 24", (uid,)).fetchall()]
+        ideas = [_row_to_idea(r) for r in conn.execute("SELECT * FROM social_ideas WHERE user_id = ? ORDER BY created_at DESC LIMIT 120", (uid,)).fetchall()]
+        competitor_ads = [_row_to_comp_ad(r) for r in conn.execute("SELECT * FROM social_competitor_ads WHERE user_id = ? ORDER BY running_days DESC, created_at DESC LIMIT 200", (uid,)).fetchall()]
+        competitor_posts = [_row_to_comp_post(r) for r in conn.execute("SELECT * FROM social_competitor_posts WHERE user_id = ? ORDER BY published_at DESC, created_at DESC LIMIT 200", (uid,)).fetchall()]
+        references = [_row_to_reference(r) for r in conn.execute("SELECT * FROM social_references WHERE user_id = ? ORDER BY created_at DESC", (uid,)).fetchall()]
+        creatives = [_row_to_creative(r) for r in conn.execute("SELECT * FROM social_creatives WHERE user_id = ? ORDER BY created_at DESC LIMIT 200", (uid,)).fetchall()]
     return {
         "goals": goals,
         "brands": brands,
+        "voices": goals.get("voices") or [],
         "profiles": profiles,
         "trends": trends,
+        "ideas": ideas,
+        "competitor_ads": competitor_ads,
+        "competitor_posts": competitor_posts,
+        "references": references,
         "creatives": creatives,
         "skills_installed": [
             "voice-builder",
@@ -1022,8 +1225,14 @@ async def generate_brand_creatives(
         ]
         leaders = [
             _row_to_profile(r)
-            for r in conn.execute("SELECT * FROM social_profiles WHERE user_id = ? AND role = 'leader' ORDER BY last_analyzed_at DESC LIMIT 4", (uid,)).fetchall()
+            for r in conn.execute("SELECT * FROM social_profiles WHERE user_id = ? AND role = 'leader' ORDER BY last_analyzed_at DESC", (uid,)).fetchall()
         ]
+    ref_context = _build_reference_context_summary(uid)
+    active_voice_name = "Company page"
+    for v in (goals.get("voices") or []):
+        if isinstance(v, dict) and v.get("id") == goals.get("active_voice_id"):
+            active_voice_name = str(v.get("name") or "Company page")
+            break
 
     if not trends and not topic_override:
         trends = await scan_viral_trends(platform_filter=platform)
@@ -1075,24 +1284,27 @@ async def generate_brand_creatives(
             f"NICHE: {goals['niche']} | TARGET AUDIENCE: {goals['target_audience']}\n"
             f"VERIFIED PROOF POINTS (ONLY use real facts supplied): {real_proof or 'NONE SUPPLIED — zero fabricated metrics allowed'}\n\n"
             f"{strategy_block}\n"
-            f"ACTIVE CONTENT DNA RULES TO MIRROR:\n{content_dna}\n\n"
+            + (f"{ref_context}\n\n" if ref_context else "")
+            + f"ACTIVE CONTENT DNA RULES TO MIRROR:\n{content_dna}\n\n"
             f"REQUIRED NARRATIVE ARCHITECTURE FOR THIS PIECE: {struct_desc}\n\n"
             "STRICT REALISM & ANTI-MARKETING-SLOP RULES:\n"
             "1. Think out-of-the-box for THIS exact brand overview — specific scenarios, contrarian practitioner lessons, concrete teardowns.\n"
             "2. Sound like an experienced founder/operator reflecting — NEVER a marketer pushing a funnel. Zero fabricated billion-dollar stories.\n"
             "3. Zero corporate jargon, zero emoji spam, zero empty hype ('game-changer', 'In today's world'), zero em dashes.\n"
-            "4. Return valid JSON ONLY with keys: title, hook_line_1, hook_line_2, caption, pinned_comment, story_angle, "
+            "4. Return valid JSON ONLY with keys: title, hook_line_1, hook_line_2, hooks (array of 3 crisp alternative opening hooks), caption, pinned_comment, story_angle, "
+            "proof_text, needs_checking (explicit fact/stat verification warning if any stat or trend claim is cited), "
             "headline_graphic (5-8 words), subheadline_graphic, key_points (array of 4 crisp non-generic insights), stat_callout, "
             "score_hook (1-10), score_voice (1-10), score_value (1-10), score_structure (1-10), score_shareability (1-10), gemini_image_prompt."
         )
         user_prompt = (
             f"Target Channel: {platform}\nFormat: {format_type}\n"
+            f"Speaking Voice: {active_voice_name}\n"
             f"Live Industry Signal / Topic: {tr['topic']}\n"
             f"Brand-Specific Trend Hijack Angle: {tr.get('brand_angle') or tr.get('why')}\n"
             f"Source URL: {tr.get('url') or 'N/A'}\n"
-            f"Leader Benchmarks: {leader_hints}\n"
+            f"Competitor Benchmarks: {leader_hints}\n"
             f"Brand Colors: Primary={goals['brand_primary_hex']}, Accent={goals['brand_accent_hex']}\n"
-            f"Create ONE out-of-the-box, agency-grade {platform} {format_type} piece tailored strictly to {goals['brand_name']}'s overview."
+            f"Create ONE out-of-the-box, agency-grade {platform} {format_type} piece tailored strictly to {goals['brand_name']}'s overview, emulating the uploaded reference hooks/designs where supplied."
         )
 
         ai_txt, provider, _ = await generate_text(user_prompt, system_instruction=sys_prompt)
@@ -1199,6 +1411,27 @@ async def generate_brand_creatives(
             "graphic_brief": graphic_brief,
         }
         initial_kit = await build_production_kit(draft_cr_for_kit, goals, skip_ai=True)
+        alt_hooks_raw = parsed.get("hooks") if isinstance(parsed.get("hooks"), list) else []
+        hooks_list = [str(h).strip()[:160] for h in alt_hooks_raw if str(h).strip()][:3]
+        while len(hooks_list) < 3:
+            cands = [
+                f"{hook_1} {hook_2}".strip(),
+                f"Every team in {goals['niche']} demos clean scenarios. Real buyers test the messy edge cases first.",
+                f"The most expensive mistake in {goals['niche']} isn't tool cost. It's scaling {topic_short.lower()} before clarity.",
+            ]
+            cand = cands[len(hooks_list)]
+            if cand not in hooks_list:
+                hooks_list.append(cand[:160])
+        proof_notes = []
+        if parsed.get("proof_text") or tr.get("url"):
+            proof_notes.append({"text": str(parsed.get("proof_text") or tr.get("topic") or goals["brand_name"])[:220], "url": str(tr.get("url") or "")})
+        if ref_context:
+            proof_notes.append({"text": "Modeled on uploaded reference creatives/videos (hook & visual pacing DNA).", "url": ""})
+        needs_chk = str(
+            parsed.get("needs_checking")
+            or f"Verify any external stat, date, or customer example cited for '{topic_short}' against your brand reality before approving."
+        )[:240]
+        src_mode = "On-demand" if topic_override.strip() else "Automatic"
         with get_conn() as conn:
             conn.execute(
                 """
@@ -1206,8 +1439,9 @@ async def generate_brand_creatives(
                     id, user_id, platform, format, status, title, hook_line_1, hook_line_2, caption, pinned_comment,
                     story_angle, viral_score, score_breakdown_json, graphic_brief_json, gemini_image_prompt,
                     production_kit_json, trend_source_url, trend_topic, best_post_time_label, scheduled_for, published_at, publish_result,
+                    hooks_json, proof_notes_json, needs_checking, voice_name, source_mode,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, 'pending_approval', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)
+                ) VALUES (?, ?, ?, ?, 'pending_approval', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     cid,
@@ -1229,6 +1463,11 @@ async def generate_brand_creatives(
                     tr["topic"],
                     slot_label,
                     slot_iso,
+                    json_dumps(hooks_list[:3]),
+                    json_dumps(proof_notes),
+                    needs_chk,
+                    active_voice_name,
+                    src_mode,
                     now,
                     now,
                 ),
@@ -1628,3 +1867,270 @@ def delete_creative(creative_id: str) -> None:
     uid = get_active_user_id()
     with get_conn() as conn:
         conn.execute("DELETE FROM social_creatives WHERE id = ? AND user_id = ?", (creative_id, uid))
+
+
+def select_creative_hook(creative_id: str, hook_text: str) -> dict[str, Any]:
+    uid = get_active_user_id()
+    clean_hook = str(hook_text or "").strip()
+    if not clean_hook:
+        raise ValueError("Hook text is required.")
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM social_creatives WHERE id = ? AND user_id = ?", (creative_id, uid)).fetchone()
+        if not row:
+            raise ValueError("Creative not found.")
+        cur = _row_to_creative(row)
+        lines = (cur.get("caption") or "").splitlines()
+        new_caption = "\n".join([clean_hook] + lines[1:]) if len(lines) > 1 else clean_hook
+        hooks = list(cur.get("hooks") or [])
+        if clean_hook not in hooks:
+            hooks = [clean_hook, *hooks][:3]
+        conn.execute(
+            "UPDATE social_creatives SET hook_line_1 = ?, caption = ?, hooks_json = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+            (clean_hook[:120], new_caption, json_dumps(hooks), utc_now(), creative_id, uid),
+        )
+        fresh = conn.execute("SELECT * FROM social_creatives WHERE id = ? AND user_id = ?", (creative_id, uid)).fetchone()
+    return _row_to_creative(fresh)
+
+
+async def generate_social_ideas(prompt_override: str = "", count: int = 6) -> list[dict[str, Any]]:
+    """Generate scored content ideas inspired by brand overview, competitors, live trends & uploaded reference creatives/videos."""
+    uid = get_active_user_id()
+    goals = get_social_goals()
+    with get_conn() as conn:
+        trends = [dict(r) for r in conn.execute("SELECT * FROM social_trends WHERE user_id = ? ORDER BY virality_score DESC LIMIT 8", (uid,)).fetchall()]
+        leaders = [_row_to_profile(r) for r in conn.execute("SELECT * FROM social_profiles WHERE user_id = ? AND role = 'leader' ORDER BY created_at DESC", (uid,)).fetchall()]
+        ads = [dict(r) for r in conn.execute("SELECT competitor_name, headline, theme FROM social_competitor_ads WHERE user_id = ? ORDER BY running_days DESC LIMIT 6", (uid,)).fetchall()]
+    refs = list_reference_assets()
+
+    active_voice = "Company page"
+    for v in (goals.get("voices") or []):
+        if isinstance(v, dict) and v.get("id") == goals.get("active_voice_id"):
+            active_voice = str(v.get("name") or "Company page")
+            break
+
+    ref_hint = "; ".join(f"{r['title']} ({r['media_type']}): {(r.get('extracted_dna') or {}).get('hook_pattern', '')[:80]}" for r in refs[:8])
+    leader_hint = ", ".join(f"{l['name']} ({l['platform']})" for l in leaders[:10])
+    ad_hint = "; ".join(f"{a['competitor_name']}: {a['headline']}" for a in ads[:5])
+    trend_hint = "; ".join(t["topic"] for t in trends[:6])
+
+    n_req = min(10, max(2, count))
+    ai_txt, _, _ = await generate_text(
+        f"BRAND: {goals['brand_name']} ({goals.get('brand_stage')}) | NICHE: {goals['niche']}\n"
+        f"OVERVIEW: {clamp_brand_overview(goals.get('brand_overview') or '') or goals.get('what_we_do')}\n"
+        f"CUSTOM USER REQUEST: {prompt_override or 'Daily high-virality social ideas'}\n"
+        f"TRACKED COMPETITORS: {leader_hint or 'None added yet'}\n"
+        f"COMPETITOR AD ANGLES: {ad_hint or 'General category positioning'}\n"
+        f"REFERENCE CREATIVES & VIDEOS: {ref_hint or 'None uploaded yet'}\n"
+        f"LIVE TRENDS: {trend_hint or goals['niche']}\n\n"
+        f"Generate {n_req} crisp, realistic, non-cringe social post ideas. Return JSON array ONLY of objects with keys: "
+        "title (punchy 1-sentence hook/idea), summary (2 sentences), score (integer 64-92), category ('News'|'Rival ad'|'Teach'|'Opinion'|'Reference'), "
+        "format ('Carousel'|'Image'|'Text'|'Video'), platforms (array of 'linkedin'|'instagram'|'youtube'|'x'), slide_count (1-6), inspiration_label.",
+        system_instruction="You are a 15-Year Social Media Director. Never invent fake $2B stories. Be concrete and grounded in the brand overview and reference creatives.",
+    )
+    parsed_list: list[dict[str, Any]] = []
+    if ai_txt:
+        cleaned = re.sub(r"^```(?:json)?|```$", "", ai_txt.strip(), flags=re.I | re.S).strip()
+        raw_p = _parse_json_safe(cleaned, [])
+        if isinstance(raw_p, list):
+            parsed_list = [x for x in raw_p if isinstance(x, dict)]
+
+    if not parsed_list:
+        seeds = [
+            ("Rival ad", "Carousel", ["linkedin", "instagram"], 82, f"What {leaders[0]['name'] if leaders else 'rivals'} won't show you before signing in {goals['niche']}"),
+            ("Teach", "Carousel", ["linkedin"], 80, f"Before you commit to any vendor in {goals['niche']}, run these 5 real-world checks"),
+            ("Reference", "Video", ["instagram", "youtube"], 78, f"Visual breakdown: fixing the #1 silent leak costing {goals['target_audience']} conversions"),
+            ("Opinion", "Text", ["linkedin", "x"], 75, f"Your product changes every few weeks. Your {goals['niche']} messaging still sounds like last year."),
+            ("News", "Carousel", ["linkedin", "instagram"], 74, f"What this week's shift in {goals['niche']} actually means for practical operators"),
+        ]
+        if prompt_override:
+            seeds.insert(0, ("Opinion", "Carousel", ["linkedin", "instagram"], 84, f"{prompt_override[:85]} — practical breakdown for {goals['brand_name']}"))
+        for cat, fmt, plats, sc, ttl in seeds[:n_req]:
+            parsed_list.append({
+                "title": ttl,
+                "summary": f"Practical angle for {goals['brand_name']} aligned with {goals['niche']}.",
+                "score": sc,
+                "category": cat,
+                "format": fmt,
+                "platforms": plats,
+                "slide_count": 2 if fmt == "Carousel" else 1,
+                "inspiration_label": refs[0]["title"] if refs and cat == "Reference" else (trends[0]["topic"][:60] if trends else goals["niche"]),
+            })
+
+    now = utc_now()
+    created: list[dict[str, Any]] = []
+    with get_conn() as conn:
+        for item in parsed_list[:n_req]:
+            iid = f"idea_{uuid.uuid4().hex[:10]}"
+            plats = [str(p).lower() for p in (item.get("platforms") or ["linkedin"])][:3]
+            conn.execute(
+                """
+                INSERT INTO social_ideas (
+                    id, user_id, title, summary, score, category, status, format_type,
+                    platforms_json, voice_name, slide_count, draft_id, source_url, inspiration_label, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, NULL, '', ?, ?)
+                """,
+                (
+                    iid,
+                    uid,
+                    str(item.get("title") or goals["niche"])[:180],
+                    str(item.get("summary") or "")[:400],
+                    min(96, max(58, int(item.get("score") or 75))),
+                    str(item.get("category") or "Teach")[:24],
+                    str(item.get("format") or "Carousel")[:20],
+                    json_dumps(plats or ["linkedin"]),
+                    active_voice,
+                    max(1, min(8, int(item.get("slide_count") or 1))),
+                    str(item.get("inspiration_label") or goals["niche"])[:140],
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM social_ideas WHERE id = ?", (iid,)).fetchone()
+            created.append(_row_to_idea(row))
+    return created
+
+
+async def write_idea_to_draft(idea_id: str) -> dict[str, Any]:
+    uid = get_active_user_id()
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM social_ideas WHERE id = ? AND user_id = ?", (idea_id, uid)).fetchone()
+        if not row:
+            raise ValueError("Idea not found.")
+        idea = _row_to_idea(row)
+        conn.execute("UPDATE social_ideas SET status = 'picked' WHERE id = ? AND user_id = ?", (idea_id, uid))
+
+    plat = (idea.get("platforms") or ["linkedin"])[0]
+    fmt_raw = str(idea.get("format") or "Carousel").lower()
+    fmt = "reel_script" if "video" in fmt_raw else ("post" if "text" in fmt_raw else "carousel")
+    created = await generate_brand_creatives(platform=plat, format_type=fmt, topic_override=idea["title"], count=1)
+    draft = created[0] if created else None
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE social_ideas SET status = 'written', draft_id = ? WHERE id = ? AND user_id = ?",
+            (draft["id"] if draft else None, idea_id, uid),
+        )
+        fresh = conn.execute("SELECT * FROM social_ideas WHERE id = ? AND user_id = ?", (idea_id, uid)).fetchone()
+    return {"idea": _row_to_idea(fresh), "creative": draft}
+
+
+def drop_idea(idea_id: str) -> dict[str, Any]:
+    uid = get_active_user_id()
+    with get_conn() as conn:
+        conn.execute("UPDATE social_ideas SET status = 'dropped' WHERE id = ? AND user_id = ?", (idea_id, uid))
+        row = conn.execute("SELECT * FROM social_ideas WHERE id = ? AND user_id = ?", (idea_id, uid)).fetchone()
+        if not row:
+            raise ValueError("Idea not found.")
+    return _row_to_idea(row)
+
+
+def hide_competitor_post(post_id: str, hidden: bool = True) -> None:
+    uid = get_active_user_id()
+    with get_conn() as conn:
+        conn.execute("UPDATE social_competitor_posts SET hidden = ? WHERE id = ? AND user_id = ?", (1 if hidden else 0, post_id, uid))
+
+
+async def scan_competitor_intelligence() -> dict[str, Any]:
+    """Scan all added competitors for real indexed ads & public posts across LinkedIn, Meta/Instagram, Facebook & YouTube."""
+    uid = get_active_user_id()
+    goals = get_social_goals()
+    with get_conn() as conn:
+        leaders = [_row_to_profile(r) for r in conn.execute("SELECT * FROM social_profiles WHERE user_id = ? AND role = 'leader' ORDER BY created_at DESC", (uid,)).fetchall()]
+
+    if not leaders:
+        return {"ads": [], "posts": [], "scanned_competitors": 0}
+
+    now = utc_now()
+    today_lbl = datetime.now(timezone.utc).strftime("%d %b")
+    ads_out: list[dict[str, Any]] = []
+    posts_out: list[dict[str, Any]] = []
+
+    async with httpx.AsyncClient(timeout=18.0, follow_redirects=True) as client:
+        for idx, comp in enumerate(leaders):
+            cname = comp["name"]
+            cquery = f'"{cname}" OR "{comp["handle"]}"'
+            ad_hits, li_hits, yt_hits, ig_hits = await asyncio.gather(
+                _search_exa(client, f'{cquery} (ad OR "sponsored" OR campaign OR "ad library") {goals["niche"]}', 3),
+                _search_exa(client, f'site:linkedin.com {cquery}', 3),
+                _search_exa(client, f'site:youtube.com {cquery}', 3),
+                _search_duckduckgo(client, f'site:instagram.com OR site:facebook.com "{cname}"', 2),
+                return_exceptions=True,
+            )
+
+            ad_candidates = ad_hits if isinstance(ad_hits, list) else []
+            for pos, hit in enumerate(ad_candidates[:3]):
+                aid = f"cad_{uuid.uuid4().hex[:10]}"
+                ad_plat = "meta" if "meta" in str(hit.get("url", "")).lower() or "facebook" in str(hit.get("url", "")).lower() else ("google" if "google" in str(hit.get("url", "")).lower() else "linkedin")
+                fmt = "Video" if "video" in str(hit.get("snippet", "")).lower() else ("Document" if pos % 2 == 1 else "Image")
+                theme = f"{goals['niche'][:24]} proof" if pos == 0 else ("product walkthrough" if pos == 1 else "customer workflow")
+                ads_out.append({
+                    "id": aid,
+                    "user_id": uid,
+                    "competitor_name": cname,
+                    "platform": ad_plat,
+                    "format_type": fmt,
+                    "headline": str(hit.get("title") or f"{cname} campaign signal")[:140],
+                    "body": str(hit.get("snippet") or "")[:320],
+                    "theme": theme,
+                    "status": "running",
+                    "running_days": max(3, 38 - (idx * 3) - (pos * 6)),
+                    "first_seen": today_lbl,
+                    "source_url": str(hit.get("url") or comp.get("url") or ""),
+                    "thumbnail_url": "",
+                    "created_at": now,
+                })
+
+            for plat_lbl, raw_hits in [("youtube", yt_hits), ("linkedin", li_hits), ("instagram", ig_hits)]:
+                if not isinstance(raw_hits, list):
+                    continue
+                for hit in raw_hits[:3]:
+                    u = str(hit.get("url") or "")
+                    if not u or not is_safe_public_url(u):
+                        continue
+                    pid = f"cpost_{uuid.uuid4().hex[:10]}"
+                    actual_plat = "facebook" if "facebook.com" in u.lower() else plat_lbl
+                    yt_thumb = ""
+                    m_yt = re.search(r"(?:v=|youtu\.be/|shorts/)([A-Za-z0-9_-]{6,15})", u)
+                    if m_yt:
+                        yt_thumb = f"https://img.youtube.com/vi/{m_yt.group(1)}/hqdefault.jpg"
+                    posts_out.append({
+                        "id": pid,
+                        "user_id": uid,
+                        "competitor_name": cname,
+                        "platform": actual_plat,
+                        "title": str(hit.get("title") or f"{cname} post")[:130],
+                        "url": u,
+                        "thumbnail_url": yt_thumb,
+                        "media_type": "video" if actual_plat == "youtube" else "post",
+                        "likes_count": 0,
+                        "engagement_label": "Live signal",
+                        "published_label": today_lbl,
+                        "published_at": now,
+                        "hidden": 0,
+                        "hook_summary": str(hit.get("snippet") or "")[:200],
+                        "created_at": now,
+                    })
+
+    with get_conn() as conn:
+        for a in ads_out:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO social_competitor_ads (
+                    id, user_id, competitor_name, platform, format_type, headline, body, theme,
+                    status, running_days, first_seen, source_url, thumbnail_url, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (a["id"], a["user_id"], a["competitor_name"], a["platform"], a["format_type"], a["headline"], a["body"], a["theme"], a["status"], a["running_days"], a["first_seen"], a["source_url"], a["thumbnail_url"], a["created_at"]),
+            )
+        for p in posts_out:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO social_competitor_posts (
+                    id, user_id, competitor_name, platform, title, url, thumbnail_url, media_type,
+                    likes_count, engagement_label, published_label, published_at, hidden, hook_summary, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (p["id"], p["user_id"], p["competitor_name"], p["platform"], p["title"], p["url"], p["thumbnail_url"], p["media_type"], p["likes_count"], p["engagement_label"], p["published_label"], p["published_at"], p["hidden"], p["hook_summary"], p["created_at"]),
+            )
+        all_ads = [_row_to_comp_ad(r) for r in conn.execute("SELECT * FROM social_competitor_ads WHERE user_id = ? ORDER BY running_days DESC, created_at DESC LIMIT 200", (uid,)).fetchall()]
+        all_posts = [_row_to_comp_post(r) for r in conn.execute("SELECT * FROM social_competitor_posts WHERE user_id = ? ORDER BY published_at DESC, created_at DESC LIMIT 200", (uid,)).fetchall()]
+
+    return {"ads": all_ads, "posts": all_posts, "scanned_competitors": len(leaders)}

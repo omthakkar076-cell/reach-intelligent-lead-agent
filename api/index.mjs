@@ -4,7 +4,8 @@
  * and AI synthesis/chat using Google Gemini, ChatGPT/OpenAI, Claude, Groq, or OpenRouter.
  */
 import crypto from "node:crypto";
-import { get as blobGet, list as blobList, put as blobPut } from "@vercel/blob";
+import { del as blobDel, get as blobGet, list as blobList, put as blobPut } from "@vercel/blob";
+import { handleUpload } from "@vercel/blob/client";
 import nodemailer from "nodemailer";
 
 const EXA_MCP_URL = "https://mcp.exa.ai/mcp";
@@ -2950,6 +2951,28 @@ export async function GET(request) {
     return json({ ok: true, endpoint: "meta_data_deletion_callback", status: "ready" });
   }
 
+  if (path === "/api/social-ai/references/media") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    const blobPath = String(url.searchParams.get("path") || "").trim();
+    const expectedPrefix = `reach-data/${actingUser.id}/references/`;
+    if (!blobPath.startsWith(expectedPrefix) || blobPath.includes("..")) {
+      return json({ detail: "Access denied for reference asset.", code: "FORBIDDEN" }, 403);
+    }
+    try {
+      const res = await blobGet(blobPath, { access: "private", useCache: false, token: authEnv.blobToken });
+      if (!res || res.statusCode !== 200 || !res.stream) return json({ detail: "Media not found." }, 404);
+      return new Response(res.stream, {
+        status: 200,
+        headers: {
+          "Content-Type": res.blob?.contentType || "application/octet-stream",
+          "Cache-Control": "private, max-age=3600",
+        },
+      });
+    } catch {
+      return json({ detail: "Unable to read media." }, 404);
+    }
+  }
+
   if (path === "/api/health") {
     return json({
       ok: true,
@@ -3079,8 +3102,13 @@ export async function GET(request) {
         instagram_access_token_masked: maskToken(igSession?.access_token || ""),
         linkedin_author_urn: "",
       },
+      voices: [],
       profiles: [],
       trends: [],
+      ideas: [],
+      competitor_ads: [],
+      competitor_posts: [],
+      references: [],
       creatives: [],
       skills_installed: [
         "voice-builder",
@@ -4247,6 +4275,19 @@ export async function POST(request) {
     if (limErr) return json({ detail: limErr.detail, code: limErr.code }, limErr.status);
     const niche = String(body.niche || "AI & Digital Marketing").trim();
     const goals = body.goals || {};
+    const references = Array.isArray(body.references) ? body.references : [];
+    const activeVoiceName =
+      (Array.isArray(goals.voices) ? goals.voices : []).find((v) => v.id === goals.active_voice_id)?.name || "Company page";
+    const refSummary = references.length
+      ? "UPLOADED REFERENCE CREATIVES & VIDEOS (MUST EMULATE HOOKS, DESIGN & VIRALITY):\n" +
+        references
+          .slice(0, 20)
+          .map(
+            (r) =>
+              `- [${String(r.media_type || "image").toUpperCase()} REF: ${r.title}] Notes: ${r.notes || "Virality"} | Hook: ${r.extracted_dna?.hook_pattern || ""} | Visual: ${r.extracted_dna?.visual_style || ""}`
+          )
+          .join("\n")
+      : "";
     const profiles = Array.isArray(body.profiles) ? body.profiles.slice(0, 20) : [];
     const updated = await Promise.all(
       profiles.map(async (p) => {
@@ -4331,6 +4372,19 @@ export async function POST(request) {
     const limErr = await checkAndConsumeCloudTaskLimit(authEnv, actingUser, "social_ai", ownerControls.limits);
     if (limErr) return json({ detail: limErr.detail, code: limErr.code }, limErr.status);
     const goals = body.goals || {};
+    const references = Array.isArray(body.references) ? body.references : [];
+    const activeVoiceName =
+      (Array.isArray(goals.voices) ? goals.voices : []).find((v) => v.id === goals.active_voice_id)?.name || "Company page";
+    const refSummary = references.length
+      ? "UPLOADED REFERENCE CREATIVES & VIDEOS (MUST EMULATE HOOKS, DESIGN & VIRALITY):\n" +
+        references
+          .slice(0, 20)
+          .map(
+            (r) =>
+              `- [${String(r.media_type || "image").toUpperCase()} REF: ${r.title}] Notes: ${r.notes || "Virality"} | Hook: ${r.extracted_dna?.hook_pattern || ""} | Visual: ${r.extracted_dna?.visual_style || ""}`
+          )
+          .join("\n")
+      : "";
     const overview = clamp200Words(body.brand_overview ?? goals.brand_overview ?? "");
     const brandName = goals.brand_name || body.brand_name || "My Brand";
     const niche = goals.niche || body.niche || "Growth";
@@ -4392,6 +4446,19 @@ export async function POST(request) {
   if (path === "/api/social-ai/creatives/render-html") {
     const cr = body.creative || {};
     const goals = body.goals || {};
+    const references = Array.isArray(body.references) ? body.references : [];
+    const activeVoiceName =
+      (Array.isArray(goals.voices) ? goals.voices : []).find((v) => v.id === goals.active_voice_id)?.name || "Company page";
+    const refSummary = references.length
+      ? "UPLOADED REFERENCE CREATIVES & VIDEOS (MUST EMULATE HOOKS, DESIGN & VIRALITY):\n" +
+        references
+          .slice(0, 20)
+          .map(
+            (r) =>
+              `- [${String(r.media_type || "image").toUpperCase()} REF: ${r.title}] Notes: ${r.notes || "Virality"} | Hook: ${r.extracted_dna?.hook_pattern || ""} | Visual: ${r.extracted_dna?.visual_style || ""}`
+          )
+          .join("\n")
+      : "";
     const kit = cr.production_kit || {};
     const theme = body.theme || kit.design_theme || "dark_editorial";
     return json({
@@ -4405,6 +4472,19 @@ export async function POST(request) {
     if (limErr) return json({ detail: limErr.detail, code: limErr.code }, limErr.status);
     const niche = String(body.niche || "AI Automation & Digital Growth").trim();
     const goals = body.goals || {};
+    const references = Array.isArray(body.references) ? body.references : [];
+    const activeVoiceName =
+      (Array.isArray(goals.voices) ? goals.voices : []).find((v) => v.id === goals.active_voice_id)?.name || "Company page";
+    const refSummary = references.length
+      ? "UPLOADED REFERENCE CREATIVES & VIDEOS (MUST EMULATE HOOKS, DESIGN & VIRALITY):\n" +
+        references
+          .slice(0, 20)
+          .map(
+            (r) =>
+              `- [${String(r.media_type || "image").toUpperCase()} REF: ${r.title}] Notes: ${r.notes || "Virality"} | Hook: ${r.extracted_dna?.hook_pattern || ""} | Visual: ${r.extracted_dna?.visual_style || ""}`
+          )
+          .join("\n")
+      : "";
     const brandName = goals.brand_name || "My Brand";
     const overviewCtx = clamp200Words(goals.brand_overview || goals.what_we_do || niche);
     const pf = String(body.platform || "all").toLowerCase();
@@ -4488,6 +4568,251 @@ export async function POST(request) {
     return json({ trends: trends.slice(0, 16), count: trends.length });
   }
 
+  if (path === "/api/social-ai/references/blob-upload") {
+    const isCompletedEvent = body?.type === "blob.upload-completed";
+    if (!actingUser && !isCompletedEvent) {
+      return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    }
+    if (!authEnv.blobToken) {
+      return json({ detail: "Cloud media storage not configured." }, 503);
+    }
+    try {
+      const jsonResponse = await handleUpload({
+        body,
+        request,
+        token: authEnv.blobToken,
+        onBeforeGenerateToken: async (pathname) => {
+          const prefix = `reach-data/${actingUser.id}/references/`;
+          if (!String(pathname || "").startsWith(prefix)) {
+            throw new Error("Invalid upload path for active workspace.");
+          }
+          return {
+            allowedContentTypes: [
+              "image/png",
+              "image/jpeg",
+              "image/webp",
+              "image/gif",
+              "video/mp4",
+              "video/quicktime",
+              "video/webm",
+              "video/x-m4v",
+            ],
+            maximumSizeInBytes: 500 * 1024 * 1024,
+            addRandomSuffix: true,
+          };
+        },
+        onUploadCompleted: async () => {},
+      });
+      return json(jsonResponse);
+    } catch (e) {
+      return json({ detail: String(e?.message || "Upload authorization failed.") }, 400);
+    }
+  }
+
+  if (path === "/api/social-ai/references/analyze") {
+    const title = String(body.title || body.file_name || "Reference Asset").trim();
+    const mediaType = String(body.media_type || "image");
+    const notes = String(body.notes || "").trim();
+    const tags = Array.isArray(body.focus_tags) ? body.focus_tags.slice(0, 8) : [];
+    const competitorName = String(body.competitor_name || "").trim();
+    const goals = body.goals || {};
+    let dna = {
+      hook_pattern: `${mediaType === "video" ? "Video" : "Graphic"} pattern-interrupt modeled on '${title}' (${notes.slice(0, 100) || "high-contrast focal anchor"}).`,
+      visual_style: notes.slice(0, 150) || (mediaType === "video" ? "Dynamic kinetic captions, fast visual cuts every 2-3s." : "Clean typography hierarchy with high-contrast focal block."),
+      pacing_notes: mediaType === "video" ? "0-3s hook slam -> 3-18s tight problem framing -> direct CTA" : "1 crisp point per slide.",
+      virality_triggers: tags.length ? tags : ["Pattern interrupt", "Visual contrast", "Shareable framework"],
+      copy_takeaway: `Emulate the framing from '${title}' for ${goals.brand_name || "your brand"}.`,
+      ai_provider: "Reference DNA Extractor",
+    };
+    const ai = await generateAiText(
+      cfg,
+      `Reference: ${title} (${mediaType}) | Competitor: ${competitorName || "None"}\nUser Notes: ${notes || "Extract hook, visual design, pacing & virality patterns"}\nTags: ${tags.join(", ")}\nBrand: ${goals.brand_name || "Brand"} (${goals.niche || ""})\nReturn JSON ONLY: hook_pattern, visual_style, pacing_notes, virality_triggers (3-4 strings), copy_takeaway.`,
+      "You are a 15-Year Viral Creative Director extracting reusable hook, design & virality patterns from user-uploaded reference creatives and videos."
+    );
+    if (ai.text) {
+      try {
+        const parsed = JSON.parse(ai.text.replace(/^```(?:json)?|```$/gi, "").trim());
+        if (parsed && typeof parsed === "object") {
+          dna = {
+            hook_pattern: String(parsed.hook_pattern || dna.hook_pattern).slice(0, 240),
+            visual_style: String(parsed.visual_style || dna.visual_style).slice(0, 240),
+            pacing_notes: String(parsed.pacing_notes || dna.pacing_notes).slice(0, 240),
+            virality_triggers: Array.isArray(parsed.virality_triggers) ? parsed.virality_triggers.slice(0, 5) : dna.virality_triggers,
+            copy_takeaway: String(parsed.copy_takeaway || dna.copy_takeaway).slice(0, 240),
+            ai_provider: ai.label,
+          };
+        }
+      } catch {}
+    }
+    return json({ extracted_dna: dna });
+  }
+
+  if (path === "/api/social-ai/references/delete") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    const blobPath = String(body.blob_path || "").trim();
+    const expectedPrefix = `reach-data/${actingUser.id}/references/`;
+    if (blobPath && blobPath.startsWith(expectedPrefix) && authEnv.blobToken) {
+      await blobDel(blobPath, { token: authEnv.blobToken }).catch(() => {});
+    }
+    return json({ ok: true });
+  }
+
+  if (path === "/api/social-ai/competitors/scan") {
+    const limErr = await checkAndConsumeCloudTaskLimit(authEnv, actingUser, "social_ai", ownerControls.limits);
+    if (limErr) return json({ detail: limErr.detail, code: limErr.code }, limErr.status);
+    const goals = body.goals || {};
+    const niche = String(goals.niche || "Growth");
+    const leaders = Array.isArray(body.profiles) ? body.profiles.filter((p) => p.role === "leader") : [];
+    const todayLbl = new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short" });
+    const adsOut = [];
+    const postsOut = [];
+
+    for (let idx = 0; idx < leaders.length; idx++) {
+      const comp = leaders[idx];
+      const cname = String(comp.name || comp.handle || "Competitor");
+      const cquery = `"${cname}" OR "${comp.handle || cname}"`;
+      const [adHits, liHits, ytHits, igHits] = await Promise.all([
+        searchExaMcp(`${cquery} (ad OR "sponsored" OR campaign OR "ad library") ${niche}`, 3).catch(() => []),
+        searchExaMcp(`site:linkedin.com ${cquery}`, 3).catch(() => []),
+        searchExaMcp(`site:youtube.com ${cquery}`, 3).catch(() => []),
+        searchDuckDuckGoHtml(`site:instagram.com OR site:facebook.com "${cname}"`, 2).catch(() => []),
+      ]);
+      (adHits || []).slice(0, 3).forEach((hit, pos) => {
+        const u = String(hit.url || comp.url || "").toLowerCase();
+        const adPlat = u.includes("meta") || u.includes("facebook") ? "meta" : u.includes("google") ? "google" : "linkedin";
+        const fmt = String(hit.text || hit.snippet || "").toLowerCase().includes("video") ? "Video" : pos % 2 === 1 ? "Document" : "Image";
+        adsOut.push({
+          id: `cad_${crypto.randomBytes(5).toString("hex")}`,
+          competitor_name: cname,
+          platform: adPlat,
+          format: fmt,
+          headline: String(hit.title || `${cname} campaign signal`).slice(0, 140),
+          body: String(hit.text || hit.snippet || "").slice(0, 320),
+          theme: pos === 0 ? `${niche.slice(0, 24)} proof` : pos === 1 ? "product walkthrough" : "customer workflow",
+          status: "running",
+          running_days: Math.max(3, 38 - idx * 3 - pos * 6),
+          first_seen: todayLbl,
+          source_url: String(hit.url || comp.url || ""),
+          thumbnail_url: "",
+          created_at: nowIso(),
+        });
+      });
+      for (const [platLbl, hits] of [
+        ["youtube", ytHits],
+        ["linkedin", liHits],
+        ["instagram", igHits],
+      ]) {
+        (hits || []).slice(0, 3).forEach((hit) => {
+          const u = String(hit.url || "");
+          if (!u || !isSafePublicHttpUrl(u)) return;
+          const actualPlat = u.toLowerCase().includes("facebook.com") ? "facebook" : platLbl;
+          const mYt = u.match(/(?:v=|youtu\.be\/|shorts\/)([A-Za-z0-9_-]{6,15})/);
+          postsOut.push({
+            id: `cpost_${crypto.randomBytes(5).toString("hex")}`,
+            competitor_name: cname,
+            platform: actualPlat,
+            title: String(hit.title || `${cname} post`).slice(0, 130),
+            url: u,
+            thumbnail_url: mYt ? `https://img.youtube.com/vi/${mYt[1]}/hqdefault.jpg` : "",
+            media_type: actualPlat === "youtube" ? "video" : "post",
+            likes_count: 0,
+            engagement_label: "Live signal",
+            published_label: todayLbl,
+            published_at: nowIso(),
+            hidden: false,
+            hook_summary: String(hit.text || hit.snippet || "").slice(0, 200),
+            created_at: nowIso(),
+          });
+        });
+      }
+    }
+    return json({ ads: adsOut, posts: postsOut, scanned_competitors: leaders.length });
+  }
+
+  if (path === "/api/social-ai/ideas/generate") {
+    const limErr = await checkAndConsumeCloudTaskLimit(authEnv, actingUser, "social_ai", ownerControls.limits);
+    if (limErr) return json({ detail: limErr.detail, code: limErr.code }, limErr.status);
+    const goals = body.goals || {};
+    const niche = String(goals.niche || "Growth");
+    const brandName = String(goals.brand_name || "My Brand");
+    const promptOverride = String(body.prompt_override || "").trim();
+    const count = Math.min(10, Math.max(2, Number(body.count || 6)));
+    const refs = Array.isArray(body.references) ? body.references : [];
+    const leaders = Array.isArray(body.profiles) ? body.profiles.filter((p) => p.role === "leader") : [];
+    const activeVoice =
+      (Array.isArray(goals.voices) ? goals.voices : []).find((v) => v.id === goals.active_voice_id)?.name || "Company page";
+
+    const refHint = refs
+      .slice(0, 8)
+      .map((r) => `${r.title} (${r.media_type}): ${r.extracted_dna?.hook_pattern || r.notes || ""}`)
+      .join("; ");
+    const leaderHint = leaders.slice(0, 10).map((l) => `${l.name} (${l.platform})`).join(", ");
+
+    const ai = await generateAiText(
+      cfg,
+      `BRAND: ${brandName} | NICHE: ${niche}\nOVERVIEW: ${clamp200Words(goals.brand_overview || goals.what_we_do || "")}\nCUSTOM REQUEST: ${promptOverride || "Daily high-virality ideas"}\nCOMPETITORS: ${leaderHint || "None"}\nREFERENCE CREATIVES/VIDEOS: ${refHint || "None"}\nReturn JSON array ONLY of ${count} objects: title, summary, score (64-92), category ('News'|'Rival ad'|'Teach'|'Opinion'|'Reference'), format ('Carousel'|'Image'|'Text'|'Video'), platforms (array), slide_count (1-6), inspiration_label.`,
+      "You are a 15-Year Social Media Director. Never invent fake $2B claims. JSON array only."
+    );
+    let parsedList = [];
+    if (ai.text) {
+      try {
+        const arr = JSON.parse(ai.text.replace(/^```(?:json)?|```$/gi, "").trim());
+        if (Array.isArray(arr)) parsedList = arr.filter((x) => x && typeof x === "object");
+      } catch {}
+    }
+    if (!parsedList.length) {
+      parsedList = [
+        {
+          title: promptOverride ? `${promptOverride.slice(0, 85)} — practical breakdown` : `What ${leaders[0]?.name || "rivals"} won't tell buyers before signing in ${niche}`,
+          summary: `Grounded comparison & buyer audit for ${brandName}.`,
+          score: 82,
+          category: "Rival ad",
+          format: "Carousel",
+          platforms: ["linkedin", "instagram"],
+          slide_count: 5,
+          inspiration_label: leaders[0]?.name || niche,
+        },
+        {
+          title: `Before choosing any partner in ${niche}, test these 5 real edge cases`,
+          summary: `Practical checklist showcasing ${brandName}'s operational depth.`,
+          score: 80,
+          category: "Teach",
+          format: "Carousel",
+          platforms: ["linkedin"],
+          slide_count: 6,
+          inspiration_label: niche,
+        },
+        {
+          title: `Visual hook breakdown: turning real buyer friction into a 45s reel`,
+          summary: `Modeled on uploaded reference pacing and visual hierarchy.`,
+          score: 78,
+          category: "Reference",
+          format: "Video",
+          platforms: ["instagram", "youtube"],
+          slide_count: 1,
+          inspiration_label: refs[0]?.title || niche,
+        },
+      ];
+    }
+    const ideas = parsedList.slice(0, count).map((it) => ({
+      id: `idea_${crypto.randomBytes(5).toString("hex")}`,
+      title: String(it.title || niche).slice(0, 180),
+      summary: String(it.summary || "").slice(0, 400),
+      score: Math.min(96, Math.max(58, Number(it.score || 75))),
+      category: String(it.category || "Teach").slice(0, 24),
+      status: "new",
+      format: String(it.format || "Carousel").slice(0, 20),
+      platforms: Array.isArray(it.platforms) && it.platforms.length ? it.platforms.slice(0, 3) : ["linkedin"],
+      voice_name: activeVoice,
+      slide_count: Math.max(1, Math.min(8, Number(it.slide_count || 1))),
+      draft_id: null,
+      source_url: "",
+      inspiration_label: String(it.inspiration_label || niche).slice(0, 140),
+      created_at: nowIso(),
+    }));
+    return json({ ideas, count: ideas.length });
+  }
+
   if (path === "/api/social-ai/creatives/generate") {
     const limErr = await checkAndConsumeCloudTaskLimit(authEnv, actingUser, "social_ai", ownerControls.limits);
     if (limErr) return json({ detail: limErr.detail, code: limErr.code }, limErr.status);
@@ -4496,6 +4821,19 @@ export async function POST(request) {
     const topicOverride = String(body.topic_override || "").trim();
     const count = Math.min(4, Math.max(1, Number(body.count || 2)));
     const goals = body.goals || {};
+    const references = Array.isArray(body.references) ? body.references : [];
+    const activeVoiceName =
+      (Array.isArray(goals.voices) ? goals.voices : []).find((v) => v.id === goals.active_voice_id)?.name || "Company page";
+    const refSummary = references.length
+      ? "UPLOADED REFERENCE CREATIVES & VIDEOS (MUST EMULATE HOOKS, DESIGN & VIRALITY):\n" +
+        references
+          .slice(0, 20)
+          .map(
+            (r) =>
+              `- [${String(r.media_type || "image").toUpperCase()} REF: ${r.title}] Notes: ${r.notes || "Virality"} | Hook: ${r.extracted_dna?.hook_pattern || ""} | Visual: ${r.extracted_dna?.visual_style || ""}`
+          )
+          .join("\n")
+      : "";
     const niche = goals.niche || "AI Automation & Digital Growth";
     const brandName = goals.brand_name || "My Brand";
     const brandStage = goals.brand_stage || "Early-Stage Startup";
@@ -4550,9 +4888,10 @@ export async function POST(request) {
         `WHAT BRAND BUILDS / OFFERS: ${brandOffer}\n` +
         `NICHE: ${niche} | TARGET AUDIENCE: ${targetAudience}\nVERIFIED PROOF ONLY: ${realProof || "NONE — NEVER invent revenue/unicorn claims"}\n\n` +
         `ACTIVE CONTENT DNA RULES:\n${contentDna}\n` +
+        (refSummary ? `${refSummary}\n` : "") +
         `REQUIRED STRUCTURE: ${structDescs[chosenStruct] || structDescs.structure_b}\n\n` +
         `STRICT RULES: Sound like a reflective operator sharing conviction (never a marketer pitching a funnel). Zero corporate jargon, zero emoji spam, zero em dashes, zero fake $2B claims.\n` +
-        `Return JSON ONLY: title, hook_line_1, hook_line_2, caption, pinned_comment, story_angle, headline_graphic, subheadline_graphic, key_points (4 crisp non-generic insights), stat_callout, score_hook, score_voice, score_value, score_structure, score_shareability, gemini_image_prompt.`;
+        `Return JSON ONLY: title, hook_line_1, hook_line_2, hooks (array of 3 crisp alternative hooks), caption, pinned_comment, story_angle, proof_text, needs_checking, headline_graphic, subheadline_graphic, key_points (4 crisp non-generic insights), stat_callout, score_hook, score_voice, score_value, score_structure, score_shareability, gemini_image_prompt.`;
       const ai = await generateAiText(
         cfg,
         `Channel: ${platform} | Format: ${formatType}\nLive Industry Signal: ${topic}\nBrand-Specific Trend Hijack Angle: ${tr.brand_angle || tr.hook_pattern || ""}\nSource URL: ${tr.url || "N/A"}`,
@@ -4655,6 +4994,23 @@ export async function POST(request) {
         scheduled_for: slotDate,
         published_at: null,
         publish_result: null,
+        hooks: (Array.isArray(parsed.hooks) && parsed.hooks.length
+          ? parsed.hooks.slice(0, 3).map(String)
+          : [
+              `${h1} ${h2}`.trim(),
+              `Every team in ${niche} demos clean scenarios. Real buyers test edge cases first.`,
+              `The costliest leak in ${niche} isn't tool price — it's scaling noise before clarity.`,
+            ]),
+        proof_notes: [
+          ...(parsed.proof_text || tr.url ? [{ text: String(parsed.proof_text || tr.topic).slice(0, 220), url: String(tr.url || tr.source_url || "") }] : []),
+          ...(references.length ? [{ text: `Modeled on ${references.length} uploaded reference creative(s)/video(s).`, url: "" }] : []),
+        ],
+        needs_checking: String(
+          parsed.needs_checking ||
+            `Verify any external stat, benchmark, or customer scenario cited for '${String(topic).slice(0, 48)}' before publishing.`
+        ).slice(0, 240),
+        voice_name: activeVoiceName,
+        source_mode: topicOverride ? "On-demand" : "Automatic",
         created_at: nowIso(),
         updated_at: nowIso(),
       });
@@ -4665,6 +5021,19 @@ export async function POST(request) {
   if (path === "/api/social-ai/publish" || /^\/api\/social-ai\/creatives\/[^/]+\/action$/.test(path)) {
     const cr = body.creative || {};
     const goals = body.goals || {};
+    const references = Array.isArray(body.references) ? body.references : [];
+    const activeVoiceName =
+      (Array.isArray(goals.voices) ? goals.voices : []).find((v) => v.id === goals.active_voice_id)?.name || "Company page";
+    const refSummary = references.length
+      ? "UPLOADED REFERENCE CREATIVES & VIDEOS (MUST EMULATE HOOKS, DESIGN & VIRALITY):\n" +
+        references
+          .slice(0, 20)
+          .map(
+            (r) =>
+              `- [${String(r.media_type || "image").toUpperCase()} REF: ${r.title}] Notes: ${r.notes || "Virality"} | Hook: ${r.extracted_dna?.hook_pattern || ""} | Visual: ${r.extracted_dna?.visual_style || ""}`
+          )
+          .join("\n")
+      : "";
     const action = body.action || "post_now";
     const platform = String(cr.platform || "linkedin").toLowerCase();
     const webhook = String(goals.publisher_webhook_url || "").trim();
