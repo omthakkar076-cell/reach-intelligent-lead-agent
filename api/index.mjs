@@ -4585,8 +4585,12 @@ export async function POST(request) {
         onBeforeGenerateToken: async (pathname) => {
           const refPfx = `reach-data/${actingUser.id}/references/`;
           const logoPfx = `reach-data/${actingUser.id}/logos/`;
-          if (!String(pathname || "").startsWith(refPfx) && !String(pathname || "").startsWith(logoPfx)) {
+          const cleanPath = String(pathname || "");
+          if (!cleanPath.startsWith(refPfx) && !cleanPath.startsWith(logoPfx)) {
             throw new Error("Invalid upload path for active workspace.");
+          }
+          if (!/\.(png|jpe?g|webp|gif|svg|avif|mp4|mov|webm|m4v|mkv|avi|3gp)$/i.test(cleanPath)) {
+            throw new Error("Unsupported media extension. Please upload an image or video file.");
           }
           return {
             allowedContentTypes: [
@@ -4594,10 +4598,17 @@ export async function POST(request) {
               "image/jpeg",
               "image/webp",
               "image/gif",
+              "image/svg+xml",
+              "image/avif",
               "video/mp4",
               "video/quicktime",
               "video/webm",
               "video/x-m4v",
+              "video/x-matroska",
+              "video/avi",
+              "video/x-msvideo",
+              "video/3gpp",
+              "application/octet-stream",
             ],
             maximumSizeInBytes: 500 * 1024 * 1024,
             addRandomSuffix: true,

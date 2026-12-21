@@ -837,11 +837,22 @@ export const api = {
       const cur = readCloudSocial() || (await api.getSocialAiState());
       const cleanName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 60) || "logo.png";
       const scopeUid = activeUserScopeId || "anon";
+      const inferredLogoMime =
+        file.type && file.type !== "application/octet-stream"
+          ? file.type
+          : /\.svg$/i.test(cleanName)
+            ? "image/svg+xml"
+            : /\.webp$/i.test(cleanName)
+              ? "image/webp"
+              : /\.jpe?g$/i.test(cleanName)
+                ? "image/jpeg"
+                : "image/png";
       let logoUrl = "";
       try {
         const blob = await blobClientUpload(`reach-data/${scopeUid}/logos/${brandId}-${cleanName}`, file, {
           access: "private",
           handleUploadUrl: apiUrl("/api/social-ai/references/blob-upload"),
+          contentType: inferredLogoMime,
         });
         logoUrl = apiUrl(`/api/social-ai/references/media?path=${encodeURIComponent(blob.pathname)}`);
       } catch {
@@ -1056,11 +1067,28 @@ export const api = {
   }): Promise<{ reference: SocialReferenceAsset }> => {
     const tags = payload.focus_tags || [];
     const mediaType: "image" | "video" =
-      payload.file.type.startsWith("video/") || /\.(mp4|mov|webm|m4v)$/i.test(payload.file.name) ? "video" : "image";
+      payload.file.type.startsWith("video/") || /\.(mp4|mov|webm|m4v|mkv|avi|3gp)$/i.test(payload.file.name) ? "video" : "image";
+    const inferMimeFromExt = (name: string, rawType: string): string => {
+      if (rawType && rawType !== "application/octet-stream") return rawType;
+      const lower = name.toLowerCase();
+      if (lower.endsWith(".mp4") || lower.endsWith(".m4v")) return "video/mp4";
+      if (lower.endsWith(".mov")) return "video/quicktime";
+      if (lower.endsWith(".webm")) return "video/webm";
+      if (lower.endsWith(".mkv")) return "video/x-matroska";
+      if (lower.endsWith(".avi")) return "video/x-msvideo";
+      if (lower.endsWith(".3gp")) return "video/3gpp";
+      if (lower.endsWith(".png")) return "image/png";
+      if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+      if (lower.endsWith(".webp")) return "image/webp";
+      if (lower.endsWith(".gif")) return "image/gif";
+      if (lower.endsWith(".svg")) return "image/svg+xml";
+      return mediaType === "video" ? "video/mp4" : "image/png";
+    };
 
     if (runtimeMode === "vercel-cloud") {
       const cur = readCloudSocial() || (await api.getSocialAiState());
-      const cleanName = payload.file.name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80) || "reference.bin";
+      const cleanName = payload.file.name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80) || "reference.mp4";
+      const resolvedMime = inferMimeFromExt(cleanName, payload.file.type);
       const scopeUid = activeUserScopeId || "anon";
       const targetPath = `reach-data/${scopeUid}/references/${Date.now()}-${cleanName}`;
       let mediaUrl = "";
@@ -1069,6 +1097,7 @@ export const api = {
         const blob = await blobClientUpload(targetPath, payload.file, {
           access: "private",
           handleUploadUrl: apiUrl("/api/social-ai/references/blob-upload"),
+          contentType: resolvedMime,
           multipart: payload.file.size > 4 * 1024 * 1024,
         });
         blobPath = blob.pathname;
@@ -1101,7 +1130,7 @@ export const api = {
         id: `ref_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
         title: (payload.title || cleanName.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ")).trim(),
         media_type: mediaType,
-        mime_type: payload.file.type || (mediaType === "video" ? "video/mp4" : "image/png"),
+        mime_type: resolvedMime,
         file_name: cleanName,
         file_size: payload.file.size,
         media_url: mediaUrl,
