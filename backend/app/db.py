@@ -368,6 +368,18 @@ def init_db() -> None:
                     created_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS social_daily_briefs (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL DEFAULT 'legacy_local',
+                    brief_date TEXT NOT NULL,
+                    scheduled_label TEXT NOT NULL DEFAULT '08:00 AM',
+                    summary TEXT NOT NULL DEFAULT '',
+                    competitor_updates_json TEXT NOT NULL DEFAULT '[]',
+                    trend_updates_json TEXT NOT NULL DEFAULT '[]',
+                    recommended_posts_json TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS social_references (
                     id TEXT PRIMARY KEY,
                     user_id TEXT NOT NULL DEFAULT 'legacy_local',
@@ -484,6 +496,9 @@ def init_db() -> None:
                 "ALTER TABLE social_creatives ADD COLUMN source_mode TEXT NOT NULL DEFAULT 'Automatic'",
                 "ALTER TABLE user_social_goals ADD COLUMN voices_json TEXT NOT NULL DEFAULT '[]'",
                 "ALTER TABLE user_social_goals ADD COLUMN active_voice_id TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE user_social_goals ADD COLUMN brand_logo_url TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE user_social_goals ADD COLUMN last_daily_brief_date TEXT",
+                "ALTER TABLE social_brands ADD COLUMN brand_logo_url TEXT NOT NULL DEFAULT ''",
             ):
                 try:
                     conn.execute(stmt)

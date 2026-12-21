@@ -135,6 +135,8 @@ export function SettingsPage({
   const [brandAudience, setBrandAudience] = useState("");
   const [brandOffer, setBrandOffer] = useState("");
   const [brandOverview, setBrandOverview] = useState("");
+  const [brandLogoUrl, setBrandLogoUrl] = useState("");
+  const [logoBusy, setLogoBusy] = useState(false);
   const [brandStrategy, setBrandStrategy] = useState<BrandStrategy | null>(null);
   const [brandBusy, setBrandBusy] = useState(false);
   const [brandNotice, setBrandNotice] = useState<string | null>(null);
@@ -165,6 +167,7 @@ export function SettingsPage({
     setBrandAudience(g.target_audience || "");
     setBrandOffer(g.what_we_do || "");
     setBrandOverview(g.brand_overview || "");
+    setBrandLogoUrl(g.brand_logo_url || "");
     setBrandStrategy(g.brand_strategy || null);
     if (list) setBrands(list);
   };
@@ -948,6 +951,74 @@ export function SettingsPage({
           </div>
         </div>
 
+        <div className="flex flex-wrap items-center gap-4 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/60 p-3.5">
+          <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900">
+            {brandLogoUrl ? (
+              <img
+                src={brandLogoUrl.startsWith("/api/") && getApiBaseUrl() ? `${getApiBaseUrl().replace(/\/+$/, "")}${brandLogoUrl}` : brandLogoUrl}
+                alt="Brand logo"
+                className="h-full w-full object-contain p-1"
+              />
+            ) : (
+              <span className="text-lg font-bold text-indigo-400">{(brandName || "B").slice(0, 1).toUpperCase()}</span>
+            )}
+          </div>
+          <div className="flex-1 min-w-[200px]">
+            <div className="font-semibold text-zinc-900 dark:text-zinc-100">Brand Logo</div>
+            <div className="text-[11px] text-zinc-500">
+              Automatically stamped on generated single images, carousels, motion reels, and post previews.
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-indigo-500">
+              {logoBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+              {brandLogoUrl ? "Change Logo" : "Upload Logo"}
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/svg+xml,image/gif"
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  if (!file) return;
+                  setLogoBusy(true);
+                  setBrandNotice(null);
+                  try {
+                    const res = await api.uploadBrandLogo(activeBrandId, file);
+                    setBrandLogoUrl(res.brand_logo_url);
+                    setBrandNotice("Brand logo uploaded & linked to all Social AI creatives.");
+                    await loadSocialBrands();
+                  } catch (err: any) {
+                    setBrandNotice(err?.message || "Logo upload failed.");
+                  } finally {
+                    setLogoBusy(false);
+                  }
+                }}
+              />
+            </label>
+            {brandLogoUrl && (
+              <button
+                type="button"
+                disabled={logoBusy}
+                onClick={async () => {
+                  setLogoBusy(true);
+                  try {
+                    await api.deleteBrandLogo(activeBrandId);
+                    setBrandLogoUrl("");
+                    setBrandNotice("Brand logo removed.");
+                    await loadSocialBrands();
+                  } finally {
+                    setLogoBusy(false);
+                  }
+                }}
+                className="rounded-xl border border-rose-500/30 px-3 py-2 text-xs text-rose-400 hover:bg-rose-500/10"
+              >
+                Remove
+              </button>
+            )}
+          </div>
+        </div>
+
         <div className="grid gap-3 md:grid-cols-3">
           <div>
             <label className="mb-1 block text-zinc-400">Brand Name</label>
@@ -1201,6 +1272,74 @@ export function SettingsPage({
             <p className="mt-0.5 text-xs text-zinc-500">
               Upload unlimited winning images, carousels, and reference videos. Social AI extracts hook patterns, design layout, pacing &amp; virality DNA to power your ideas, drafts, and carousels.
             </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-4 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/60 p-3.5">
+          <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900">
+            {brandLogoUrl ? (
+              <img
+                src={brandLogoUrl.startsWith("/api/") && getApiBaseUrl() ? `${getApiBaseUrl().replace(/\/+$/, "")}${brandLogoUrl}` : brandLogoUrl}
+                alt="Brand logo"
+                className="h-full w-full object-contain p-1"
+              />
+            ) : (
+              <span className="text-lg font-bold text-indigo-400">{(brandName || "B").slice(0, 1).toUpperCase()}</span>
+            )}
+          </div>
+          <div className="flex-1 min-w-[200px]">
+            <div className="font-semibold text-zinc-900 dark:text-zinc-100">Brand Logo</div>
+            <div className="text-[11px] text-zinc-500">
+              Automatically stamped on generated single images, carousels, motion reels, and post previews.
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-indigo-500">
+              {logoBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+              {brandLogoUrl ? "Change Logo" : "Upload Logo"}
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/svg+xml,image/gif"
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  if (!file) return;
+                  setLogoBusy(true);
+                  setBrandNotice(null);
+                  try {
+                    const res = await api.uploadBrandLogo(activeBrandId, file);
+                    setBrandLogoUrl(res.brand_logo_url);
+                    setBrandNotice("Brand logo uploaded & linked to all Social AI creatives.");
+                    await loadSocialBrands();
+                  } catch (err: any) {
+                    setBrandNotice(err?.message || "Logo upload failed.");
+                  } finally {
+                    setLogoBusy(false);
+                  }
+                }}
+              />
+            </label>
+            {brandLogoUrl && (
+              <button
+                type="button"
+                disabled={logoBusy}
+                onClick={async () => {
+                  setLogoBusy(true);
+                  try {
+                    await api.deleteBrandLogo(activeBrandId);
+                    setBrandLogoUrl("");
+                    setBrandNotice("Brand logo removed.");
+                    await loadSocialBrands();
+                  } finally {
+                    setLogoBusy(false);
+                  }
+                }}
+                className="rounded-xl border border-rose-500/30 px-3 py-2 text-xs text-rose-400 hover:bg-rose-500/10"
+              >
+                Remove
+              </button>
+            )}
           </div>
         </div>
 

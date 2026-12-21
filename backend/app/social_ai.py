@@ -15,8 +15,8 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from .ai_provider import generate_text, get_ai_config, mask_secret
-from .creative_renderer import render_carousel_deck_html, render_motion_video_html
-from .db import get_active_user_id, get_conn, json_dumps, utc_now
+from .creative_renderer import render_carousel_deck_html, render_motion_video_html, render_single_image_html
+from .db import get_active_user_id, get_conn, json_dumps, reset_active_user_id, set_active_user_id, utc_now
 from .lead_scraper import USER_AGENT, _clean_text, _extract_meta, _search_duckduckgo, _search_exa, is_safe_public_url
 
 PEAK_POST_WINDOWS: dict[str, list[tuple[int, int, str]]] = {
@@ -114,11 +114,11 @@ def _sync_active_brand_row(conn: Any, goals_dict: dict[str, Any], uid: str | Non
     conn.execute(
         """
         INSERT OR REPLACE INTO social_brands (
-            id, user_id, brand_name, niche, brand_stage, brand_overview, what_we_do, real_proof_points,
+            id, user_id, brand_name, niche, brand_stage, brand_overview, brand_logo_url, what_we_do, real_proof_points,
             content_dna, target_audience, voice_persona, brand_primary_hex, brand_accent_hex,
             brand_strategy_json, created_at, updated_at
         ) VALUES (
-            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
             COALESCE((SELECT created_at FROM social_brands WHERE id = ? AND user_id = ?), ?), ?
         )
         """,
@@ -129,6 +129,7 @@ def _sync_active_brand_row(conn: Any, goals_dict: dict[str, Any], uid: str | Non
             goals_dict.get("niche") or "AI Automation & Digital Growth",
             goals_dict.get("brand_stage") or "Early-Stage Startup",
             clamp_brand_overview(goals_dict.get("brand_overview") or ""),
+            str(goals_dict.get("brand_logo_url") or ""),
             goals_dict.get("what_we_do") or "",
             goals_dict.get("real_proof_points") or "",
             goals_dict.get("content_dna") or DEFAULT_CONTENT_DNA,
@@ -193,6 +194,8 @@ def get_social_goals(include_secrets: bool = False) -> dict[str, Any]:
     if not (d.get("content_dna") or "").strip():
         d["content_dna"] = DEFAULT_CONTENT_DNA
     d["brand_overview"] = clamp_brand_overview(d.get("brand_overview") or "")
+    d["brand_logo_url"] = d.get("brand_logo_url") or ""
+    d["last_daily_brief_date"] = d.get("last_daily_brief_date") or ""
     d["brand_strategy"] = _parse_json_safe(d.pop("brand_strategy_json", "{}"), {})
     d["voices"] = _parse_json_safe(d.pop("voices_json", "[]"), [])
     d["active_voice_id"] = d.get("active_voice_id") or ""
@@ -218,6 +221,7 @@ def update_social_goals(patch: dict[str, Any]) -> dict[str, Any]:
         "niche",
         "brand_stage",
         "brand_overview",
+        "brand_logo_url",
         "what_we_do",
         "real_proof_points",
         "content_dna",
@@ -235,6 +239,7 @@ def update_social_goals(patch: dict[str, Any]) -> dict[str, Any]:
         "autopilot_enabled",
         "trend_interval_hours",
         "last_autopilot_run",
+        "last_daily_brief_date",
         "publisher_webhook_url",
         "instagram_ig_user_id",
         "instagram_access_token",
@@ -273,7 +278,7 @@ def update_social_goals(patch: dict[str, Any]) -> dict[str, Any]:
         conn.execute(
             """
             UPDATE user_social_goals SET
-                brand_name = ?, niche = ?, brand_stage = ?, brand_overview = ?, brand_strategy_json = ?, active_brand_id = ?,
+                brand_name = ?, niche = ?, brand_stage = ?, brand_overview = ?, brand_logo_url = ?, brand_strategy_json = ?, active_brand_id = ?,
                 voices_json = ?, active_voice_id = ?,
                 what_we_do = ?, real_proof_points = ?, content_dna = ?,
                 target_audience = ?, voice_persona = ?,
@@ -281,7 +286,7 @@ def update_social_goals(patch: dict[str, Any]) -> dict[str, Any]:
                 monthly_followers_goal = ?, current_followers = ?,
                 monthly_reach_goal = ?, current_reach = ?,
                 posts_per_week = ?, timezone = ?, autopilot_enabled = ?,
-                trend_interval_hours = ?, last_autopilot_run = ?,
+                trend_interval_hours = ?, last_autopilot_run = ?, last_daily_brief_date = ?,
                 publisher_webhook_url = ?, instagram_ig_user_id = ?,
                 instagram_access_token = ?, linkedin_author_urn = ?,
                 linkedin_access_token = ?, updated_at = ?
@@ -292,6 +297,7 @@ def update_social_goals(patch: dict[str, Any]) -> dict[str, Any]:
                 merged["niche"],
                 merged["brand_stage"],
                 merged["brand_overview"],
+                merged["brand_logo_url"],
                 json_dumps(merged["brand_strategy"]),
                 merged["active_brand_id"] or _default_brand_id(uid),
                 json_dumps(voices_val),
@@ -312,6 +318,7 @@ def update_social_goals(patch: dict[str, Any]) -> dict[str, Any]:
                 1 if merged["autopilot_enabled"] else 0,
                 max(1, min(24, merged["trend_interval_hours"] or 6)),
                 merged["last_autopilot_run"],
+                merged["last_daily_brief_date"],
                 merged["publisher_webhook_url"],
                 merged["instagram_ig_user_id"],
                 merged["instagram_access_token"],
@@ -362,6 +369,7 @@ def upsert_brand(payload: dict[str, Any], activate: bool = True) -> dict[str, An
             "niche": str(payload.get("niche") or ex.get("niche") or "AI Automation & Digital Growth").strip(),
             "brand_stage": str(payload.get("brand_stage") or ex.get("brand_stage") or "Early-Stage Startup").strip(),
             "brand_overview": overview if payload.get("brand_overview") is not None else ex.get("brand_overview", ""),
+            "brand_logo_url": str(payload.get("brand_logo_url") if payload.get("brand_logo_url") is not None else ex.get("brand_logo_url", "")).strip(),
             "what_we_do": str(payload.get("what_we_do") if payload.get("what_we_do") is not None else ex.get("what_we_do", "")).strip(),
             "real_proof_points": str(payload.get("real_proof_points") if payload.get("real_proof_points") is not None else ex.get("real_proof_points", "")).strip(),
             "content_dna": str(payload.get("content_dna") or ex.get("content_dna") or DEFAULT_CONTENT_DNA),
@@ -374,13 +382,13 @@ def upsert_brand(payload: dict[str, Any], activate: bool = True) -> dict[str, An
         conn.execute(
             """
             INSERT OR REPLACE INTO social_brands (
-                id, user_id, brand_name, niche, brand_stage, brand_overview, what_we_do, real_proof_points,
+                id, user_id, brand_name, niche, brand_stage, brand_overview, brand_logo_url, what_we_do, real_proof_points,
                 content_dna, target_audience, voice_persona, brand_primary_hex, brand_accent_hex,
                 brand_strategy_json, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT created_at FROM social_brands WHERE id = ? AND user_id = ?), ?), ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT created_at FROM social_brands WHERE id = ? AND user_id = ?), ?), ?)
             """,
             (
-                rec["id"], uid, rec["brand_name"], rec["niche"], rec["brand_stage"], rec["brand_overview"],
+                rec["id"], uid, rec["brand_name"], rec["niche"], rec["brand_stage"], rec["brand_overview"], rec["brand_logo_url"],
                 rec["what_we_do"], rec["real_proof_points"], rec["content_dna"], rec["target_audience"],
                 rec["voice_persona"], rec["brand_primary_hex"], rec["brand_accent_hex"],
                 json_dumps(rec["brand_strategy"]), rec["id"], uid, now, now,
@@ -394,6 +402,7 @@ def upsert_brand(payload: dict[str, Any], activate: bool = True) -> dict[str, An
                 "niche": rec["niche"],
                 "brand_stage": rec["brand_stage"],
                 "brand_overview": rec["brand_overview"],
+                "brand_logo_url": rec["brand_logo_url"],
                 "what_we_do": rec["what_we_do"],
                 "real_proof_points": rec["real_proof_points"],
                 "content_dna": rec["content_dna"],
@@ -422,6 +431,7 @@ def switch_active_brand(brand_id: str) -> dict[str, Any]:
             "niche": b["niche"],
             "brand_stage": b["brand_stage"],
             "brand_overview": b["brand_overview"],
+            "brand_logo_url": b.get("brand_logo_url", ""),
             "what_we_do": b["what_we_do"],
             "real_proof_points": b["real_proof_points"],
             "content_dna": b["content_dna"],
@@ -792,6 +802,22 @@ def get_social_ai_state() -> dict[str, Any]:
         competitor_ads = [_row_to_comp_ad(r) for r in conn.execute("SELECT * FROM social_competitor_ads WHERE user_id = ? ORDER BY running_days DESC, created_at DESC LIMIT 200", (uid,)).fetchall()]
         competitor_posts = [_row_to_comp_post(r) for r in conn.execute("SELECT * FROM social_competitor_posts WHERE user_id = ? ORDER BY published_at DESC, created_at DESC LIMIT 200", (uid,)).fetchall()]
         references = [_row_to_reference(r) for r in conn.execute("SELECT * FROM social_references WHERE user_id = ? ORDER BY created_at DESC", (uid,)).fetchall()]
+        daily_briefs = [
+            {
+                "id": r["id"],
+                "date": r["brief_date"],
+                "scheduled_label": r["scheduled_label"],
+                "ran_at": r["created_at"],
+                "summary": r["summary"],
+                "competitor_updates": _parse_json_safe(r["competitor_updates_json"], []),
+                "trend_updates": _parse_json_safe(r["trend_updates_json"], []),
+                "recommended_posts": _parse_json_safe(r["recommended_posts_json"], []),
+            }
+            for r in conn.execute(
+                "SELECT * FROM social_daily_briefs WHERE user_id = ? ORDER BY brief_date DESC, created_at DESC LIMIT 14",
+                (uid,),
+            ).fetchall()
+        ]
         creatives = [_row_to_creative(r) for r in conn.execute("SELECT * FROM social_creatives WHERE user_id = ? ORDER BY created_at DESC LIMIT 200", (uid,)).fetchall()]
     return {
         "goals": goals,
@@ -803,6 +829,7 @@ def get_social_ai_state() -> dict[str, Any]:
         "competitor_ads": competitor_ads,
         "competitor_posts": competitor_posts,
         "references": references,
+        "daily_briefs": daily_briefs,
         "creatives": creatives,
         "skills_installed": [
             "voice-builder",
@@ -1628,6 +1655,7 @@ async def build_production_kit(
         "carousel_slides": slides[:7],
         "video_script": vscript,
     }
+    kit["image_html"] = render_single_image_html(creative, g, theme=kit["design_theme"])
     kit["carousel_html"] = render_carousel_deck_html(creative, kit, g, theme=kit["design_theme"])
     kit["video_html"] = render_motion_video_html(creative, kit, g, theme="indigo_obsidian")
     return kit
@@ -1989,7 +2017,7 @@ async def generate_social_ideas(prompt_override: str = "", count: int = 6) -> li
     return created
 
 
-async def write_idea_to_draft(idea_id: str) -> dict[str, Any]:
+async def write_idea_to_draft(idea_id: str, format_override: str | None = None) -> dict[str, Any]:
     uid = get_active_user_id()
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM social_ideas WHERE id = ? AND user_id = ?", (idea_id, uid)).fetchone()
@@ -1999,14 +2027,16 @@ async def write_idea_to_draft(idea_id: str) -> dict[str, Any]:
         conn.execute("UPDATE social_ideas SET status = 'picked' WHERE id = ? AND user_id = ?", (idea_id, uid))
 
     plat = (idea.get("platforms") or ["linkedin"])[0]
-    fmt_raw = str(idea.get("format") or "Carousel").lower()
-    fmt = "reel_script" if "video" in fmt_raw else ("post" if "text" in fmt_raw else "carousel")
+    fmt_raw = str(format_override or idea.get("format") or "Carousel").lower()
+    fmt = "reel_script" if "video" in fmt_raw or "reel" in fmt_raw else ("infographic" if "image" in fmt_raw else ("post" if "text" in fmt_raw else "carousel"))
     created = await generate_brand_creatives(platform=plat, format_type=fmt, topic_override=idea["title"], count=1)
     draft = created[0] if created else None
+    if draft:
+        draft = await approve_and_schedule_creative(draft["id"], action="build_kit")
     with get_conn() as conn:
         conn.execute(
-            "UPDATE social_ideas SET status = 'written', draft_id = ? WHERE id = ? AND user_id = ?",
-            (draft["id"] if draft else None, idea_id, uid),
+            "UPDATE social_ideas SET status = 'written', format_type = ?, draft_id = ? WHERE id = ? AND user_id = ?",
+            ("Video" if fmt == "reel_script" else ("Image" if fmt == "infographic" else ("Text" if fmt == "post" else "Carousel")), draft["id"] if draft else None, idea_id, uid),
         )
         fresh = conn.execute("SELECT * FROM social_ideas WHERE id = ? AND user_id = ?", (idea_id, uid)).fetchone()
     return {"idea": _row_to_idea(fresh), "creative": draft}
@@ -2134,3 +2164,167 @@ async def scan_competitor_intelligence() -> dict[str, Any]:
         all_posts = [_row_to_comp_post(r) for r in conn.execute("SELECT * FROM social_competitor_posts WHERE user_id = ? ORDER BY published_at DESC, created_at DESC LIMIT 200", (uid,)).fetchall()]
 
     return {"ads": all_ads, "posts": all_posts, "scanned_competitors": len(leaders)}
+
+
+LOGO_MEDIA_DIR = Path(__file__).resolve().parent.parent / "data" / "social_logos"
+
+
+def save_brand_logo(brand_id: str, file_name: str, mime_type: str, file_bytes: bytes) -> dict[str, Any]:
+    uid = get_active_user_id()
+    safe_uid = re.sub(r"[^a-zA-Z0-9_-]", "_", uid) or "user"
+    ldir = LOGO_MEDIA_DIR / safe_uid
+    ldir.mkdir(parents=True, exist_ok=True)
+    ext = Path(file_name or "logo.png").suffix.lower()
+    if ext not in (".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif"):
+        ext = ".png"
+    target_path = ldir / f"{re.sub(r'[^a-zA-Z0-9_-]', '_', brand_id)}{ext}"
+    target_path.write_bytes(file_bytes)
+    logo_url = f"/api/social-ai/brands/{brand_id}/logo/file?v={uuid.uuid4().hex[:6]}"
+    with get_conn() as conn:
+        conn.execute("UPDATE social_brands SET brand_logo_url = ?, updated_at = ? WHERE id = ? AND user_id = ?", (logo_url, utc_now(), brand_id, uid))
+    goals = get_social_goals()
+    if goals.get("active_brand_id") == brand_id:
+        goals = update_social_goals({"brand_logo_url": logo_url})
+    return {"brand_logo_url": logo_url, "goals": goals}
+
+
+def get_brand_logo_file(brand_id: str) -> tuple[Path, str] | None:
+    uid = get_active_user_id()
+    safe_uid = re.sub(r"[^a-zA-Z0-9_-]", "_", uid) or "user"
+    ldir = LOGO_MEDIA_DIR / safe_uid
+    if not ldir.exists():
+        return None
+    prefix = re.sub(r"[^a-zA-Z0-9_-]", "_", brand_id)
+    for p in ldir.iterdir():
+        if p.stem == prefix and p.is_file():
+            ext = p.suffix.lower()
+            mime = {
+                ".png": "image/png",
+                ".jpg": "image/jpeg",
+                ".jpeg": "image/jpeg",
+                ".webp": "image/webp",
+                ".svg": "image/svg+xml",
+                ".gif": "image/gif",
+            }.get(ext, "image/png")
+            return p, mime
+    return None
+
+
+def delete_brand_logo(brand_id: str) -> dict[str, Any]:
+    uid = get_active_user_id()
+    info = get_brand_logo_file(brand_id)
+    if info:
+        info[0].unlink(missing_ok=True)
+    with get_conn() as conn:
+        conn.execute("UPDATE social_brands SET brand_logo_url = '', updated_at = ? WHERE id = ? AND user_id = ?", (utc_now(), brand_id, uid))
+    goals = get_social_goals()
+    if goals.get("active_brand_id") == brand_id:
+        goals = update_social_goals({"brand_logo_url": ""})
+    return {"goals": goals}
+
+
+def _local_now_in_tz(tz_name: str) -> datetime:
+    req = (tz_name or "Asia/Kolkata").strip()
+    try:
+        return datetime.now(ZoneInfo(req))
+    except Exception:
+        if "kolkata" in req.lower() or "ist" in req.lower() or "india" in req.lower():
+            return datetime.now(timezone(timedelta(hours=5, minutes=30)))
+        return datetime.now(timezone.utc)
+
+
+async def run_daily_8am_brief(force: bool = True) -> dict[str, Any]:
+    """Run the 8:00 AM daily Social Intelligence Brief: competitor channel posts + live trends + recommended posts to approve."""
+    uid = get_active_user_id()
+    goals = get_social_goals()
+    local_dt = _local_now_in_tz(goals.get("timezone") or "Asia/Kolkata")
+    today_str = local_dt.strftime("%Y-%m-%d")
+
+    if not force:
+        if local_dt.hour < 8 or goals.get("last_daily_brief_date") == today_str:
+            return {"ran": False, "brief": None, "date": today_str}
+
+    comp_scan = await scan_competitor_intelligence()
+    trends = await scan_viral_trends(goals.get("niche") or "", "all")
+    ideas = await generate_social_ideas("Daily 8:00 AM high-conviction social post recommendations", 4)
+
+    comp_updates = [
+        {
+            "competitor_name": p["competitor_name"],
+            "platform": p["platform"],
+            "title": p["title"],
+            "url": p.get("url") or "",
+            "published_label": p.get("published_label") or today_str,
+        }
+        for p in (comp_scan.get("posts") or [])[:12]
+    ]
+    trend_updates = [
+        {
+            "topic": t["topic"],
+            "platform": t["platform"],
+            "virality_score": t["virality_score"],
+            "brand_angle": t.get("brand_angle") or "",
+            "source_url": t.get("source_url") or "",
+        }
+        for t in trends[:6]
+    ]
+    rec_posts = [
+        {
+            "idea_id": i["id"],
+            "title": i["title"],
+            "format": i["format"],
+            "platforms": i["platforms"],
+            "score": i["score"],
+        }
+        for i in ideas[:5]
+    ]
+    summary = (
+        f"08:00 AM Daily Brief ({today_str}): Tracked {comp_scan.get('scanned_competitors', 0)} competitors "
+        f"({len(comp_updates)} recent posts across channels), {len(trend_updates)} live niche trends, "
+        f"and {len(rec_posts)} recommended posts ready for your approval."
+    )
+    bid = f"brief_{uuid.uuid4().hex[:10]}"
+    now = utc_now()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO social_daily_briefs (
+                id, user_id, brief_date, scheduled_label, summary,
+                competitor_updates_json, trend_updates_json, recommended_posts_json, created_at
+            ) VALUES (?, ?, ?, '08:00 AM IST', ?, ?, ?, ?, ?)
+            """,
+            (bid, uid, today_str, summary, json_dumps(comp_updates), json_dumps(trend_updates), json_dumps(rec_posts), now),
+        )
+    update_social_goals({"last_daily_brief_date": today_str, "last_autopilot_run": now})
+    return {
+        "ran": True,
+        "date": today_str,
+        "brief": {
+            "id": bid,
+            "date": today_str,
+            "scheduled_label": "08:00 AM IST",
+            "ran_at": now,
+            "summary": summary,
+            "competitor_updates": comp_updates,
+            "trend_updates": trend_updates,
+            "recommended_posts": rec_posts,
+        },
+    }
+
+
+async def run_due_daily_8am_briefs() -> list[str]:
+    """Check all configured user workspaces and run today's 8:00 AM brief when local clock crosses 08:00 AM."""
+    ran_users: list[str] = []
+    with get_conn() as conn:
+        user_ids = [r["user_id"] for r in conn.execute("SELECT user_id FROM user_social_goals WHERE autopilot_enabled = 1").fetchall()]
+    for uid in user_ids or ["legacy_local"]:
+        tok = set_active_user_id(uid)
+        try:
+            res = await run_daily_8am_brief(force=False)
+            if res.get("ran"):
+                ran_users.append(uid)
+        except Exception:
+            pass
+        finally:
+            reset_active_user_id(tok)
+    return ran_users

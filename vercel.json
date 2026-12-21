@@ -4,9 +4,26 @@
   "installCommand": "if [ -d frontend ]; then npm install && cd frontend && npm install; else npm install; fi",
   "buildCommand": "if [ -d frontend ]; then cd frontend && npm run build; else npm run build; fi",
   "outputDirectory": "frontend/dist",
+  "functions": {
+    "api/daily-social.mjs": {
+      "experimentalTriggers": [
+        {
+          "type": "schedule/v1beta"
+        }
+      ]
+    }
+  },
+  "schedules": {
+    "daily-social-8am-ist": {
+      "schedule": "0 8 * * *",
+      "timezone": "Asia/Kolkata",
+      "jitter": 15,
+      "function": "api/daily-social"
+    }
+  },
   "rewrites": [
     {
-      "source": "/api/(.*)",
+      "source": "/api/((?!daily-social$).*)",
       "destination": "/api/index?__path=$1"
     },
     {

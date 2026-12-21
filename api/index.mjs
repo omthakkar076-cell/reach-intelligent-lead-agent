@@ -1796,6 +1796,15 @@ function htmlThemeTokens(theme, primaryHex, accentHex) {
   return { bg: p === "#0f172a" ? "#070709" : p, bg2: "#111116", surface: "rgba(255,255,255,0.045)", text: "#fafafa", muted: "#a1a1aa", accent: a, accentSoft: "rgba(99,102,241,0.16)", border: "rgba(255,255,255,0.11)", grid: "rgba(255,255,255,0.045)", badgeText: "#e0e7ff" };
 }
 
+function cloudLogoCrestHtml(goals, fallbackCls, sizePx = 28) {
+  const logo = String(goals?.brand_logo_url || "").trim();
+  const ch = escHtml((goals?.brand_name || "B").slice(0, 1).toUpperCase());
+  if (logo && (logo.startsWith("http") || logo.startsWith("/") || logo.startsWith("data:image/"))) {
+    return `<img src="${escHtml(logo)}" alt="" style="width:${sizePx}px;height:${sizePx}px;border-radius:8px;object-fit:contain;background:rgba(255,255,255,0.08);padding:2px;flex-shrink:0;"/>`;
+  }
+  return `<span class="${fallbackCls}">${ch}</span>`;
+}
+
 function renderCarouselDeckHtml(creative, productionKit, goals, themeOverride) {
   const slides = Array.isArray(productionKit?.carousel_slides) ? productionKit.carousel_slides : [];
   const chosenTheme = themeOverride || productionKit?.design_theme || "dark_editorial";
@@ -1820,7 +1829,7 @@ function renderCarouselDeckHtml(creative, productionKit, goals, themeOverride) {
     } else if (role === "cta") {
       roleBody = `<div class="cta-card"><p class="body-copy">${body}</p><div class="cta-button-row"><span class="cta-btn">${chip || `Follow @${handle}`}</span><span class="cta-meta">Save this deck for your sprint →</span></div></div>`;
     }
-    return `<section class="slide${idx === 0 ? " active" : ""}" data-idx="${idx}"><div class="mesh-orb orb-1"></div><div class="mesh-orb orb-2"></div><div class="watermark-num">${numStr}</div><header class="slide-head"><div class="brand-crest"><span class="crest-badge">${escHtml((goals?.brand_name || "B").slice(0, 1).toUpperCase())}</span><div><div class="crest-name">${brand}</div><div class="crest-sub">@${handle} · ${platform}</div></div></div><span class="slide-counter">${numStr} / ${String(total).padStart(2, "0")}</span></header><main class="slide-main"><div class="kicker">${kicker}</div><h1 class="headline${idx === 0 ? " hero-h" : ""}">${headline}</h1><div class="accent-bar"></div>${roleBody}</main><footer class="slide-foot"><span>${niche}</span><span>Swipe ${idx + 1}/${total} →</span></footer></section>`;
+    return `<section class="slide${idx === 0 ? " active" : ""}" data-idx="${idx}"><div class="mesh-orb orb-1"></div><div class="mesh-orb orb-2"></div><div class="watermark-num">${numStr}</div><header class="slide-head"><div class="brand-crest">${cloudLogoCrestHtml(goals, "crest-badge", 28)}<div><div class="crest-name">${brand}</div><div class="crest-sub">@${handle} · ${platform}</div></div></div><span class="slide-counter">${numStr} / ${String(total).padStart(2, "0")}</span></header><main class="slide-main"><div class="kicker">${kicker}</div><h1 class="headline${idx === 0 ? " hero-h" : ""}">${headline}</h1><div class="accent-bar"></div>${roleBody}</main><footer class="slide-foot"><span>${niche}</span><span>Swipe ${idx + 1}/${total} →</span></footer></section>`;
   });
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>${escHtml(creative?.title || "Carousel")} — ${brand}</title><style>*{box-sizing:border-box;margin:0;padding:0}:root{--bg:${tok.bg};--bg2:${tok.bg2};--surface:${tok.surface};--text:${tok.text};--muted:${tok.muted};--accent:${tok.accent};--accent-soft:${tok.accentSoft};--border:${tok.border};--grid:${tok.grid};--badge-text:${tok.badgeText}}body{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#050507;color:var(--text);display:flex;flex-direction:column;align-items:center;min-height:100vh;padding:10px 8px 18px}.toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;max-width:440px;margin-bottom:10px;padding:6px 10px;border-radius:12px;background:rgba(24,24,27,0.92);border:1px solid rgba(255,255,255,0.1);color:#e4e4e7;font-size:11px}.toolbar button{background:rgba(255,255,255,0.08);color:#fff;border:1px solid rgba(255,255,255,0.12);border-radius:8px;padding:4px 9px;font-size:11px;font-weight:600;cursor:pointer}.toolbar button:hover{background:var(--accent);border-color:var(--accent)}.deck{width:100%;max-width:440px}.deck.grid-mode{max-width:940px;display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px}.slide{display:none;position:relative;aspect-ratio:4/5;width:100%;border-radius:20px;overflow:hidden;background:linear-gradient(to right,var(--grid) 1px,transparent 1px),linear-gradient(to bottom,var(--grid) 1px,transparent 1px),linear-gradient(155deg,var(--bg) 0%,var(--bg2) 100%);background-size:28px 28px,28px 28px,100% 100%;border:1px solid var(--border);box-shadow:0 24px 60px rgba(0,0,0,0.45);padding:24px 24px 18px;flex-direction:column;justify-content:space-between;page-break-after:always}.slide.active,.deck.grid-mode .slide{display:flex;animation:slideIn .4s cubic-bezier(.16,1,.3,1)}@keyframes slideIn{from{opacity:0;transform:translateY(10px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}.mesh-orb{position:absolute;border-radius:999px;filter:blur(55px);pointer-events:none;z-index:0}.orb-1{width:240px;height:240px;top:-90px;right:-70px;background:var(--accent);opacity:.24}.orb-2{width:180px;height:180px;bottom:-70px;left:-60px;background:var(--accent);opacity:.14}.watermark-num{position:absolute;right:16px;bottom:24px;font-size:112px;font-weight:900;letter-spacing:-.06em;line-height:.85;color:var(--text);opacity:.045;pointer-events:none;user-select:none}.slide-head,.slide-main,.slide-foot{position:relative;z-index:2}.slide-head{display:flex;align-items:center;justify-content:space-between;gap:10px}.brand-crest{display:flex;align-items:center;gap:9px}.crest-badge{width:28px;height:28px;border-radius:9px;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:13px}.crest-name{font-size:12px;font-weight:700}.crest-sub{font-size:10px;color:var(--muted)}.slide-counter{font-family:ui-monospace,monospace;font-size:10px;font-weight:700;padding:4px 9px;border-radius:999px;background:var(--surface);border:1px solid var(--border);color:var(--muted)}.slide-main{margin:auto 0;display:flex;flex-direction:column;gap:12px}.kicker{display:inline-block;align-self:flex-start;font-family:ui-monospace,monospace;font-size:10px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;padding:4px 10px;border-radius:999px;background:var(--accent-soft);border:1px solid var(--border);color:var(--badge-text)}.headline{font-size:24px;line-height:1.14;font-weight:800;letter-spacing:-.03em}.headline.hero-h{font-size:27px}.accent-bar{width:52px;height:4px;border-radius:99px;background:var(--accent)}.body-copy{font-size:14px;line-height:1.55;color:var(--muted);font-weight:500}.editorial-body{display:flex;flex-direction:column;gap:14px}.glass-callout{display:inline-flex;align-items:center;gap:8px;padding:10px 13px;border-radius:12px;background:var(--surface);border:1px solid var(--border);backdrop-filter:blur(12px);font-size:12px;font-weight:600;color:var(--text)}.pulse-dot{width:8px;height:8px;border-radius:999px;background:var(--accent);box-shadow:0 0 0 4px var(--accent-soft);flex-shrink:0}.compare-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.compare-col{padding:12px;border-radius:14px;background:var(--surface);border:1px solid var(--border);font-size:11.5px;line-height:1.45;color:var(--muted)}.compare-col.new-col{border-color:var(--accent);background:var(--accent-soft);color:var(--text)}.col-pill{font-size:9.5px;font-weight:800;letter-spacing:.06em;margin-bottom:6px}.old-pill{color:#fb7185}.new-pill{color:#34d399}.bento-box{display:flex;flex-direction:column;gap:8px}.bento-step-row{display:flex;align-items:flex-start;gap:10px;padding:9px 11px;border-radius:12px;background:var(--surface);border:1px solid var(--border);font-size:12px;line-height:1.38;color:var(--text)}.step-dot{font-family:ui-monospace,monospace;font-size:10px;font-weight:800;padding:2px 6px;border-radius:6px;background:var(--accent);color:#fff;flex-shrink:0}.cta-card{display:flex;flex-direction:column;gap:14px}.cta-button-row{display:flex;flex-direction:column;gap:8px;align-items:flex-start}.cta-btn{padding:10px 16px;border-radius:12px;background:var(--accent);color:#fff;font-weight:700;font-size:13px}.cta-meta{font-size:11px;color:var(--muted)}.slide-foot{display:flex;align-items:center;justify-content:space-between;border-top:1px solid var(--border);padding-top:10px;font-size:10.5px;font-weight:600;color:var(--muted)}@media print{body{background:#fff;padding:0}.toolbar{display:none!important}.deck{max-width:none;display:grid;grid-template-columns:1fr;gap:12px}.slide{display:flex!important;box-shadow:none}}</style></head><body><div class="toolbar"><div style="display:flex;gap:6px;align-items:center"><button id="prevBtn" type="button">← Prev</button><span id="idxLbl">1 / ${total}</span><button id="nextBtn" type="button">Next →</button></div><div style="display:flex;gap:6px"><button id="gridBtn" type="button">All ${total} Slides</button><button id="printBtn" type="button">Export PDF</button></div></div><div id="deck" class="deck">${cards.join("")}</div><script>(function(){var s=[].slice.call(document.querySelectorAll('.slide')),d=document.getElementById('deck'),l=document.getElementById('idxLbl'),i=0;function show(n){i=(n+s.length)%s.length;s.forEach(function(e,k){e.classList.toggle('active',k===i)});l.textContent=(i+1)+' / '+s.length}document.getElementById('prevBtn').onclick=function(){d.classList.remove('grid-mode');show(i-1)};document.getElementById('nextBtn').onclick=function(){d.classList.remove('grid-mode');show(i+1)};document.getElementById('gridBtn').onclick=function(){d.classList.toggle('grid-mode')};document.getElementById('printBtn').onclick=function(){window.print()}})();</script></body></html>`;
 }
@@ -1836,7 +1845,20 @@ function renderMotionVideoHtml(creative, productionKit, goals, themeOverride) {
   const totalScenes = scenes.length;
   const segs = scenes.map((_, i) => `<div class="seg"><div class="seg-fill" data-seg="${i}"></div></div>`).join("");
   const sceneDoms = scenes.map((sc, i) => `<article class="scene${i === 0 ? " active" : ""}" data-scene="${i}"><div class="beat-row"><span class="beat-pill"><span class="rec-dot"></span>SCENE ${String(i + 1).padStart(2, "0")} · ${escHtml(sc.beat || `Scene ${i + 1}`)}</span><span class="tc-pill">${escHtml(sc.timecode || "")}</span></div><div class="kinetic-stage"><h2 class="kinetic-title">${escHtml(sc.on_screen_text || sc.spoken_line || "")}</h2><div class="motion-card"><div class="mc-label">${escHtml(sc.broll_cue || niche)}</div><div class="mc-shot">${escHtml(sc.camera_shot || "")}</div><div class="waveform"><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div></div></div><div class="subtitle-box"><div class="sub-tag">VOICEOVER / KINETIC CAPTION</div><p class="sub-line">“${escHtml(sc.spoken_line || "")}”</p></div></article>`).join("");
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>${escHtml(vs.cover_title || creative?.title || "Motion Reel")} — ${brand}</title><style>*{box-sizing:border-box;margin:0;padding:0}:root{--bg:${tok.bg};--bg2:${tok.bg2};--surface:${tok.surface};--text:${tok.text};--muted:${tok.muted};--accent:${tok.accent};--accent-soft:${tok.accentSoft};--border:${tok.border};--grid:${tok.grid}}body{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#050507;color:var(--text);display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;padding:8px}.phone-frame{position:relative;width:100%;max-width:340px;aspect-ratio:9/16;border-radius:26px;overflow:hidden;background:linear-gradient(to right,var(--grid) 1px,transparent 1px),linear-gradient(to bottom,var(--grid) 1px,transparent 1px),radial-gradient(circle at 20% 15%,var(--accent-soft),transparent 55%),linear-gradient(165deg,var(--bg) 0%,var(--bg2) 100%);background-size:26px 26px,26px 26px,100% 100%,100% 100%;border:1px solid var(--border);box-shadow:0 28px 70px rgba(0,0,0,.6);display:flex;flex-direction:column;padding:14px 16px;animation:bgDrift 12s ease-in-out infinite alternate}@keyframes bgDrift{0%{background-position:0 0,0 0,0% 0%,0 0}100%{background-position:26px 26px,26px 26px,100% 80%,0 0}}.top-hud{position:relative;z-index:4;display:flex;flex-direction:column;gap:8px}.seg-bars{display:grid;grid-template-columns:repeat(${totalScenes},1fr);gap:5px}.seg{height:3.5px;border-radius:99px;background:rgba(255,255,255,.16);overflow:hidden}.seg-fill{height:100%;width:0%;background:var(--accent);border-radius:99px;transition:width .25s linear}.brand-row{display:flex;align-items:center;justify-content:space-between;font-size:11px}.brand-left{display:flex;align-items:center;gap:7px;font-weight:700}.av{width:22px;height:22px;border-radius:999px;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:800}.audio-chip{font-size:9.5px;color:var(--muted);max-width:140px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.scene{display:none;flex:1;flex-direction:column;justify-content:space-between;padding-top:14px;position:relative;z-index:3}.scene.active{display:flex}.beat-row{display:flex;align-items:center;justify-content:space-between;gap:6px}.beat-pill{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:999px;background:var(--accent-soft);border:1px solid var(--border);font-size:9.5px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#e0e7ff}.rec-dot{width:6px;height:6px;border-radius:999px;background:#fb7185;animation:blink 1s infinite}@keyframes blink{50%{opacity:.25}}.tc-pill{font-family:ui-monospace,monospace;font-size:10px;color:var(--muted)}.kinetic-stage{margin:auto 0;display:flex;flex-direction:column;gap:14px}.scene.active .kinetic-title{font-size:26px;line-height:1.08;font-weight:900;letter-spacing:-.035em;animation:slamIn .55s cubic-bezier(.16,1,.3,1) both}@keyframes slamIn{0%{opacity:0;transform:translateY(22px) scale(.92);filter:blur(6px)}100%{opacity:1;transform:translateY(0) scale(1);filter:blur(0)}}.scene.active .motion-card{padding:12px;border-radius:16px;background:var(--surface);border:1px solid var(--border);backdrop-filter:blur(14px);animation:cardSlide .65s .12s cubic-bezier(.16,1,.3,1) both}@keyframes cardSlide{0%{opacity:0;transform:translateX(-16px)}100%{opacity:1;transform:translateX(0)}}.mc-label{font-size:10.5px;font-weight:700;color:var(--accent);text-transform:uppercase;letter-spacing:.04em}.mc-shot{font-size:11px;color:var(--muted);margin-top:3px;line-height:1.35}.waveform{display:flex;align-items:flex-end;gap:4px;height:18px;margin-top:8px}.waveform span{width:4px;border-radius:4px;background:var(--accent);opacity:.85;animation:eq .9s ease-in-out infinite alternate}.waveform span:nth-child(2){animation-delay:.12s}.waveform span:nth-child(3){animation-delay:.25s}.waveform span:nth-child(4){animation-delay:.08s}.waveform span:nth-child(5){animation-delay:.34s}.waveform span:nth-child(6){animation-delay:.18s}.waveform span:nth-child(7){animation-delay:.42s}@keyframes eq{from{height:4px}to{height:17px}}.scene.active .subtitle-box{padding:10px 12px;border-radius:14px;background:rgba(9,9,11,.78);border:1px solid rgba(255,255,255,.14);animation:subFade .45s .08s ease-out both}@keyframes subFade{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}.sub-tag{font-size:8.5px;font-weight:700;letter-spacing:.08em;color:var(--accent);margin-bottom:3px}.sub-line{font-size:12px;line-height:1.4;font-weight:600;color:#fafafa}.player-bar{position:relative;z-index:5;display:flex;align-items:center;justify-content:space-between;margin-top:10px;padding-top:8px;border-top:1px solid var(--border)}.player-bar button{background:rgba(255,255,255,.1);color:#fff;border:1px solid rgba(255,255,255,.15);border-radius:8px;padding:4px 10px;font-size:10.5px;font-weight:600;cursor:pointer}.player-bar button:hover{background:var(--accent);border-color:var(--accent)}</style></head><body><div class="phone-frame"><div class="top-hud"><div class="seg-bars">${segs}</div><div class="brand-row"><div class="brand-left"><span class="av">${escHtml((goals?.brand_name || "B").slice(0, 1).toUpperCase())}</span><span>@${handle}</span></div><span class="audio-chip">♪ ${escHtml(vs.music_vibe || "Minimal crisp beat")}</span></div></div>${sceneDoms}<div class="player-bar"><button id="playBtn" type="button">Pause Motion</button><span id="scLbl" style="font-size:10px;color:var(--muted)">Scene 1 / ${totalScenes}</span><button id="nextScBtn" type="button">Next Scene →</button></div></div><script>(function(){var sc=[].slice.call(document.querySelectorAll('.scene')),f=[].slice.call(document.querySelectorAll('.seg-fill')),l=document.getElementById('scLbl'),pb=document.getElementById('playBtn'),i=0,p=0,play=true;function act(n){i=(n+sc.length)%sc.length;p=0;sc.forEach(function(e,k){e.classList.toggle('active',k===i)});f.forEach(function(e,k){e.style.width=k<i?'100%':'0%'});l.textContent='Scene '+(i+1)+' / '+sc.length}setInterval(function(){if(!play)return;p+=3.5;if(f[i])f[i].style.width=Math.min(100,p)+'%';if(p>=100)act(i+1)},140);pb.onclick=function(){play=!play;pb.textContent=play?'Pause Motion':'Play Motion'};document.getElementById('nextScBtn').onclick=function(){act(i+1)}})();</script></body></html>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>${escHtml(vs.cover_title || creative?.title || "Motion Reel")} — ${brand}</title><style>*{box-sizing:border-box;margin:0;padding:0}:root{--bg:${tok.bg};--bg2:${tok.bg2};--surface:${tok.surface};--text:${tok.text};--muted:${tok.muted};--accent:${tok.accent};--accent-soft:${tok.accentSoft};--border:${tok.border};--grid:${tok.grid}}body{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#050507;color:var(--text);display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;padding:8px}.phone-frame{position:relative;width:100%;max-width:340px;aspect-ratio:9/16;border-radius:26px;overflow:hidden;background:linear-gradient(to right,var(--grid) 1px,transparent 1px),linear-gradient(to bottom,var(--grid) 1px,transparent 1px),radial-gradient(circle at 20% 15%,var(--accent-soft),transparent 55%),linear-gradient(165deg,var(--bg) 0%,var(--bg2) 100%);background-size:26px 26px,26px 26px,100% 100%,100% 100%;border:1px solid var(--border);box-shadow:0 28px 70px rgba(0,0,0,.6);display:flex;flex-direction:column;padding:14px 16px;animation:bgDrift 12s ease-in-out infinite alternate}@keyframes bgDrift{0%{background-position:0 0,0 0,0% 0%,0 0}100%{background-position:26px 26px,26px 26px,100% 80%,0 0}}.top-hud{position:relative;z-index:4;display:flex;flex-direction:column;gap:8px}.seg-bars{display:grid;grid-template-columns:repeat(${totalScenes},1fr);gap:5px}.seg{height:3.5px;border-radius:99px;background:rgba(255,255,255,.16);overflow:hidden}.seg-fill{height:100%;width:0%;background:var(--accent);border-radius:99px;transition:width .25s linear}.brand-row{display:flex;align-items:center;justify-content:space-between;font-size:11px}.brand-left{display:flex;align-items:center;gap:7px;font-weight:700}.av{width:22px;height:22px;border-radius:999px;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:800}.audio-chip{font-size:9.5px;color:var(--muted);max-width:140px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.scene{display:none;flex:1;flex-direction:column;justify-content:space-between;padding-top:14px;position:relative;z-index:3}.scene.active{display:flex}.beat-row{display:flex;align-items:center;justify-content:space-between;gap:6px}.beat-pill{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:999px;background:var(--accent-soft);border:1px solid var(--border);font-size:9.5px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#e0e7ff}.rec-dot{width:6px;height:6px;border-radius:999px;background:#fb7185;animation:blink 1s infinite}@keyframes blink{50%{opacity:.25}}.tc-pill{font-family:ui-monospace,monospace;font-size:10px;color:var(--muted)}.kinetic-stage{margin:auto 0;display:flex;flex-direction:column;gap:14px}.scene.active .kinetic-title{font-size:26px;line-height:1.08;font-weight:900;letter-spacing:-.035em;animation:slamIn .55s cubic-bezier(.16,1,.3,1) both}@keyframes slamIn{0%{opacity:0;transform:translateY(22px) scale(.92);filter:blur(6px)}100%{opacity:1;transform:translateY(0) scale(1);filter:blur(0)}}.scene.active .motion-card{padding:12px;border-radius:16px;background:var(--surface);border:1px solid var(--border);backdrop-filter:blur(14px);animation:cardSlide .65s .12s cubic-bezier(.16,1,.3,1) both}@keyframes cardSlide{0%{opacity:0;transform:translateX(-16px)}100%{opacity:1;transform:translateX(0)}}.mc-label{font-size:10.5px;font-weight:700;color:var(--accent);text-transform:uppercase;letter-spacing:.04em}.mc-shot{font-size:11px;color:var(--muted);margin-top:3px;line-height:1.35}.waveform{display:flex;align-items:flex-end;gap:4px;height:18px;margin-top:8px}.waveform span{width:4px;border-radius:4px;background:var(--accent);opacity:.85;animation:eq .9s ease-in-out infinite alternate}.waveform span:nth-child(2){animation-delay:.12s}.waveform span:nth-child(3){animation-delay:.25s}.waveform span:nth-child(4){animation-delay:.08s}.waveform span:nth-child(5){animation-delay:.34s}.waveform span:nth-child(6){animation-delay:.18s}.waveform span:nth-child(7){animation-delay:.42s}@keyframes eq{from{height:4px}to{height:17px}}.scene.active .subtitle-box{padding:10px 12px;border-radius:14px;background:rgba(9,9,11,.78);border:1px solid rgba(255,255,255,.14);animation:subFade .45s .08s ease-out both}@keyframes subFade{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}.sub-tag{font-size:8.5px;font-weight:700;letter-spacing:.08em;color:var(--accent);margin-bottom:3px}.sub-line{font-size:12px;line-height:1.4;font-weight:600;color:#fafafa}.player-bar{position:relative;z-index:5;display:flex;align-items:center;justify-content:space-between;margin-top:10px;padding-top:8px;border-top:1px solid var(--border)}.player-bar button{background:rgba(255,255,255,.1);color:#fff;border:1px solid rgba(255,255,255,.15);border-radius:8px;padding:4px 10px;font-size:10.5px;font-weight:600;cursor:pointer}.player-bar button:hover{background:var(--accent);border-color:var(--accent)}</style></head><body><div class="phone-frame"><div class="top-hud"><div class="seg-bars">${segs}</div><div class="brand-row"><div class="brand-left">${cloudLogoCrestHtml(goals, "av", 22)}<span>@${handle}</span></div><span class="audio-chip">♪ ${escHtml(vs.music_vibe || "Minimal crisp beat")}</span></div></div>${sceneDoms}<div class="player-bar"><button id="playBtn" type="button">Pause Motion</button><span id="scLbl" style="font-size:10px;color:var(--muted)">Scene 1 / ${totalScenes}</span><button id="nextScBtn" type="button">Next Scene →</button></div></div><script>(function(){var sc=[].slice.call(document.querySelectorAll('.scene')),f=[].slice.call(document.querySelectorAll('.seg-fill')),l=document.getElementById('scLbl'),pb=document.getElementById('playBtn'),i=0,p=0,play=true;function act(n){i=(n+sc.length)%sc.length;p=0;sc.forEach(function(e,k){e.classList.toggle('active',k===i)});f.forEach(function(e,k){e.style.width=k<i?'100%':'0%'});l.textContent='Scene '+(i+1)+' / '+sc.length}setInterval(function(){if(!play)return;p+=3.5;if(f[i])f[i].style.width=Math.min(100,p)+'%';if(p>=100)act(i+1)},140);pb.onclick=function(){play=!play;pb.textContent=play?'Pause Motion':'Play Motion'};document.getElementById('nextScBtn').onclick=function(){act(i+1)}})();</script></body></html>`;
+}
+
+function renderSingleImageHtml(creative, goals, themeOverride) {
+  const chosenTheme = themeOverride || "dark_editorial";
+  const tok = htmlThemeTokens(chosenTheme, goals?.brand_primary_hex, goals?.brand_accent_hex);
+  const gb = creative?.graphic_brief || {};
+  const brand = escHtml(goals?.brand_name || "Brand");
+  const handle = escHtml(String(goals?.brand_name || "brand").toLowerCase().replace(/[^a-z0-9_]/g, "") || "brand");
+  const kicker = escHtml(gb.stat_callout || goals?.niche || "Playbook");
+  const headline = escHtml(gb.headline || creative?.hook_line_1 || creative?.title || "");
+  const sub = escHtml(gb.subheadline || creative?.hook_line_2 || "");
+  const pts = (Array.isArray(gb.key_points) ? gb.key_points : []).slice(0, 4).map((p, i) => `<div class="pt"><span class="pt-num">0${i + 1}</span><span>${escHtml(p)}</span></div>`).join("");
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>${headline} — ${brand}</title><style>*{box-sizing:border-box;margin:0;padding:0}:root{--bg:${tok.bg};--bg2:${tok.bg2};--surface:${tok.surface};--text:${tok.text};--muted:${tok.muted};--accent:${tok.accent};--accent-soft:${tok.accentSoft};--border:${tok.border};--grid:${tok.grid}}body{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#050507;color:var(--text);display:flex;align-items:center;justify-content:center;min-height:100vh;padding:10px}.poster{position:relative;width:100%;max-width:440px;aspect-ratio:4/5;border-radius:22px;overflow:hidden;background:linear-gradient(to right,var(--grid) 1px,transparent 1px),linear-gradient(to bottom,var(--grid) 1px,transparent 1px),radial-gradient(circle at 85% 12%,var(--accent-soft),transparent 50%),linear-gradient(155deg,var(--bg) 0%,var(--bg2) 100%);background-size:28px 28px,28px 28px,100% 100%,100% 100%;border:1px solid var(--border);padding:24px;display:flex;flex-direction:column;justify-content:space-between;box-shadow:0 26px 64px rgba(0,0,0,.5)}.head{display:flex;align-items:center;justify-content:space-between;gap:10px}.brand-row{display:flex;align-items:center;gap:9px;font-size:12px;font-weight:700}.badge{width:28px;height:28px;border-radius:9px;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:13px}.pill{font-family:ui-monospace,monospace;font-size:9.5px;font-weight:700;padding:4px 10px;border-radius:999px;background:var(--accent-soft);border:1px solid var(--border);color:var(--text);text-transform:uppercase}.title{font-size:25px;line-height:1.12;font-weight:850;letter-spacing:-.03em;margin-top:12px}.sub{font-size:13px;color:var(--muted);line-height:1.45;margin-top:8px}.pts{display:flex;flex-direction:column;gap:8px;margin-top:14px}.pt{display:flex;align-items:center;gap:10px;padding:9px 11px;border-radius:12px;background:var(--surface);border:1px solid var(--border);font-size:11.5px;line-height:1.35}.pt-num{font-family:ui-monospace,monospace;font-size:10px;font-weight:800;padding:2px 6px;border-radius:6px;background:var(--accent);color:#fff;flex-shrink:0}.foot{display:flex;align-items:center;justify-content:space-between;border-top:1px solid var(--border);padding-top:10px;font-size:10.5px;color:var(--muted);font-weight:600}</style></head><body><article class="poster"><div><header class="head"><div class="brand-row">${cloudLogoCrestHtml(goals, "badge", 28)}<div><div>${brand}</div><div style="font-size:10px;color:var(--muted);font-weight:500">@${handle}</div></div></div><span class="pill">${kicker}</span></header><h1 class="title">${headline}</h1><p class="sub">${sub}</p><div class="pts">${pts}</div></div><footer class="foot"><span>${brand} · Brand Visual</span><span>${escHtml(String(creative?.platform || "LINKEDIN").toUpperCase())}</span></footer></article></body></html>`;
 }
 
 function clamp200Words(text) {
@@ -2954,8 +2976,9 @@ export async function GET(request) {
   if (path === "/api/social-ai/references/media") {
     if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
     const blobPath = String(url.searchParams.get("path") || "").trim();
-    const expectedPrefix = `reach-data/${actingUser.id}/references/`;
-    if (!blobPath.startsWith(expectedPrefix) || blobPath.includes("..")) {
+    const refPrefix = `reach-data/${actingUser.id}/references/`;
+    const logoPrefix = `reach-data/${actingUser.id}/logos/`;
+    if ((!blobPath.startsWith(refPrefix) && !blobPath.startsWith(logoPrefix)) || blobPath.includes("..")) {
       return json({ detail: "Access denied for reference asset.", code: "FORBIDDEN" }, 403);
     }
     try {
@@ -3072,8 +3095,10 @@ export async function GET(request) {
         niche: "AI Automation & Digital Growth",
         brand_stage: "Early-Stage Startup",
         brand_overview: "",
+        brand_logo_url: "",
         brand_strategy: {},
         active_brand_id: "brand_default",
+        last_daily_brief_date: "",
         what_we_do: "",
         real_proof_points: "",
         content_dna:
@@ -3109,6 +3134,7 @@ export async function GET(request) {
       competitor_ads: [],
       competitor_posts: [],
       references: [],
+      daily_briefs: [],
       creatives: [],
       skills_installed: [
         "voice-builder",
@@ -4446,22 +4472,10 @@ export async function POST(request) {
   if (path === "/api/social-ai/creatives/render-html") {
     const cr = body.creative || {};
     const goals = body.goals || {};
-    const references = Array.isArray(body.references) ? body.references : [];
-    const activeVoiceName =
-      (Array.isArray(goals.voices) ? goals.voices : []).find((v) => v.id === goals.active_voice_id)?.name || "Company page";
-    const refSummary = references.length
-      ? "UPLOADED REFERENCE CREATIVES & VIDEOS (MUST EMULATE HOOKS, DESIGN & VIRALITY):\n" +
-        references
-          .slice(0, 20)
-          .map(
-            (r) =>
-              `- [${String(r.media_type || "image").toUpperCase()} REF: ${r.title}] Notes: ${r.notes || "Virality"} | Hook: ${r.extracted_dna?.hook_pattern || ""} | Visual: ${r.extracted_dna?.visual_style || ""}`
-          )
-          .join("\n")
-      : "";
     const kit = cr.production_kit || {};
     const theme = body.theme || kit.design_theme || "dark_editorial";
     return json({
+      image_html: renderSingleImageHtml(cr, goals, theme),
       carousel_html: renderCarouselDeckHtml(cr, kit, goals, theme),
       video_html: renderMotionVideoHtml(cr, kit, goals, theme),
     });
@@ -4472,19 +4486,6 @@ export async function POST(request) {
     if (limErr) return json({ detail: limErr.detail, code: limErr.code }, limErr.status);
     const niche = String(body.niche || "AI Automation & Digital Growth").trim();
     const goals = body.goals || {};
-    const references = Array.isArray(body.references) ? body.references : [];
-    const activeVoiceName =
-      (Array.isArray(goals.voices) ? goals.voices : []).find((v) => v.id === goals.active_voice_id)?.name || "Company page";
-    const refSummary = references.length
-      ? "UPLOADED REFERENCE CREATIVES & VIDEOS (MUST EMULATE HOOKS, DESIGN & VIRALITY):\n" +
-        references
-          .slice(0, 20)
-          .map(
-            (r) =>
-              `- [${String(r.media_type || "image").toUpperCase()} REF: ${r.title}] Notes: ${r.notes || "Virality"} | Hook: ${r.extracted_dna?.hook_pattern || ""} | Visual: ${r.extracted_dna?.visual_style || ""}`
-          )
-          .join("\n")
-      : "";
     const brandName = goals.brand_name || "My Brand";
     const overviewCtx = clamp200Words(goals.brand_overview || goals.what_we_do || niche);
     const pf = String(body.platform || "all").toLowerCase();
@@ -4582,8 +4583,9 @@ export async function POST(request) {
         request,
         token: authEnv.blobToken,
         onBeforeGenerateToken: async (pathname) => {
-          const prefix = `reach-data/${actingUser.id}/references/`;
-          if (!String(pathname || "").startsWith(prefix)) {
+          const refPfx = `reach-data/${actingUser.id}/references/`;
+          const logoPfx = `reach-data/${actingUser.id}/logos/`;
+          if (!String(pathname || "").startsWith(refPfx) && !String(pathname || "").startsWith(logoPfx)) {
             throw new Error("Invalid upload path for active workspace.");
           }
           return {
@@ -4672,10 +4674,10 @@ export async function POST(request) {
       const cname = String(comp.name || comp.handle || "Competitor");
       const cquery = `"${cname}" OR "${comp.handle || cname}"`;
       const [adHits, liHits, ytHits, igHits] = await Promise.all([
-        searchExaMcp(`${cquery} (ad OR "sponsored" OR campaign OR "ad library") ${niche}`, 3).catch(() => []),
-        searchExaMcp(`site:linkedin.com ${cquery}`, 3).catch(() => []),
-        searchExaMcp(`site:youtube.com ${cquery}`, 3).catch(() => []),
-        searchDuckDuckGoHtml(`site:instagram.com OR site:facebook.com "${cname}"`, 2).catch(() => []),
+        exaSearch(`${cquery} (ad OR "sponsored" OR campaign OR "ad library") ${niche}`, 3).catch(() => []),
+        exaSearch(`site:linkedin.com ${cquery}`, 3).catch(() => []),
+        exaSearch(`site:youtube.com ${cquery}`, 3).catch(() => []),
+        duckDuckGoSearch(`site:instagram.com OR site:facebook.com "${cname}"`, 2).catch(() => []),
       ]);
       (adHits || []).slice(0, 3).forEach((hit, pos) => {
         const u = String(hit.url || comp.url || "").toLowerCase();
@@ -4967,6 +4969,7 @@ export async function POST(request) {
         carousel_slides: initSlides,
         video_script: initVideo,
       };
+      initKit.image_html = renderSingleImageHtml({ id: crId, platform, format: formatType, title: topic, hook_line_1: h1, hook_line_2: h2, graphic_brief: graphicBrief }, goals, "dark_editorial");
       initKit.carousel_html = renderCarouselDeckHtml({ id: crId, platform, format: formatType, title: topic, hook_line_1: h1, hook_line_2: h2 }, initKit, goals, "dark_editorial");
       initKit.video_html = renderMotionVideoHtml({ id: crId, platform, format: formatType, title: topic, hook_line_1: h1, hook_line_2: h2 }, initKit, goals, "indigo_obsidian");
 
@@ -5018,22 +5021,16 @@ export async function POST(request) {
     return json({ creatives, count: creatives.length });
   }
 
+  if (path === "/api/social-ai/daily-brief/run") {
+    const limErr = await checkAndConsumeCloudTaskLimit(authEnv, actingUser, "social_ai", ownerControls.limits);
+    if (limErr) return json({ detail: limErr.detail, code: limErr.code }, limErr.status);
+    const brief = await runSingleWorkspaceDaily8amBrief(cfg, body.social || { goals: body.goals || {}, profiles: body.profiles || [], references: body.references || [] });
+    return json({ ran: true, date: brief.brief.date, brief: brief.brief, comp_ads: brief.ads, comp_posts: brief.posts, trends: brief.trends, ideas: brief.ideas });
+  }
+
   if (path === "/api/social-ai/publish" || /^\/api\/social-ai\/creatives\/[^/]+\/action$/.test(path)) {
     const cr = body.creative || {};
     const goals = body.goals || {};
-    const references = Array.isArray(body.references) ? body.references : [];
-    const activeVoiceName =
-      (Array.isArray(goals.voices) ? goals.voices : []).find((v) => v.id === goals.active_voice_id)?.name || "Company page";
-    const refSummary = references.length
-      ? "UPLOADED REFERENCE CREATIVES & VIDEOS (MUST EMULATE HOOKS, DESIGN & VIRALITY):\n" +
-        references
-          .slice(0, 20)
-          .map(
-            (r) =>
-              `- [${String(r.media_type || "image").toUpperCase()} REF: ${r.title}] Notes: ${r.notes || "Virality"} | Hook: ${r.extracted_dna?.hook_pattern || ""} | Visual: ${r.extracted_dna?.visual_style || ""}`
-          )
-          .join("\n")
-      : "";
     const action = body.action || "post_now";
     const platform = String(cr.platform || "linkedin").toLowerCase();
     const webhook = String(goals.publisher_webhook_url || "").trim();
@@ -5098,9 +5095,11 @@ export async function POST(request) {
         carousel_slides: Array.isArray(kParsed.carousel_slides) && kParsed.carousel_slides.length >= 4 ? kParsed.carousel_slides.slice(0, 7) : fallbackSlides,
         video_script: kParsed.video_script?.scenes?.length ? kParsed.video_script : fallbackVideo,
       };
+      prodKit.image_html = renderSingleImageHtml(cr, goals, prodKit.design_theme);
       prodKit.carousel_html = renderCarouselDeckHtml(cr, prodKit, goals, prodKit.design_theme);
       prodKit.video_html = renderMotionVideoHtml(cr, prodKit, goals, "indigo_obsidian");
-    } else if (!prodKit.carousel_html || !prodKit.video_html) {
+    } else if (!prodKit.carousel_html || !prodKit.video_html || !prodKit.image_html) {
+      prodKit.image_html = renderSingleImageHtml(cr, goals, prodKit.design_theme || "dark_editorial");
       prodKit.carousel_html = renderCarouselDeckHtml(cr, prodKit, goals, prodKit.design_theme || "dark_editorial");
       prodKit.video_html = renderMotionVideoHtml(cr, prodKit, goals, "indigo_obsidian");
     }
@@ -5292,4 +5291,220 @@ export async function PATCH(request) {
   }
 
   return json({ detail: "Not found" }, 404);
+}
+
+export async function runSingleWorkspaceDaily8amBrief(cfg, socialDoc = {}) {
+  const goals = socialDoc?.goals || {};
+  const niche = String(goals.niche || "AI Automation & Digital Growth");
+  const brandName = String(goals.brand_name || "My Brand");
+  const leaders = Array.isArray(socialDoc?.profiles) ? socialDoc.profiles.filter((p) => p.role === "leader") : [];
+  const refs = Array.isArray(socialDoc?.references) ? socialDoc.references : [];
+  const todayLbl = new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short" });
+  const dateStr = nowIso().slice(0, 10);
+
+  const adsOut = [];
+  const postsOut = [];
+  for (let idx = 0; idx < leaders.length; idx++) {
+    const comp = leaders[idx];
+    const cname = String(comp.name || comp.handle || "Competitor");
+    const cquery = `"${cname}" OR "${comp.handle || cname}"`;
+    const [adHits, liHits, ytHits, igHits] = await Promise.all([
+      exaSearch(`${cquery} (ad OR "sponsored" OR campaign) ${niche}`, 2).catch(() => []),
+      exaSearch(`site:linkedin.com ${cquery}`, 2).catch(() => []),
+      exaSearch(`site:youtube.com ${cquery}`, 2).catch(() => []),
+      duckDuckGoSearch(`site:instagram.com OR site:facebook.com "${cname}"`, 2).catch(() => []),
+    ]);
+    (adHits || []).slice(0, 2).forEach((hit, pos) => {
+      const u = String(hit.url || "").toLowerCase();
+      adsOut.push({
+        id: `cad_${crypto.randomBytes(5).toString("hex")}`,
+        competitor_name: cname,
+        platform: u.includes("facebook") || u.includes("meta") ? "meta" : "linkedin",
+        format: pos % 2 === 1 ? "Document" : "Image",
+        headline: String(hit.title || `${cname} campaign`).slice(0, 140),
+        body: String(hit.text || hit.snippet || "").slice(0, 260),
+        theme: `${niche.slice(0, 24)} proof`,
+        status: "running",
+        running_days: Math.max(5, 30 - idx * 3 - pos * 5),
+        first_seen: todayLbl,
+        source_url: String(hit.url || comp.url || ""),
+        thumbnail_url: "",
+        created_at: nowIso(),
+      });
+    });
+    for (const [platLbl, hits] of [
+      ["youtube", ytHits],
+      ["linkedin", liHits],
+      ["instagram", igHits],
+    ]) {
+      (hits || []).slice(0, 2).forEach((hit) => {
+        const u = String(hit.url || "");
+        if (!u || !isSafePublicHttpUrl(u)) return;
+        const actualPlat = u.toLowerCase().includes("facebook.com") ? "facebook" : platLbl;
+        const mYt = u.match(/(?:v=|youtu\.be\/|shorts\/)([A-Za-z0-9_-]{6,15})/);
+        postsOut.push({
+          id: `cpost_${crypto.randomBytes(5).toString("hex")}`,
+          competitor_name: cname,
+          platform: actualPlat,
+          title: String(hit.title || `${cname} post`).slice(0, 130),
+          url: u,
+          thumbnail_url: mYt ? `https://img.youtube.com/vi/${mYt[1]}/hqdefault.jpg` : "",
+          media_type: actualPlat === "youtube" ? "video" : "post",
+          likes_count: 0,
+          engagement_label: "08:00 AM Scan",
+          published_label: todayLbl,
+          published_at: nowIso(),
+          hidden: false,
+          hook_summary: String(hit.text || hit.snippet || "").slice(0, 200),
+          created_at: nowIso(),
+        });
+      });
+    }
+  }
+
+  const [liTr, igTr, ytTr] = await Promise.all([
+    exaSearch(`"${niche}" industry news shifts trends`, 3).catch(() => []),
+    exaSearch(`site:instagram.com "${niche}" reel OR carousel trending`, 2).catch(() => []),
+    exaSearch(`site:youtube.com/watch "${niche}" breakdown`, 2).catch(() => []),
+  ]);
+  const trendsOut = [];
+  const seenT = new Set();
+  for (const [p, arr] of [
+    ["linkedin", liTr],
+    ["instagram", igTr],
+    ["youtube", ytTr],
+  ]) {
+    (arr || []).forEach((it, pos) => {
+      if (!it?.url || seenT.has(it.url) || !isSafePublicHttpUrl(it.url)) return;
+      seenT.add(it.url);
+      trendsOut.push({
+        id: `tr_${crypto.randomBytes(5).toString("hex")}`,
+        topic: String(it.title || niche).slice(0, 110),
+        platform: p,
+        hook_pattern: String(it.text || it.snippet || "").slice(0, 150),
+        why_viral: `08:00 AM live signal for ${niche}`,
+        brand_angle: `Connect '${String(it.title || niche).slice(0, 50)}' directly to ${brandName}.`,
+        source_title: String(it.title || niche).slice(0, 110),
+        source_url: it.url,
+        published_at: nowIso(),
+        virality_score: Math.max(70, 92 - pos * 4),
+        discovered_at: nowIso(),
+      });
+    });
+  }
+
+  const activeVoice = (Array.isArray(goals.voices) ? goals.voices : []).find((v) => v.id === goals.active_voice_id)?.name || "Company page";
+  const refHint = refs.slice(0, 6).map((r) => `${r.title} (${r.media_type})`).join(", ");
+  const aiIdeas = await generateAiText(
+    cfg,
+    `BRAND: ${brandName} | NICHE: ${niche}\nOVERVIEW: ${clamp200Words(goals.brand_overview || goals.what_we_do || "")}\nCOMPETITOR POSTS: ${postsOut.slice(0, 5).map((p) => `${p.competitor_name} (${p.platform}): ${p.title}`).join("; ")}\nTRENDS: ${trendsOut.slice(0, 4).map((t) => t.topic).join("; ")}\nREFERENCES: ${refHint || "None"}\nReturn JSON array ONLY of 4 objects: title, summary, score (70-92), category ('News'|'Rival ad'|'Teach'|'Opinion'|'Reference'), format ('Image'|'Carousel'|'Video'), platforms (array), slide_count (1-6).`,
+    "You are a 15-Year Social Media Director running the 8:00 AM Daily Brief. Use user's reflective Content DNA voice. JSON array only."
+  );
+  let parsedIdeas = [];
+  if (aiIdeas.text) {
+    try {
+      const a = JSON.parse(aiIdeas.text.replace(/^```(?:json)?|```$/gi, "").trim());
+      if (Array.isArray(a)) parsedIdeas = a.filter((x) => x && typeof x === "object");
+    } catch {}
+  }
+  if (!parsedIdeas.length) {
+    parsedIdeas = [
+      { title: `${trendsOut[0]?.topic?.slice(0, 68) || niche} — why most teams get this wrong`, summary: `Morning brief teardown for ${brandName}.`, score: 84, category: "Trend", format: "Carousel", platforms: ["linkedin", "instagram"], slide_count: 6 },
+      { title: `What ${postsOut[0]?.competitor_name || "competitors"} posted vs what buyers actually ask`, summary: `Counter-positioning perspective in your operator voice.`, score: 81, category: "Rival ad", format: "Image", platforms: ["linkedin"], slide_count: 1 },
+      { title: `Visual breakdown: fixing friction in ${niche}`, summary: `Short-form video modeled on your reference styles.`, score: 78, category: "Reference", format: "Video", platforms: ["instagram", "youtube"], slide_count: 1 },
+    ];
+  }
+  const ideasOut = parsedIdeas.slice(0, 4).map((it) => ({
+    id: `idea_${crypto.randomBytes(5).toString("hex")}`,
+    title: String(it.title || niche).slice(0, 180),
+    summary: String(it.summary || "").slice(0, 400),
+    score: Math.min(96, Math.max(62, Number(it.score || 78))),
+    category: String(it.category || "Teach").slice(0, 24),
+    status: "new",
+    format: String(it.format || "Carousel").slice(0, 20),
+    platforms: Array.isArray(it.platforms) && it.platforms.length ? it.platforms.slice(0, 3) : ["linkedin"],
+    voice_name: activeVoice,
+    slide_count: Math.max(1, Math.min(8, Number(it.slide_count || 1))),
+    draft_id: null,
+    source_url: "",
+    inspiration_label: "08:00 AM Daily Brief",
+    created_at: nowIso(),
+  }));
+
+  const brief = {
+    id: `brief_${crypto.randomBytes(5).toString("hex")}`,
+    date: dateStr,
+    scheduled_label: "08:00 AM IST",
+    ran_at: nowIso(),
+    summary: `08:00 AM Daily Brief (${dateStr}): ${postsOut.length} competitor posts across channels, ${trendsOut.length} live trends & ${ideasOut.length} post ideas ready to approve.`,
+    competitor_updates: postsOut.slice(0, 12).map((p) => ({
+      competitor_name: p.competitor_name,
+      platform: p.platform,
+      title: p.title,
+      url: p.url,
+      published_label: p.published_label,
+    })),
+    trend_updates: trendsOut.slice(0, 6).map((t) => ({
+      topic: t.topic,
+      platform: t.platform,
+      virality_score: t.virality_score,
+      brand_angle: t.brand_angle,
+      source_url: t.source_url,
+    })),
+    recommended_posts: ideasOut.map((i) => ({
+      idea_id: i.id,
+      title: i.title,
+      format: i.format,
+      platforms: i.platforms,
+      score: i.score,
+    })),
+  };
+
+  return { brief, ads: adsOut, posts: postsOut, trends: trendsOut, ideas: ideasOut };
+}
+
+export async function executeCloudDaily8amSweep() {
+  const authEnv = getCloudAuthEnv();
+  if (!authEnv.storageConfigured || authEnv.storageBackend !== "vercel_private_blob") {
+    return { processed: 0, note: "Private Blob not configured" };
+  }
+  const ownerControls = await loadCloudOwnerControls(authEnv);
+  const cfg = {
+    provider: ownerControls.global_ai?.provider || "gemini",
+    gemini_api_key: ownerControls.global_ai?.gemini_api_key || process.env.GEMINI_API_KEY || "",
+    gemini_model: ownerControls.global_ai?.gemini_model || "gemini-2.5-flash",
+    anthropic_api_key: ownerControls.global_ai?.anthropic_api_key || process.env.ANTHROPIC_API_KEY || "",
+    anthropic_model: ownerControls.global_ai?.anthropic_model || "claude-3-5-haiku-latest",
+    openai_api_key: ownerControls.global_ai?.openai_api_key || process.env.OPENAI_API_KEY || "",
+    openai_base_url: ownerControls.global_ai?.openai_base_url || "https://api.openai.com/v1",
+    openai_model: ownerControls.global_ai?.openai_model || "gpt-4o-mini",
+  };
+
+  let processed = 0;
+  try {
+    const listed = await blobList({ prefix: "reach-data/", token: authEnv.blobToken });
+    const wsBlobs = (listed?.blobs || []).filter((b) => String(b.pathname || "").endsWith("/workspace.json"));
+    for (const wb of wsBlobs) {
+      const m = wb.pathname.match(/^reach-data\/([^/]+)\/workspace\.json$/);
+      if (!m) continue;
+      const uid = m[1];
+      const ws = await cloudReadAdminDoc(authEnv, wb.pathname, null);
+      if (!ws?.social) continue;
+      const out = await runSingleWorkspaceDaily8amBrief(cfg, ws.social);
+      const nextSocial = {
+        ...ws.social,
+        goals: { ...(ws.social.goals || {}), last_daily_brief_date: out.brief.date, last_autopilot_run: out.brief.ran_at },
+        competitor_ads: [...out.ads, ...(ws.social.competitor_ads || [])].slice(0, 200),
+        competitor_posts: [...out.posts, ...(ws.social.competitor_posts || [])].slice(0, 200),
+        trends: [...out.trends, ...(ws.social.trends || [])].slice(0, 32),
+        ideas: [...out.ideas, ...(ws.social.ideas || [])].slice(0, 120),
+        daily_briefs: [out.brief, ...(ws.social.daily_briefs || [])].slice(0, 14),
+      };
+      await saveCloudUserWorkspace(authEnv, uid, { ...ws, social: nextSocial });
+      processed++;
+    }
+  } catch (e) {
+    await logCloudSystemError(authEnv, "daily_8am_cron", "CRON_SWEEP_ERROR", String(e?.message || e), "");
+  }
+  return { processed, ran_at: nowIso() };
 }

@@ -74,6 +74,14 @@ def _theme_tokens(theme: str, primary_hex: str, accent_hex: str) -> dict[str, st
     }
 
 
+def _logo_badge_html(goals: dict[str, Any], cls: str = "crest-badge", size_px: int = 28) -> str:
+    logo = str(goals.get("brand_logo_url") or "").strip()
+    brand_ch = _esc((goals.get("brand_name") or "B")[:1].upper())
+    if logo and (logo.startswith("http") or logo.startswith("/") or logo.startswith("data:image/")):
+        return f'<img src="{_esc(logo)}" alt="" style="width:{size_px}px;height:{size_px}px;border-radius:8px;object-fit:contain;background:rgba(255,255,255,0.08);padding:2px;flex-shrink:0;" />'
+    return f'<span class="{cls}">{brand_ch}</span>'
+
+
 def render_carousel_deck_html(
     creative: dict[str, Any],
     production_kit: dict[str, Any],
@@ -147,7 +155,7 @@ def render_carousel_deck_html(
               <div class="watermark-num">{num_str}</div>
               <header class="slide-head">
                 <div class="brand-crest">
-                  <span class="crest-badge">{_esc((goals.get('brand_name') or 'B')[:1].upper())}</span>
+                  {_logo_badge_html(goals, "crest-badge", 28)}
                   <div>
                     <div class="crest-name">{brand}</div>
                     <div class="crest-sub">@{handle} · {platform}</div>
@@ -654,7 +662,7 @@ def render_motion_video_html(
       <div class="seg-bars">{seg_bars}</div>
       <div class="brand-row">
         <div class="brand-left">
-          <span class="av">{_esc((goals.get('brand_name') or 'B')[:1].upper())}</span>
+          {_logo_badge_html(goals, "av", 22)}
           <span>@{handle}</span>
         </div>
         <span class="audio-chip" title="{music_vibe}">♪ {music_vibe}</span>
@@ -694,5 +702,106 @@ def render_motion_video_html(
       document.getElementById('nextScBtn').onclick = function() {{ activate(idx + 1); }};
     }})();
   </script>
+</body>
+</html>"""
+
+
+def render_single_image_html(
+    creative: dict[str, Any],
+    goals: dict[str, Any],
+    theme: str | None = None,
+) -> str:
+    """Render a crisp 4:5 (1080x1350 aspect) standalone branded image creative stamped with the Brand Logo."""
+    chosen_theme = theme or "dark_editorial"
+    tok = _theme_tokens(chosen_theme, goals.get("brand_primary_hex"), goals.get("brand_accent_hex"))
+    gb = creative.get("graphic_brief") or {}
+    brand = _esc(goals.get("brand_name") or "Brand")
+    handle = _esc(re.sub(r"[^a-z0-9_]", "", (goals.get("brand_name") or "brand").lower()) or "brand")
+    kicker = _esc(gb.get("stat_callout") or f"{goals.get('niche') or 'Playbook'}".upper())
+    headline = _esc(gb.get("headline") or creative.get("hook_line_1") or creative.get("title") or "")
+    sub = _esc(gb.get("subheadline") or creative.get("hook_line_2") or "")
+    pts = [str(p) for p in (gb.get("key_points") or [])][:4]
+    pts_html = "".join(
+        f'<div class="pt"><span class="pt-num">0{i + 1}</span><span>{_esc(p)}</span></div>'
+        for i, p in enumerate(pts)
+    )
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>{headline} — {brand}</title>
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  :root {{
+    --bg: {tok['bg']}; --bg2: {tok['bg2']}; --surface: {tok['surface']};
+    --text: {tok['text']}; --muted: {tok['muted']}; --accent: {tok['accent']};
+    --accent-soft: {tok['accentSoft']}; --border: {tok['border']}; --grid: {tok['grid']};
+  }}
+  body {{
+    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: #050507; color: var(--text);
+    display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 10px;
+  }}
+  .poster {{
+    position: relative; width: 100%; max-width: 440px; aspect-ratio: 4 / 5;
+    border-radius: 22px; overflow: hidden;
+    background:
+      linear-gradient(to right, var(--grid) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--grid) 1px, transparent 1px),
+      radial-gradient(circle at 85% 12%, var(--accent-soft), transparent 50%),
+      linear-gradient(155deg, var(--bg) 0%, var(--bg2) 100%);
+    background-size: 28px 28px, 28px 28px, 100% 100%, 100% 100%;
+    border: 1px solid var(--border); padding: 24px;
+    display: flex; flex-direction: column; justify-content: space-between;
+    box-shadow: 0 26px 64px rgba(0,0,0,0.5);
+  }}
+  .head {{ display: flex; align-items: center; justify-content: space-between; gap: 10px; }}
+  .brand-row {{ display: flex; align-items: center; gap: 9px; font-size: 12px; font-weight: 700; }}
+  .badge {{
+    width: 28px; height: 28px; border-radius: 9px; background: var(--accent); color: #fff;
+    display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 13px;
+  }}
+  .pill {{
+    font-family: ui-monospace, monospace; font-size: 9.5px; font-weight: 700;
+    padding: 4px 10px; border-radius: 999px; background: var(--accent-soft);
+    border: 1px solid var(--border); color: var(--text); text-transform: uppercase;
+  }}
+  .title {{ font-size: 25px; line-height: 1.12; font-weight: 850; letter-spacing: -0.03em; margin-top: 12px; }}
+  .sub {{ font-size: 13px; color: var(--muted); line-height: 1.45; margin-top: 8px; }}
+  .pts {{ display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }}
+  .pt {{
+    display: flex; align-items: center; gap: 10px; padding: 9px 11px; border-radius: 12px;
+    background: var(--surface); border: 1px solid var(--border); font-size: 11.5px; line-height: 1.35;
+  }}
+  .pt-num {{
+    font-family: ui-monospace, monospace; font-size: 10px; font-weight: 800;
+    padding: 2px 6px; border-radius: 6px; background: var(--accent); color: #fff; flex-shrink: 0;
+  }}
+  .foot {{
+    display: flex; align-items: center; justify-content: space-between;
+    border-top: 1px solid var(--border); padding-top: 10px; font-size: 10.5px; color: var(--muted); font-weight: 600;
+  }}
+</style>
+</head>
+<body>
+  <article class="poster">
+    <div>
+      <header class="head">
+        <div class="brand-row">
+          {_logo_badge_html(goals, "badge", 28)}
+          <div><div>{brand}</div><div style="font-size:10px;color:var(--muted);font-weight:500;">@{handle}</div></div>
+        </div>
+        <span class="pill">{kicker}</span>
+      </header>
+      <h1 class="title">{headline}</h1>
+      <p class="sub">{sub}</p>
+      <div class="pts">{pts_html}</div>
+    </div>
+    <footer class="foot">
+      <span>{brand} · Brand Visual</span>
+      <span>{_esc(str(creative.get('platform') or 'LINKEDIN').upper())}</span>
+    </footer>
+  </article>
 </body>
 </html>"""

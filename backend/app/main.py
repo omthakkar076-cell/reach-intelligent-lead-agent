@@ -83,12 +83,13 @@ from .outreach import (
 )
 from .reach_runner import ALLOWED_CHANNELS, build_channel_command, run_agent_reach
 from .research_engine import execute_research_task, subscribe_task, unsubscribe_task
-from .creative_renderer import render_carousel_deck_html, render_motion_video_html
+from .creative_renderer import render_carousel_deck_html, render_motion_video_html, render_single_image_html
 from .social_ai import (
     analyze_brand_strategy,
     analyze_social_accounts,
     approve_and_schedule_creative,
     delete_brand,
+    delete_brand_logo,
     delete_creative,
     delete_reference_asset,
     delete_social_profile,
@@ -96,6 +97,7 @@ from .social_ai import (
     drop_idea,
     generate_brand_creatives,
     generate_social_ideas,
+    get_brand_logo_file,
     get_reference_file_path,
     get_social_ai_state,
     get_social_goals,
@@ -103,6 +105,9 @@ from .social_ai import (
     list_brands,
     list_reference_assets,
     run_autopilot_cycle,
+    run_daily_8am_brief,
+    run_due_daily_8am_briefs,
+    save_brand_logo,
     save_reference_asset,
     scan_competitor_intelligence,
     scan_viral_trends,
@@ -274,10 +279,11 @@ class SocialApproveRequest(BaseModel):
 
 
 async def _social_ai_scheduler_loop() -> None:
-    """24/7 background loop: dispatches due scheduled posts and runs periodic viral trend & creative generation."""
+    """24/7 background loop: dispatches due scheduled posts and triggers daily 8:00 AM Intelligence Briefs."""
     while True:
         try:
             await asyncio.sleep(60)
+            await run_due_daily_8am_briefs()
             goals = get_social_goals()
             if goals.get("autopilot_enabled"):
                 await run_autopilot_cycle(force=False)
@@ -1262,9 +1268,38 @@ async def social_ai_render_html_route(request: Request) -> dict[str, Any]:
     kit = cr.get("production_kit") or {}
     theme = str(body.get("theme") or kit.get("design_theme") or "dark_editorial")
     return {
+        "image_html": render_single_image_html(cr, goals, theme=theme),
         "carousel_html": render_carousel_deck_html(cr, kit, goals, theme=theme),
         "video_html": render_motion_video_html(cr, kit, goals, theme=theme),
     }
+
+
+@app.post("/api/social-ai/brands/{brand_id}/logo")
+async def social_ai_upload_brand_logo_route(brand_id: str, file: UploadFile = File(...)) -> dict[str, Any]:
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Logo file is empty.")
+    return save_brand_logo(brand_id, file.filename or "logo.png", file.content_type or "image/png", raw)
+
+
+@app.get("/api/social-ai/brands/{brand_id}/logo/file")
+async def social_ai_get_brand_logo_route(brand_id: str) -> Any:
+    info = get_brand_logo_file(brand_id)
+    if not info:
+        raise HTTPException(status_code=404, detail="Brand logo not found.")
+    fpath, mime = info
+    return FileResponse(path=str(fpath), media_type=mime)
+
+
+@app.delete("/api/social-ai/brands/{brand_id}/logo")
+async def social_ai_delete_brand_logo_route(brand_id: str) -> dict[str, Any]:
+    return delete_brand_logo(brand_id)
+
+
+@app.post("/api/social-ai/daily-brief/run")
+async def social_ai_daily_brief_run_route(request: Request) -> dict[str, Any]:
+    _enforce_member_task_limit(request, "social_ai")
+    return await run_daily_8am_brief(force=True)
 
 
 @app.get("/api/social-ai/references")
@@ -1342,8 +1377,10 @@ async def social_ai_generate_ideas_route(request: Request) -> dict[str, Any]:
 @app.post("/api/social-ai/ideas/{idea_id}/write")
 async def social_ai_write_idea_route(idea_id: str, request: Request) -> dict[str, Any]:
     _enforce_member_task_limit(request, "social_ai")
+    body = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
+    fmt_override = str((body or {}).get("format") or "").strip() or None
     try:
-        return await write_idea_to_draft(idea_id)
+        return await write_idea_to_draft(idea_id, format_override=fmt_override)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
 

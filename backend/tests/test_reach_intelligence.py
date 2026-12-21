@@ -1007,10 +1007,47 @@ def test_unlimited_competitors_references_ideas_and_hooks():
             assert sw.status_code == 200
             assert sw.json()["creative"]["hook_line_1"] == draft["hooks"][1][:120]
 
-            # 4. State returns all voices, ideas, references, profiles, creatives
+            # 4. Brand Logo upload -> stamped onto image_html / carousel_html / video_html
+            st0 = client.get("/api/social-ai/state").json()
+            active_bid = st0["goals"].get("active_brand_id") or "brand_default"
+            logo_res = client.post(
+                f"/api/social-ai/brands/{active_bid}/logo",
+                files={"file": ("brand-logo.png", png_bytes, "image/png")},
+            )
+            assert logo_res.status_code == 200
+            logo_url = logo_res.json()["brand_logo_url"]
+            assert f"/api/social-ai/brands/{active_bid}/logo/file" in logo_url
+
+            rnd_html = client.post("/api/social-ai/creatives/render-html", json={"creative": draft}).json()
+            assert "image_html" in rnd_html and logo_url in rnd_html["image_html"]
+            assert logo_url in rnd_html["carousel_html"]
+            assert logo_url in rnd_html["video_html"]
+
+            # 5. Approve idea explicitly as Image format -> builds single image_html + Content DNA caption
+            wr_img = client.post(
+                f"/api/social-ai/ideas/{ideas_list[1]['id']}/write",
+                json={"format": "Image"},
+            )
+            assert wr_img.status_code == 200
+            cr_img = wr_img.json()["creative"]
+            assert cr_img is not None
+            created_creatives.append(cr_img["id"])
+            assert "image_html" in cr_img["production_kit"]
+            assert cr_img["caption"]
+
+            # 6. Run 08:00 AM Daily Brief -> returns brief + updates state.daily_briefs
+            brief_res = client.post("/api/social-ai/daily-brief/run")
+            assert brief_res.status_code == 200
+            brief_data = brief_res.json()
+            assert brief_data["ran"] is True
+            created_brief_id = brief_data["brief"]["id"]
+
+            # 7. State returns voices, ideas, references, profiles, creatives, daily_briefs & logo
             st = client.get("/api/social-ai/state").json()
             assert len([r for r in st["references"] if r["id"] in created_refs]) == 2
             assert len([p for p in st["profiles"] if p["id"] in created_profiles]) == 6
+            assert any(b["id"] == created_brief_id for b in st["daily_briefs"])
+            assert st["goals"]["brand_logo_url"] == logo_url
     finally:
         with get_conn() as conn:
             for pid in created_profiles:
@@ -1019,6 +1056,10 @@ def test_unlimited_competitors_references_ideas_and_hooks():
                 conn.execute("DELETE FROM social_ideas WHERE id = ?", (iid,))
             for cid in created_creatives:
                 conn.execute("DELETE FROM social_creatives WHERE id = ?", (cid,))
+            conn.execute("DELETE FROM social_daily_briefs WHERE user_id = 'legacy_local' AND summary LIKE '%08:00 AM%'")
         with TestClient(app) as client:
             for rid in created_refs:
                 client.delete(f"/api/social-ai/references/{rid}")
+            st_end = client.get("/api/social-ai/state").json()
+            active_bid = st_end["goals"].get("active_brand_id") or "brand_default"
+            client.delete(f"/api/social-ai/brands/{active_bid}/logo")

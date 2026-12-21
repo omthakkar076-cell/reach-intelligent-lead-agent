@@ -346,12 +346,42 @@ export interface BrandStrategy {
   visual_direction?: string;
 }
 
+export interface DailySocialBrief {
+  id: string;
+  date: string;
+  scheduled_label: string;
+  ran_at: string;
+  summary: string;
+  competitor_updates: Array<{
+    competitor_name: string;
+    platform: string;
+    title: string;
+    url: string;
+    published_label: string;
+  }>;
+  trend_updates: Array<{
+    topic: string;
+    platform: string;
+    virality_score: number;
+    brand_angle?: string;
+    source_url?: string;
+  }>;
+  recommended_posts: Array<{
+    idea_id: string;
+    title: string;
+    format: string;
+    platforms: string[];
+    score: number;
+  }>;
+}
+
 export interface SocialBrand {
   id: string;
   brand_name: string;
   niche: string;
   brand_stage?: string;
   brand_overview?: string;
+  brand_logo_url?: string;
   what_we_do?: string;
   real_proof_points?: string;
   content_dna?: string;
@@ -451,6 +481,7 @@ export interface SocialGoals {
   niche: string;
   brand_stage?: string;
   brand_overview?: string;
+  brand_logo_url?: string;
   brand_strategy?: BrandStrategy;
   active_brand_id?: string;
   voices?: SocialVoice[];
@@ -471,6 +502,7 @@ export interface SocialGoals {
   autopilot_enabled: boolean;
   trend_interval_hours: number;
   last_autopilot_run?: string | null;
+  last_daily_brief_date?: string | null;
   publisher_webhook_url?: string;
   instagram_ig_user_id?: string;
   instagram_token_configured?: boolean;
@@ -549,6 +581,7 @@ export interface SocialCreative {
     design_theme?: "dark_editorial" | "indigo_obsidian" | "warm_editorial" | "emerald_terminal";
     generated_at?: string;
     ai_provider?: string;
+    image_html?: string;
     carousel_html?: string;
     video_html?: string;
     carousel_slides?: Array<{
@@ -599,6 +632,7 @@ export interface SocialAiState {
   competitor_ads?: SocialCompetitorAd[];
   competitor_posts?: SocialCompetitorPost[];
   references?: SocialReferenceAsset[];
+  daily_briefs?: DailySocialBrief[];
   creatives: SocialCreative[];
   skills_installed: string[];
 }

@@ -8,6 +8,7 @@ import type {
   ClientAuthSuccessResponse,
   ClientSessionResponse,
   ClientUser,
+  DailySocialBrief,
   InstagramOAuthStatus,
   LeadAccuracyMode,
   LeadCandidate,
@@ -724,6 +725,7 @@ export const api = {
           competitor_ads: local.competitor_ads || [],
           competitor_posts: local.competitor_posts || [],
           references: local.references || [],
+          daily_briefs: local.daily_briefs || [],
         };
       }
       const seeded: SocialAiState = {
@@ -747,6 +749,7 @@ export const api = {
         niche: payload.niche || existing?.niche || cur.goals.niche,
         brand_stage: payload.brand_stage || existing?.brand_stage || "Early-Stage Startup",
         brand_overview: payload.brand_overview ?? existing?.brand_overview ?? "",
+        brand_logo_url: payload.brand_logo_url ?? existing?.brand_logo_url ?? "",
         what_we_do: payload.what_we_do ?? existing?.what_we_do ?? "",
         real_proof_points: payload.real_proof_points ?? existing?.real_proof_points ?? "",
         content_dna: payload.content_dna || existing?.content_dna || cur.goals.content_dna,
@@ -821,12 +824,81 @@ export const api = {
     });
   },
 
-  renderCreativeHtml: async (creative: SocialCreative, theme?: string): Promise<{ carousel_html: string; video_html: string }> => {
+  renderCreativeHtml: async (creative: SocialCreative, theme?: string): Promise<{ image_html?: string; carousel_html: string; video_html: string }> => {
     const cur = runtimeMode === "vercel-cloud" ? readCloudSocial() : null;
-    return request<{ carousel_html: string; video_html: string }>("/api/social-ai/creatives/render-html", {
+    return request<{ image_html?: string; carousel_html: string; video_html: string }>("/api/social-ai/creatives/render-html", {
       method: "POST",
       body: JSON.stringify({ creative, theme, goals: cur?.goals }),
     });
+  },
+
+  uploadBrandLogo: async (brandId: string, file: File): Promise<{ brand_logo_url: string; goals: SocialGoals }> => {
+    if (runtimeMode === "vercel-cloud") {
+      const cur = readCloudSocial() || (await api.getSocialAiState());
+      const cleanName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 60) || "logo.png";
+      const scopeUid = activeUserScopeId || "anon";
+      let logoUrl = "";
+      try {
+        const blob = await blobClientUpload(`reach-data/${scopeUid}/logos/${brandId}-${cleanName}`, file, {
+          access: "private",
+          handleUploadUrl: apiUrl("/api/social-ai/references/blob-upload"),
+        });
+        logoUrl = apiUrl(`/api/social-ai/references/media?path=${encodeURIComponent(blob.pathname)}`);
+      } catch {
+        logoUrl = await new Promise<string>((resolve, reject) => {
+          const fr = new FileReader();
+          fr.onload = () => resolve(String(fr.result || ""));
+          fr.onerror = () => reject(new Error("Could not read logo file."));
+          fr.readAsDataURL(file);
+        });
+      }
+      const nextBrands = (cur.brands || []).map((b) => (b.id === brandId ? { ...b, brand_logo_url: logoUrl } : b));
+      const isAct = (cur.goals.active_brand_id || "brand_default") === brandId;
+      const nextGoals: SocialGoals = isAct ? { ...cur.goals, brand_logo_url: logoUrl } : cur.goals;
+      writeCloudSocial({ ...cur, goals: nextGoals, brands: nextBrands });
+      return { brand_logo_url: logoUrl, goals: nextGoals };
+    }
+    const fd = new FormData();
+    fd.append("file", file);
+    const res = await fetch(apiUrl(`/api/social-ai/brands/${encodeURIComponent(brandId)}/logo`), {
+      method: "POST",
+      credentials: "include",
+      body: fd,
+    });
+    if (!res.ok) throw new Error(`Logo upload failed (HTTP ${res.status})`);
+    return res.json();
+  },
+
+  deleteBrandLogo: async (brandId: string): Promise<{ goals: SocialGoals }> => {
+    if (runtimeMode === "vercel-cloud") {
+      const cur = readCloudSocial() || (await api.getSocialAiState());
+      const nextBrands = (cur.brands || []).map((b) => (b.id === brandId ? { ...b, brand_logo_url: "" } : b));
+      const isAct = (cur.goals.active_brand_id || "brand_default") === brandId;
+      const nextGoals: SocialGoals = isAct ? { ...cur.goals, brand_logo_url: "" } : cur.goals;
+      writeCloudSocial({ ...cur, goals: nextGoals, brands: nextBrands });
+      return { goals: nextGoals };
+    }
+    return request<{ goals: SocialGoals }>(`/api/social-ai/brands/${encodeURIComponent(brandId)}/logo`, { method: "DELETE" });
+  },
+
+  runDaily8amBrief: async (): Promise<{ ran: boolean; brief: DailySocialBrief }> => {
+    const cur = runtimeMode === "vercel-cloud" ? readCloudSocial() : null;
+    const res = await request<any>("/api/social-ai/daily-brief/run", {
+      method: "POST",
+      body: JSON.stringify({ social: cur }),
+    });
+    if (runtimeMode === "vercel-cloud" && cur && res?.brief) {
+      writeCloudSocial({
+        ...cur,
+        goals: { ...cur.goals, last_daily_brief_date: res.brief.date, last_autopilot_run: res.brief.ran_at },
+        competitor_ads: [...(res.comp_ads || []), ...(cur.competitor_ads || [])].slice(0, 200),
+        competitor_posts: [...(res.comp_posts || []), ...(cur.competitor_posts || [])].slice(0, 200),
+        trends: [...(res.trends || []), ...(cur.trends || [])].slice(0, 32),
+        ideas: [...(res.ideas || []), ...(cur.ideas || [])].slice(0, 120),
+        daily_briefs: [res.brief, ...(cur.daily_briefs || [])].slice(0, 14),
+      });
+    }
+    return res;
   },
 
   updateSocialGoals: async (patch: Partial<SocialGoals> & { linkedin_access_token?: string; instagram_access_token?: string }) => {
@@ -1144,12 +1216,19 @@ export const api = {
     return res;
   },
 
-  writeIdeaToDraft: async (idea: SocialIdea): Promise<{ idea: SocialIdea; creative: SocialCreative | null }> => {
+  writeIdeaToDraft: async (idea: SocialIdea, formatOverride?: "Image" | "Carousel" | "Video"): Promise<{ idea: SocialIdea; creative: SocialCreative | null }> => {
+    const chosenFmtLabel = formatOverride || idea.format || "Carousel";
     if (runtimeMode === "vercel-cloud") {
       const cur = readCloudSocial() || (await api.getSocialAiState());
       const plat = (idea.platforms?.[0] || "linkedin") as SocialCreative["platform"];
-      const fmtRaw = String(idea.format || "Carousel").toLowerCase();
-      const fmt = fmtRaw.includes("video") ? "reel_script" : fmtRaw.includes("text") ? "post" : "carousel";
+      const fmtRaw = String(chosenFmtLabel).toLowerCase();
+      const fmt = fmtRaw.includes("video") || fmtRaw.includes("reel")
+        ? "reel_script"
+        : fmtRaw.includes("image")
+          ? "infographic"
+          : fmtRaw.includes("text")
+            ? "post"
+            : "carousel";
       const gen = await api.generateSocialCreatives({
         platform: (["linkedin", "instagram", "x", "youtube"].includes(plat) ? plat : "linkedin") as SocialCreative["platform"],
         format_type: fmt,
@@ -1157,7 +1236,7 @@ export const api = {
         count: 1,
       });
       const draft = gen.creatives?.[0] || null;
-      const updatedIdea: SocialIdea = { ...idea, status: "written", draft_id: draft?.id || null };
+      const updatedIdea: SocialIdea = { ...idea, status: "written", format: chosenFmtLabel, draft_id: draft?.id || null };
       const fresh = readCloudSocial() || cur;
       writeCloudSocial({
         ...fresh,
@@ -1167,7 +1246,7 @@ export const api = {
     }
     return request<{ idea: SocialIdea; creative: SocialCreative | null }>(
       `/api/social-ai/ideas/${encodeURIComponent(idea.id)}/write`,
-      { method: "POST" }
+      { method: "POST", body: JSON.stringify({ format: chosenFmtLabel }) }
     );
   },
 

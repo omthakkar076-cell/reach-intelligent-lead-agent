@@ -39,8 +39,9 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { api } from "../api";
+import { api, getApiBaseUrl } from "../api";
 import type {
+  DailySocialBrief,
   SocialAiState,
   SocialCompetitorAd,
   SocialCompetitorPost,
@@ -125,7 +126,98 @@ function wrapCanvasText(
   return curY;
 }
 
-function downloadCarouselSlidePng(cr: SocialCreative, slideIdx: number, theme: CarouselTheme) {
+function downloadGraphicPng(cr: SocialCreative, logoUrl?: string) {
+  const g = cr.graphic_brief || {};
+  const W = 1080;
+  const H = 1350;
+  const canvas = document.createElement("canvas");
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  const drawRest = (img?: HTMLImageElement) => {
+    const bg = g.primary_hex || "#0f172a";
+    const accent = g.accent_hex || "#6366f1";
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = accent;
+    ctx.fillRect(0, 0, W, 14);
+    if (img) {
+      ctx.drawImage(img, 72, 54, 72, 72);
+    }
+    const badgeText = String(g.stat_callout || cr.platform.toUpperCase()).toUpperCase();
+    ctx.fillStyle = `${accent}33`;
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(img ? 164 : 72, 68, Math.min(480, badgeText.length * 16 + 56), 48, 24);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#f8fafc";
+    ctx.font = "700 22px Inter, system-ui, sans-serif";
+    ctx.fillText(badgeText, (img ? 164 : 72) + 26, 100);
+
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "800 58px Inter, system-ui, sans-serif";
+    const nextY = wrapCanvasText(ctx, g.headline || cr.title, 72, 210, W - 144, 72, 3);
+    ctx.fillStyle = "#cbd5e1";
+    ctx.font = "500 30px Inter, system-ui, sans-serif";
+    const ptsStart = wrapCanvasText(ctx, g.subheadline || cr.hook_line_2, 72, nextY + 18, W - 144, 42, 2) + 46;
+    const pts = (g.key_points || []).slice(0, 4);
+    pts.forEach((pt, idx) => {
+      const boxY = ptsStart + idx * 175;
+      if (boxY + 150 > H - 140) return;
+      ctx.fillStyle = "rgba(255,255,255,0.06)";
+      ctx.strokeStyle = "rgba(255,255,255,0.14)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(72, boxY, W - 144, 148, 20);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = accent;
+      ctx.beginPath();
+      ctx.arc(128, boxY + 74, 28, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "700 26px Inter, system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(String(idx + 1), 128, boxY + 83);
+      ctx.textAlign = "left";
+      ctx.fillStyle = "#f1f5f9";
+      ctx.font = "600 28px Inter, system-ui, sans-serif";
+      wrapCanvasText(ctx, pt, 180, boxY + 58, W - 280, 38, 2);
+    });
+    ctx.strokeStyle = "rgba(255,255,255,0.18)";
+    ctx.beginPath();
+    ctx.moveTo(72, H - 110);
+    ctx.lineTo(W - 72, H - 110);
+    ctx.stroke();
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "600 24px Inter, system-ui, sans-serif";
+    ctx.fillText(g.footer || `${g.brand_name || "Brand"} · Visual`, 72, H - 56);
+    ctx.fillStyle = accent;
+    ctx.textAlign = "right";
+    ctx.fillText(cr.platform.toUpperCase(), W - 72, H - 56);
+    ctx.textAlign = "left";
+    const link = document.createElement("a");
+    link.download = `${cr.platform}-image-${cr.id}.png`;
+    link.href = canvas.toDataURL("image/png");
+    link.click();
+  };
+
+  if (logoUrl) {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => drawRest(img);
+    img.onerror = () => drawRest();
+    img.src = logoUrl;
+  } else {
+    drawRest();
+  }
+}
+
+function downloadCarouselSlidePng(cr: SocialCreative, slideIdx: number, theme: CarouselTheme, logoUrl?: string) {
   const slides = cr.production_kit?.carousel_slides || [];
   const slide = slides[slideIdx];
   if (!slide) return;
@@ -141,65 +233,81 @@ function downloadCarouselSlidePng(cr: SocialCreative, slideIdx: number, theme: C
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
 
-  ctx.fillStyle = pal.bg;
-  ctx.fillRect(0, 0, W, H);
+  const drawSlide = (img?: HTMLImageElement) => {
+    ctx.fillStyle = pal.bg;
+    ctx.fillRect(0, 0, W, H);
 
-  const barW = (W - 144 - (slides.length - 1) * 14) / Math.max(1, slides.length);
-  slides.forEach((_, idx) => {
-    ctx.fillStyle = idx <= slideIdx ? accent : pal.border;
-    ctx.beginPath();
-    ctx.roundRect(72 + idx * (barW + 14), 56, barW, 8, 4);
-    ctx.fill();
-  });
+    const barW = (W - 144 - (slides.length - 1) * 14) / Math.max(1, slides.length);
+    slides.forEach((_, idx) => {
+      ctx.fillStyle = idx <= slideIdx ? accent : pal.border;
+      ctx.beginPath();
+      ctx.roundRect(72 + idx * (barW + 14), 56, barW, 8, 4);
+      ctx.fill();
+    });
 
-  ctx.fillStyle = accent;
-  ctx.font = "800 24px Inter, system-ui, sans-serif";
-  ctx.fillText(String(slide.kicker || `SLIDE ${slide.slide_no}`).toUpperCase(), 72, 138);
+    if (img) {
+      ctx.drawImage(img, W - 136, 94, 64, 64);
+    }
 
-  ctx.fillStyle = pal.cardBg;
-  ctx.strokeStyle = pal.border;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.roundRect(72, 190, W - 144, H - 390, 32);
-  ctx.fill();
-  ctx.stroke();
+    ctx.fillStyle = accent;
+    ctx.font = "800 24px Inter, system-ui, sans-serif";
+    ctx.fillText(String(slide.kicker || `SLIDE ${slide.slide_no}`).toUpperCase(), 72, 138);
 
-  ctx.fillStyle = pal.title;
-  ctx.font = slide.role === "cover" ? "800 64px Inter, system-ui, sans-serif" : "800 52px Inter, system-ui, sans-serif";
-  const nextY = wrapCanvasText(ctx, slide.headline, 128, 320, W - 256, slide.role === "cover" ? 78 : 66, 4);
-
-  ctx.fillStyle = accent;
-  ctx.fillRect(128, nextY + 24, 96, 6);
-
-  ctx.fillStyle = pal.body;
-  ctx.font = "500 34px Inter, system-ui, sans-serif";
-  wrapCanvasText(ctx, slide.body, 128, nextY + 96, W - 256, 48, 5);
-
-  if (slide.highlight_chip) {
-    ctx.fillStyle = `${accent}22`;
-    ctx.strokeStyle = accent;
+    ctx.fillStyle = pal.cardBg;
+    ctx.strokeStyle = pal.border;
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.roundRect(128, H - 310, Math.min(W - 256, slide.highlight_chip.length * 16 + 70), 54, 27);
+    ctx.roundRect(72, 190, W - 144, H - 390, 32);
     ctx.fill();
     ctx.stroke();
-    ctx.fillStyle = theme === "warm_editorial" ? pal.title : "#ffffff";
-    ctx.font = "700 22px Inter, system-ui, sans-serif";
-    ctx.fillText(slide.highlight_chip, 160, H - 275);
+
+    ctx.fillStyle = pal.title;
+    ctx.font = slide.role === "cover" ? "800 64px Inter, system-ui, sans-serif" : "800 52px Inter, system-ui, sans-serif";
+    const nextY = wrapCanvasText(ctx, slide.headline, 128, 320, W - 256, slide.role === "cover" ? 78 : 66, 4);
+
+    ctx.fillStyle = accent;
+    ctx.fillRect(128, nextY + 24, 96, 6);
+
+    ctx.fillStyle = pal.body;
+    ctx.font = "500 34px Inter, system-ui, sans-serif";
+    wrapCanvasText(ctx, slide.body, 128, nextY + 96, W - 256, 48, 5);
+
+    if (slide.highlight_chip) {
+      ctx.fillStyle = `${accent}22`;
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(128, H - 310, Math.min(W - 256, slide.highlight_chip.length * 16 + 70), 54, 27);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = theme === "warm_editorial" ? pal.title : "#ffffff";
+      ctx.font = "700 22px Inter, system-ui, sans-serif";
+      ctx.fillText(slide.highlight_chip, 160, H - 275);
+    }
+
+    ctx.fillStyle = pal.body;
+    ctx.font = "600 24px Inter, system-ui, sans-serif";
+    ctx.fillText(`${g.brand_name || "Brand"} · ${cr.platform.toUpperCase()}`, 72, H - 72);
+    ctx.fillStyle = accent;
+    ctx.textAlign = "right";
+    ctx.fillText(`${String(slideIdx + 1).padStart(2, "0")} / ${String(slides.length).padStart(2, "0")}`, W - 72, H - 72);
+    ctx.textAlign = "left";
+
+    const link = document.createElement("a");
+    link.download = `${cr.platform}-slide-${slideIdx + 1}-${cr.id}.png`;
+    link.href = canvas.toDataURL("image/png");
+    link.click();
+  };
+
+  if (logoUrl) {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => drawSlide(img);
+    img.onerror = () => drawSlide();
+    img.src = logoUrl;
+  } else {
+    drawSlide();
   }
-
-  ctx.fillStyle = pal.body;
-  ctx.font = "600 24px Inter, system-ui, sans-serif";
-  ctx.fillText(`${g.brand_name || "Brand"} · ${cr.platform.toUpperCase()}`, 72, H - 72);
-  ctx.fillStyle = accent;
-  ctx.textAlign = "right";
-  ctx.fillText(`${String(slideIdx + 1).padStart(2, "0")} / ${String(slides.length).padStart(2, "0")}`, W - 72, H - 72);
-  ctx.textAlign = "left";
-
-  const link = document.createElement("a");
-  link.download = `${cr.platform}-slide-${slideIdx + 1}-${cr.id}.png`;
-  link.href = canvas.toDataURL("image/png");
-  link.click();
 }
 
 function downloadHtmlFile(filename: string, htmlContent: string) {
@@ -336,6 +444,7 @@ export function SocialAiPage({ onNavigateSettings }: { onNavigateSettings?: () =
   const [ideaTimeFilter, setIdeaTimeFilter] = useState<"today" | "7d" | "all">("today");
   const [ideaStatusFilter, setIdeaStatusFilter] = useState<"any" | "new" | "picked" | "written" | "dropped">("any");
   const [expandedIdeaId, setExpandedIdeaId] = useState<string | null>(null);
+  const [ideaFormatMap, setIdeaFormatMap] = useState<Record<string, "Image" | "Carousel" | "Video">>({});
 
   // Ads Tab filters
   const [adCompFilter, setAdCompFilter] = useState("all");
@@ -357,8 +466,8 @@ export function SocialAiPage({ onNavigateSettings }: { onNavigateSettings?: () =
   const [editingDraftId, setEditingDraftId] = useState<string | null>(null);
   const [editMap, setEditMap] = useState<Record<string, { h1: string; h2: string; caption: string }>>({});
   const [themeMap, setThemeMap] = useState<Record<string, CarouselTheme>>({});
-  const [studioTabMap, setStudioTabMap] = useState<Record<string, "preview" | "html" | "video">>({});
-  const [htmlOverrideMap, setHtmlOverrideMap] = useState<Record<string, { carousel_html?: string; video_html?: string }>>({});
+  const [studioTabMap, setStudioTabMap] = useState<Record<string, "image" | "preview" | "html" | "video">>({});
+  const [htmlOverrideMap, setHtmlOverrideMap] = useState<Record<string, { image_html?: string; carousel_html?: string; video_html?: string }>>({});
   const [showQualityTip, setShowQualityTip] = useState(false);
 
   // Calendar Tab pagination & selected date
@@ -495,19 +604,37 @@ export function SocialAiPage({ onNavigateSettings }: { onNavigateSettings?: () =
     setAddingVoice(false);
   };
 
-  const handleWriteIdea = async (idea: SocialIdea) => {
-    setBusyMsg(`Drafting post & carousel from '${idea.title.slice(0, 48)}'...`);
+  const handleWriteIdea = async (idea: SocialIdea, formatOverride?: "Image" | "Carousel" | "Video") => {
+    const chosenFmt = formatOverride || ideaFormatMap[idea.id] || (idea.format === "Video" ? "Video" : idea.format === "Image" ? "Image" : "Carousel");
+    setBusyMsg(`Approving & building ready ${chosenFmt} creative + Content DNA voice caption...`);
     setError(null);
     try {
-      const res = await api.writeIdeaToDraft(idea);
+      const res = await api.writeIdeaToDraft(idea, chosenFmt);
       await loadState();
       if (res.creative) {
         setSelectedDraftId(res.creative.id);
+        setStudioTabMap((p) => ({
+          ...p,
+          [res.creative!.id]: chosenFmt === "Video" ? "video" : chosenFmt === "Image" ? "image" : "preview",
+        }));
         setDraftShowFilter("waiting");
         setTab("drafts");
       }
     } catch (e: any) {
       setError(e?.message || "Failed to draft idea.");
+    } finally {
+      setBusyMsg(null);
+    }
+  };
+
+  const handleRunDailyBrief = async () => {
+    setBusyMsg("Running 08:00 AM Daily Intelligence Brief (Competitor Posts + Trends + What To Post)...");
+    setError(null);
+    try {
+      await api.runDaily8amBrief();
+      await loadState();
+    } catch (e: any) {
+      setError(e?.message || "Failed to run 08:00 AM daily brief.");
     } finally {
       setBusyMsg(null);
     }
@@ -718,6 +845,12 @@ export function SocialAiPage({ onNavigateSettings }: { onNavigateSettings?: () =
   }
 
   const brandInitials = (goals?.brand_name || "R").slice(0, 2).toUpperCase();
+  const resolvedLogoUrl = goals?.brand_logo_url
+    ? goals.brand_logo_url.startsWith("/api/") && getApiBaseUrl()
+      ? `${getApiBaseUrl().replace(/\/+$/, "")}${goals.brand_logo_url}`
+      : goals.brand_logo_url
+    : "";
+  const latestBrief: DailySocialBrief | null = state?.daily_briefs?.[0] || null;
   const followerPct = goals?.monthly_followers_goal
     ? Math.min(100, Math.round((goals.current_followers / goals.monthly_followers_goal) * 100))
     : 0;
@@ -1024,6 +1157,101 @@ export function SocialAiPage({ onNavigateSettings }: { onNavigateSettings?: () =
       {/* TAB 1: BOARD (KANBAN PIPELINE) */}
       {tab === "board" && (
         <div className="space-y-5">
+          {/* Daily 8:00 AM Intelligence Brief Card */}
+          <div className="rounded-2xl border border-indigo-500/30 bg-white dark:bg-zinc-900/75 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-400">
+                  <Clock className="h-4 w-4" />
+                </div>
+                <div>
+                  <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                    08:00 AM Daily Social Brief · Competitors, Trends &amp; Today&apos;s Posts
+                  </div>
+                  <div className="text-[11px] text-zinc-500">
+                    {latestBrief
+                      ? `Last run ${latestBrief.date} (${latestBrief.scheduled_label}) — ${latestBrief.summary}`
+                      : "Runs automatically every day at 08:00 AM IST to brief you on competitor channel posts, trends, and what to post today."}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleRunDailyBrief}
+                disabled={Boolean(busyMsg)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+              >
+                <RefreshCw className="h-3.5 w-3.5" /> Run 08:00 AM Brief Now
+              </button>
+            </div>
+
+            {latestBrief && (
+              <div className="grid gap-3 md:grid-cols-3 text-xs pt-1">
+                <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/60 p-3 space-y-2">
+                  <div className="font-semibold text-zinc-800 dark:text-zinc-200">What Competitors Posted</div>
+                  {latestBrief.competitor_updates.length === 0 ? (
+                    <div className="text-[11px] text-zinc-500">Add competitors in Settings to track their daily channel posts.</div>
+                  ) : (
+                    latestBrief.competitor_updates.slice(0, 4).map((cu, idx) => (
+                      <div key={idx} className="flex items-start justify-between gap-2 text-[11px]">
+                        <div className="flex items-start gap-1.5 min-w-0">
+                          <PlatformIconBadge platform={cu.platform} />
+                          <a href={cu.url} target="_blank" rel="noreferrer" className="truncate hover:text-indigo-400">
+                            <span className="font-semibold">{cu.competitor_name}:</span> {cu.title}
+                          </a>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/60 p-3 space-y-2">
+                  <div className="font-semibold text-zinc-800 dark:text-zinc-200">Trends Today</div>
+                  {latestBrief.trend_updates.slice(0, 4).map((tu, idx) => (
+                    <div key={idx} className="flex items-center justify-between gap-2 text-[11px]">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <PlatformIconBadge platform={tu.platform} />
+                        <span className="truncate">{tu.topic}</span>
+                      </div>
+                      <span className="font-mono text-emerald-400 shrink-0">{tu.virality_score}</span>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/60 p-3 space-y-2">
+                  <div className="font-semibold text-zinc-800 dark:text-zinc-200">What You Should Post</div>
+                  {latestBrief.recommended_posts.slice(0, 3).map((rp) => {
+                    const matchedIdea = ideas.find((i) => i.id === rp.idea_id) || {
+                      id: rp.idea_id,
+                      title: rp.title,
+                      summary: rp.title,
+                      score: rp.score,
+                      category: "Trend",
+                      status: "new" as const,
+                      format: rp.format,
+                      platforms: rp.platforms,
+                      voice_name: "Company page",
+                      slide_count: 1,
+                      created_at: latestBrief.ran_at,
+                    };
+                    return (
+                      <div key={rp.idea_id} className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="truncate flex-1">{rp.title}</span>
+                        <button
+                          type="button"
+                          onClick={() => handleWriteIdea(matchedIdea)}
+                          className="shrink-0 rounded-lg bg-emerald-600/20 border border-emerald-500/40 px-2 py-0.5 text-[10px] font-semibold text-emerald-300 hover:bg-emerald-600/30"
+                        >
+                          Approve →
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
           {/* 4 Metric Pills */}
           <div className="flex flex-wrap gap-3">
             {[
@@ -1371,13 +1599,23 @@ export function SocialAiPage({ onNavigateSettings }: { onNavigateSettings?: () =
                           </button>
                         ) : (
                           <div className="flex items-center gap-1.5">
+                            <select
+                              value={ideaFormatMap[idea.id] || (idea.format === "Video" ? "Video" : idea.format === "Image" ? "Image" : "Carousel")}
+                              onChange={(e) => setIdeaFormatMap((p) => ({ ...p, [idea.id]: e.target.value as any }))}
+                              className="rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2 py-1 text-[11px]"
+                              title="Select creative format when approved"
+                            >
+                              <option value="Image">Image</option>
+                              <option value="Carousel">Carousel</option>
+                              <option value="Video">Video</option>
+                            </select>
                             <button
                               type="button"
                               onClick={() => handleWriteIdea(idea)}
                               disabled={Boolean(busyMsg)}
                               className="rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
                             >
-                              Write this
+                              Approve &amp; Build
                             </button>
                             {idea.status !== "dropped" && (
                               <button
@@ -1868,8 +2106,15 @@ export function SocialAiPage({ onNavigateSettings }: { onNavigateSettings?: () =
               const kit = cr.production_kit;
               const slides = kit?.carousel_slides || [];
               const activeTheme: CarouselTheme = themeMap[cr.id] || kit?.design_theme || "dark_editorial";
-              const studioView = studioTabMap[cr.id] || "preview";
+              const studioView =
+                studioTabMap[cr.id] ||
+                (cr.format === "reel_script" || cr.format === "video"
+                  ? "video"
+                  : cr.format === "infographic" || cr.format === "image"
+                    ? "image"
+                    : "preview");
               const htmlOverrides = htmlOverrideMap[cr.id] || {};
+              const imageHtml = htmlOverrides.image_html || kit?.image_html || "";
               const carouselHtml = htmlOverrides.carousel_html || kit?.carousel_html || "";
               const videoHtml = htmlOverrides.video_html || kit?.video_html || "";
               const hooks = cr.hooks?.length ? cr.hooks : [cr.hook_line_1, cr.hook_line_2].filter(Boolean);
@@ -1929,9 +2174,17 @@ export function SocialAiPage({ onNavigateSettings }: { onNavigateSettings?: () =
                     {/* Native Social Author Row */}
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2.5">
-                        <div className="flex h-10 w-10 items-center justify-center rounded-full bg-indigo-600 text-xs font-bold text-white">
-                          {brandInitials}
-                        </div>
+                        {resolvedLogoUrl ? (
+                          <img
+                            src={resolvedLogoUrl}
+                            alt={goals?.brand_name || "Brand"}
+                            className="h-10 w-10 rounded-full border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 object-contain p-1"
+                          />
+                        ) : (
+                          <div className="flex h-10 w-10 items-center justify-center rounded-full bg-indigo-600 text-xs font-bold text-white">
+                            {brandInitials}
+                          </div>
+                        )}
                         <div>
                           <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
                             {goals?.brand_name || "Reach Brand"}
@@ -1977,7 +2230,20 @@ export function SocialAiPage({ onNavigateSettings }: { onNavigateSettings?: () =
                     {/* Carousel Slide Strip / HTML5 Studio / Motion Video Switcher */}
                     <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/70 p-3 space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setStudioTabMap((p) => ({ ...p, [cr.id]: "image" }));
+                              if (!imageHtml) {
+                                const rendered = await api.renderCreativeHtml(cr, activeTheme).catch(() => null);
+                                if (rendered) setHtmlOverrideMap((p) => ({ ...p, [cr.id]: rendered }));
+                              }
+                            }}
+                            className={`rounded-lg px-2.5 py-1 font-medium ${studioView === "image" ? "bg-indigo-600 text-white" : "text-zinc-500"}`}
+                          >
+                            Image Graphic
+                          </button>
                           <button
                             type="button"
                             onClick={() => setStudioTabMap((p) => ({ ...p, [cr.id]: "preview" }))}
@@ -2022,6 +2288,41 @@ export function SocialAiPage({ onNavigateSettings }: { onNavigateSettings?: () =
                         </div>
                       </div>
 
+                      {studioView === "image" && (
+                        <div className="space-y-2.5">
+                          {imageHtml ? (
+                            <iframe
+                              title={`image-${cr.id}`}
+                              srcDoc={imageHtml}
+                              className="h-[460px] w-full rounded-xl border border-zinc-800 bg-zinc-950"
+                              sandbox="allow-scripts"
+                            />
+                          ) : (
+                            <div className="rounded-xl border border-zinc-800 bg-zinc-950 p-6 text-center text-xs text-zinc-400">
+                              Click &quot;Rebuild AI Kit&quot; or switch themes above to preview the branded Image Graphic.
+                            </div>
+                          )}
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              onClick={() => downloadGraphicPng(cr, resolvedLogoUrl || undefined)}
+                              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 py-2 text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                            >
+                              <Download className="h-3.5 w-3.5" /> Download Image PNG (1080×1350)
+                            </button>
+                            {imageHtml && (
+                              <button
+                                type="button"
+                                onClick={() => downloadHtmlFile(`${cr.platform}-image-${cr.id}.html`, imageHtml)}
+                                className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-300 dark:border-zinc-700 px-3 py-2 text-xs font-medium"
+                              >
+                                <Download className="h-3.5 w-3.5" /> HTML
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
                       {studioView === "preview" && slides.length > 0 && (
                         <div className="space-y-2.5">
                           <div className="flex gap-3 overflow-x-auto pb-1">
@@ -2048,7 +2349,7 @@ export function SocialAiPage({ onNavigateSettings }: { onNavigateSettings?: () =
                           </div>
                           <button
                             type="button"
-                            onClick={() => slides.forEach((_, sIdx) => downloadCarouselSlidePng(cr, sIdx, activeTheme))}
+                            onClick={() => slides.forEach((_, sIdx) => downloadCarouselSlidePng(cr, sIdx, activeTheme, resolvedLogoUrl || undefined))}
                             className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 py-2 text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800"
                           >
                             <Download className="h-3.5 w-3.5" /> Download all slides ({slides.length} PNGs)
