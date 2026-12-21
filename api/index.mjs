@@ -1293,6 +1293,91 @@ async function callGemini(prompt, systemInstruction, apiKey, model) {
   return text;
 }
 
+async function callGeminiMultimodal(prompt, systemInstruction, apiKey, model, mediaBuffer, mimeType) {
+  const bytes = Buffer.isBuffer(mediaBuffer) ? mediaBuffer : Buffer.from(mediaBuffer);
+  const safeMime = mimeType || "video/mp4";
+  const useModel = model && model.includes("gemini") ? model : "gemini-2.5-flash";
+  let mediaPart = null;
+
+  if (bytes.length <= 14 * 1024 * 1024) {
+    mediaPart = {
+      inline_data: {
+        mime_type: safeMime,
+        data: bytes.toString("base64"),
+      },
+    };
+  } else {
+    const startRes = await fetch(
+      `https://generativelanguage.googleapis.com/upload/v1beta/files?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: "POST",
+        headers: {
+          "X-Goog-Upload-Protocol": "resumable",
+          "X-Goog-Upload-Command": "start",
+          "X-Goog-Upload-Header-Content-Length": String(bytes.length),
+          "X-Goog-Upload-Header-Content-Type": safeMime,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ file: { display_name: "reference_asset" } }),
+        signal: AbortSignal.timeout(25000),
+      }
+    );
+    if (!startRes.ok) throw new Error(`Gemini File API init HTTP ${startRes.status}`);
+    const uploadUrl = startRes.headers.get("x-goog-upload-url");
+    if (!uploadUrl) throw new Error("Missing Gemini upload URL.");
+    const upRes = await fetch(uploadUrl, {
+      method: "POST",
+      headers: {
+        "Content-Length": String(bytes.length),
+        "X-Goog-Upload-Offset": "0",
+        "X-Goog-Upload-Command": "upload, finalize",
+      },
+      body: bytes,
+      signal: AbortSignal.timeout(45000),
+    });
+    if (!upRes.ok) throw new Error(`Gemini File upload HTTP ${upRes.status}`);
+    const upJson = await upRes.json();
+    const fileName = upJson?.file?.name;
+    let fileUri = upJson?.file?.uri;
+    let state = upJson?.file?.state || "ACTIVE";
+    for (let attempt = 0; attempt < 10 && state === "PROCESSING" && fileName; attempt++) {
+      await new Promise((r) => setTimeout(r, 1500));
+      const checkRes = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/${fileName}?key=${encodeURIComponent(apiKey)}`,
+        { signal: AbortSignal.timeout(10000) }
+      );
+      if (checkRes.ok) {
+        const chk = await checkRes.json();
+        state = chk?.state || state;
+        fileUri = chk?.uri || fileUri;
+      }
+    }
+    if (!fileUri) throw new Error("Gemini uploaded file URI missing.");
+    mediaPart = { file_data: { mime_type: safeMime, file_uri: fileUri } };
+  }
+
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(useModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      system_instruction: { parts: [{ text: systemInstruction }] },
+      contents: [{ role: "user", parts: [mediaPart, { text: prompt }] }],
+      generationConfig: { temperature: 0.2, maxOutputTokens: 2048 },
+    }),
+    signal: AbortSignal.timeout(55000),
+  });
+  if (!res.ok) {
+    const txt = await res.text();
+    throw new Error(`Gemini Multimodal HTTP ${res.status}: ${txt.slice(0, 260)}`);
+  }
+  const body = await res.json();
+  const parts = body?.candidates?.[0]?.content?.parts || [];
+  const text = parts.map((p) => p.text || "").join("\n").trim();
+  if (!text) throw new Error("Gemini Multimodal returned empty response.");
+  return text;
+}
+
 async function callAnthropic(prompt, systemInstruction, apiKey, model) {
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
@@ -1834,18 +1919,93 @@ function renderCarouselDeckHtml(creative, productionKit, goals, themeOverride) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>${escHtml(creative?.title || "Carousel")} — ${brand}</title><style>*{box-sizing:border-box;margin:0;padding:0}:root{--bg:${tok.bg};--bg2:${tok.bg2};--surface:${tok.surface};--text:${tok.text};--muted:${tok.muted};--accent:${tok.accent};--accent-soft:${tok.accentSoft};--border:${tok.border};--grid:${tok.grid};--badge-text:${tok.badgeText}}body{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#050507;color:var(--text);display:flex;flex-direction:column;align-items:center;min-height:100vh;padding:10px 8px 18px}.toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;max-width:440px;margin-bottom:10px;padding:6px 10px;border-radius:12px;background:rgba(24,24,27,0.92);border:1px solid rgba(255,255,255,0.1);color:#e4e4e7;font-size:11px}.toolbar button{background:rgba(255,255,255,0.08);color:#fff;border:1px solid rgba(255,255,255,0.12);border-radius:8px;padding:4px 9px;font-size:11px;font-weight:600;cursor:pointer}.toolbar button:hover{background:var(--accent);border-color:var(--accent)}.deck{width:100%;max-width:440px}.deck.grid-mode{max-width:940px;display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px}.slide{display:none;position:relative;aspect-ratio:4/5;width:100%;border-radius:20px;overflow:hidden;background:linear-gradient(to right,var(--grid) 1px,transparent 1px),linear-gradient(to bottom,var(--grid) 1px,transparent 1px),linear-gradient(155deg,var(--bg) 0%,var(--bg2) 100%);background-size:28px 28px,28px 28px,100% 100%;border:1px solid var(--border);box-shadow:0 24px 60px rgba(0,0,0,0.45);padding:24px 24px 18px;flex-direction:column;justify-content:space-between;page-break-after:always}.slide.active,.deck.grid-mode .slide{display:flex;animation:slideIn .4s cubic-bezier(.16,1,.3,1)}@keyframes slideIn{from{opacity:0;transform:translateY(10px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}.mesh-orb{position:absolute;border-radius:999px;filter:blur(55px);pointer-events:none;z-index:0}.orb-1{width:240px;height:240px;top:-90px;right:-70px;background:var(--accent);opacity:.24}.orb-2{width:180px;height:180px;bottom:-70px;left:-60px;background:var(--accent);opacity:.14}.watermark-num{position:absolute;right:16px;bottom:24px;font-size:112px;font-weight:900;letter-spacing:-.06em;line-height:.85;color:var(--text);opacity:.045;pointer-events:none;user-select:none}.slide-head,.slide-main,.slide-foot{position:relative;z-index:2}.slide-head{display:flex;align-items:center;justify-content:space-between;gap:10px}.brand-crest{display:flex;align-items:center;gap:9px}.crest-badge{width:28px;height:28px;border-radius:9px;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:13px}.crest-name{font-size:12px;font-weight:700}.crest-sub{font-size:10px;color:var(--muted)}.slide-counter{font-family:ui-monospace,monospace;font-size:10px;font-weight:700;padding:4px 9px;border-radius:999px;background:var(--surface);border:1px solid var(--border);color:var(--muted)}.slide-main{margin:auto 0;display:flex;flex-direction:column;gap:12px}.kicker{display:inline-block;align-self:flex-start;font-family:ui-monospace,monospace;font-size:10px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;padding:4px 10px;border-radius:999px;background:var(--accent-soft);border:1px solid var(--border);color:var(--badge-text)}.headline{font-size:24px;line-height:1.14;font-weight:800;letter-spacing:-.03em}.headline.hero-h{font-size:27px}.accent-bar{width:52px;height:4px;border-radius:99px;background:var(--accent)}.body-copy{font-size:14px;line-height:1.55;color:var(--muted);font-weight:500}.editorial-body{display:flex;flex-direction:column;gap:14px}.glass-callout{display:inline-flex;align-items:center;gap:8px;padding:10px 13px;border-radius:12px;background:var(--surface);border:1px solid var(--border);backdrop-filter:blur(12px);font-size:12px;font-weight:600;color:var(--text)}.pulse-dot{width:8px;height:8px;border-radius:999px;background:var(--accent);box-shadow:0 0 0 4px var(--accent-soft);flex-shrink:0}.compare-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.compare-col{padding:12px;border-radius:14px;background:var(--surface);border:1px solid var(--border);font-size:11.5px;line-height:1.45;color:var(--muted)}.compare-col.new-col{border-color:var(--accent);background:var(--accent-soft);color:var(--text)}.col-pill{font-size:9.5px;font-weight:800;letter-spacing:.06em;margin-bottom:6px}.old-pill{color:#fb7185}.new-pill{color:#34d399}.bento-box{display:flex;flex-direction:column;gap:8px}.bento-step-row{display:flex;align-items:flex-start;gap:10px;padding:9px 11px;border-radius:12px;background:var(--surface);border:1px solid var(--border);font-size:12px;line-height:1.38;color:var(--text)}.step-dot{font-family:ui-monospace,monospace;font-size:10px;font-weight:800;padding:2px 6px;border-radius:6px;background:var(--accent);color:#fff;flex-shrink:0}.cta-card{display:flex;flex-direction:column;gap:14px}.cta-button-row{display:flex;flex-direction:column;gap:8px;align-items:flex-start}.cta-btn{padding:10px 16px;border-radius:12px;background:var(--accent);color:#fff;font-weight:700;font-size:13px}.cta-meta{font-size:11px;color:var(--muted)}.slide-foot{display:flex;align-items:center;justify-content:space-between;border-top:1px solid var(--border);padding-top:10px;font-size:10.5px;font-weight:600;color:var(--muted)}@media print{body{background:#fff;padding:0}.toolbar{display:none!important}.deck{max-width:none;display:grid;grid-template-columns:1fr;gap:12px}.slide{display:flex!important;box-shadow:none}}</style></head><body><div class="toolbar"><div style="display:flex;gap:6px;align-items:center"><button id="prevBtn" type="button">← Prev</button><span id="idxLbl">1 / ${total}</span><button id="nextBtn" type="button">Next →</button></div><div style="display:flex;gap:6px"><button id="gridBtn" type="button">All ${total} Slides</button><button id="printBtn" type="button">Export PDF</button></div></div><div id="deck" class="deck">${cards.join("")}</div><script>(function(){var s=[].slice.call(document.querySelectorAll('.slide')),d=document.getElementById('deck'),l=document.getElementById('idxLbl'),i=0;function show(n){i=(n+s.length)%s.length;s.forEach(function(e,k){e.classList.toggle('active',k===i)});l.textContent=(i+1)+' / '+s.length}document.getElementById('prevBtn').onclick=function(){d.classList.remove('grid-mode');show(i-1)};document.getElementById('nextBtn').onclick=function(){d.classList.remove('grid-mode');show(i+1)};document.getElementById('gridBtn').onclick=function(){d.classList.toggle('grid-mode')};document.getElementById('printBtn').onclick=function(){window.print()}})();</script></body></html>`;
 }
 
+function resolveCloudBrandName(goals, actingUser) {
+  const raw = String(goals?.brand_name || "").trim();
+  if (!raw || /^(my brand|brand|reach brand)$/i.test(raw)) {
+    const co = String(actingUser?.company_name || "").trim();
+    if (co) return co;
+  }
+  return raw || "Brand";
+}
+
+function buildReferenceDnaPromptBlock(references = []) {
+  if (!Array.isArray(references) || !references.length) return "";
+  return (
+    "UPLOADED REFERENCE VIDEOS & CREATIVES (YOU MUST EMULATE THEIR EXACT HOOK MECHANISM, PACING, VISUAL ARCHITECTURE & TONE):\n" +
+    references
+      .slice(0, 12)
+      .map((r) => {
+        const d = r?.extracted_dna || {};
+        return [
+          `- [${String(r?.media_type || "video").toUpperCase()}: ${r?.title || r?.file_name || "Reference"}]`,
+          r?.notes ? `Notes: ${r.notes}` : "",
+          d.exact_opening_hook ? `Opening Hook Ref: "${d.exact_opening_hook}"` : "",
+          d.hook_pattern ? `Hook Pattern: ${d.hook_pattern}` : "",
+          d.visual_style ? `Visual Style: ${d.visual_style}` : "",
+          d.pacing_notes ? `Pacing: ${d.pacing_notes}` : "",
+          d.color_typography_vibe ? `Visual Vibe: ${d.color_typography_vibe}` : "",
+          Array.isArray(d.scene_blueprint) && d.scene_blueprint.length ? `Scenes: ${d.scene_blueprint.slice(0, 4).join(" -> ")}` : "",
+          d.copy_takeaway ? `Copy Adaptation: ${d.copy_takeaway}` : "",
+        ]
+          .filter(Boolean)
+          .join(" | ");
+      })
+      .join("\n")
+  );
+}
+
 function renderMotionVideoHtml(creative, productionKit, goals, themeOverride) {
   const vs = productionKit?.video_script || {};
-  const scenes = Array.isArray(vs.scenes) && vs.scenes.length ? vs.scenes : [{ timecode: "0:00 - 0:04", beat: "Hook", spoken_line: creative?.hook_line_1 || "", on_screen_text: creative?.hook_line_1 || "", camera_shot: "Kinetic Slam", broll_cue: "Motion HUD" }];
   const chosenTheme = themeOverride || productionKit?.design_theme || "indigo_obsidian";
   const tok = htmlThemeTokens(chosenTheme, goals?.brand_primary_hex, goals?.brand_accent_hex);
-  const brand = escHtml(goals?.brand_name || "Brand");
+  const rawBrand = String(goals?.brand_name || "").trim() || String(creative?.graphic_brief?.brand_name || "").trim() || "Brand";
+  const cleanBrand = /^(my brand|reach brand)$/i.test(rawBrand) ? String(creative?.graphic_brief?.brand_name || rawBrand) : rawBrand;
+  const brand = escHtml(cleanBrand);
   const niche = escHtml(goals?.niche || "Growth");
-  const handle = escHtml(String(goals?.brand_name || "brand").toLowerCase().replace(/[^a-z0-9_]/g, "") || "brand");
-  const totalScenes = scenes.length;
-  const segs = scenes.map((_, i) => `<div class="seg"><div class="seg-fill" data-seg="${i}"></div></div>`).join("");
-  const sceneDoms = scenes.map((sc, i) => `<article class="scene${i === 0 ? " active" : ""}" data-scene="${i}"><div class="beat-row"><span class="beat-pill"><span class="rec-dot"></span>SCENE ${String(i + 1).padStart(2, "0")} · ${escHtml(sc.beat || `Scene ${i + 1}`)}</span><span class="tc-pill">${escHtml(sc.timecode || "")}</span></div><div class="kinetic-stage"><h2 class="kinetic-title">${escHtml(sc.on_screen_text || sc.spoken_line || "")}</h2><div class="motion-card"><div class="mc-label">${escHtml(sc.broll_cue || niche)}</div><div class="mc-shot">${escHtml(sc.camera_shot || "")}</div><div class="waveform"><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div></div></div><div class="subtitle-box"><div class="sub-tag">VOICEOVER / KINETIC CAPTION</div><p class="sub-line">“${escHtml(sc.spoken_line || "")}”</p></div></article>`).join("");
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>${escHtml(vs.cover_title || creative?.title || "Motion Reel")} — ${brand}</title><style>*{box-sizing:border-box;margin:0;padding:0}:root{--bg:${tok.bg};--bg2:${tok.bg2};--surface:${tok.surface};--text:${tok.text};--muted:${tok.muted};--accent:${tok.accent};--accent-soft:${tok.accentSoft};--border:${tok.border};--grid:${tok.grid}}body{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#050507;color:var(--text);display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;padding:8px}.phone-frame{position:relative;width:100%;max-width:340px;aspect-ratio:9/16;border-radius:26px;overflow:hidden;background:linear-gradient(to right,var(--grid) 1px,transparent 1px),linear-gradient(to bottom,var(--grid) 1px,transparent 1px),radial-gradient(circle at 20% 15%,var(--accent-soft),transparent 55%),linear-gradient(165deg,var(--bg) 0%,var(--bg2) 100%);background-size:26px 26px,26px 26px,100% 100%,100% 100%;border:1px solid var(--border);box-shadow:0 28px 70px rgba(0,0,0,.6);display:flex;flex-direction:column;padding:14px 16px;animation:bgDrift 12s ease-in-out infinite alternate}@keyframes bgDrift{0%{background-position:0 0,0 0,0% 0%,0 0}100%{background-position:26px 26px,26px 26px,100% 80%,0 0}}.top-hud{position:relative;z-index:4;display:flex;flex-direction:column;gap:8px}.seg-bars{display:grid;grid-template-columns:repeat(${totalScenes},1fr);gap:5px}.seg{height:3.5px;border-radius:99px;background:rgba(255,255,255,.16);overflow:hidden}.seg-fill{height:100%;width:0%;background:var(--accent);border-radius:99px;transition:width .25s linear}.brand-row{display:flex;align-items:center;justify-content:space-between;font-size:11px}.brand-left{display:flex;align-items:center;gap:7px;font-weight:700}.av{width:22px;height:22px;border-radius:999px;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:800}.audio-chip{font-size:9.5px;color:var(--muted);max-width:140px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.scene{display:none;flex:1;flex-direction:column;justify-content:space-between;padding-top:14px;position:relative;z-index:3}.scene.active{display:flex}.beat-row{display:flex;align-items:center;justify-content:space-between;gap:6px}.beat-pill{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:999px;background:var(--accent-soft);border:1px solid var(--border);font-size:9.5px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#e0e7ff}.rec-dot{width:6px;height:6px;border-radius:999px;background:#fb7185;animation:blink 1s infinite}@keyframes blink{50%{opacity:.25}}.tc-pill{font-family:ui-monospace,monospace;font-size:10px;color:var(--muted)}.kinetic-stage{margin:auto 0;display:flex;flex-direction:column;gap:14px}.scene.active .kinetic-title{font-size:26px;line-height:1.08;font-weight:900;letter-spacing:-.035em;animation:slamIn .55s cubic-bezier(.16,1,.3,1) both}@keyframes slamIn{0%{opacity:0;transform:translateY(22px) scale(.92);filter:blur(6px)}100%{opacity:1;transform:translateY(0) scale(1);filter:blur(0)}}.scene.active .motion-card{padding:12px;border-radius:16px;background:var(--surface);border:1px solid var(--border);backdrop-filter:blur(14px);animation:cardSlide .65s .12s cubic-bezier(.16,1,.3,1) both}@keyframes cardSlide{0%{opacity:0;transform:translateX(-16px)}100%{opacity:1;transform:translateX(0)}}.mc-label{font-size:10.5px;font-weight:700;color:var(--accent);text-transform:uppercase;letter-spacing:.04em}.mc-shot{font-size:11px;color:var(--muted);margin-top:3px;line-height:1.35}.waveform{display:flex;align-items:flex-end;gap:4px;height:18px;margin-top:8px}.waveform span{width:4px;border-radius:4px;background:var(--accent);opacity:.85;animation:eq .9s ease-in-out infinite alternate}.waveform span:nth-child(2){animation-delay:.12s}.waveform span:nth-child(3){animation-delay:.25s}.waveform span:nth-child(4){animation-delay:.08s}.waveform span:nth-child(5){animation-delay:.34s}.waveform span:nth-child(6){animation-delay:.18s}.waveform span:nth-child(7){animation-delay:.42s}@keyframes eq{from{height:4px}to{height:17px}}.scene.active .subtitle-box{padding:10px 12px;border-radius:14px;background:rgba(9,9,11,.78);border:1px solid rgba(255,255,255,.14);animation:subFade .45s .08s ease-out both}@keyframes subFade{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}.sub-tag{font-size:8.5px;font-weight:700;letter-spacing:.08em;color:var(--accent);margin-bottom:3px}.sub-line{font-size:12px;line-height:1.4;font-weight:600;color:#fafafa}.player-bar{position:relative;z-index:5;display:flex;align-items:center;justify-content:space-between;margin-top:10px;padding-top:8px;border-top:1px solid var(--border)}.player-bar button{background:rgba(255,255,255,.1);color:#fff;border:1px solid rgba(255,255,255,.15);border-radius:8px;padding:4px 10px;font-size:10.5px;font-weight:600;cursor:pointer}.player-bar button:hover{background:var(--accent);border-color:var(--accent)}</style></head><body><div class="phone-frame"><div class="top-hud"><div class="seg-bars">${segs}</div><div class="brand-row"><div class="brand-left">${cloudLogoCrestHtml(goals, "av", 22)}<span>@${handle}</span></div><span class="audio-chip">♪ ${escHtml(vs.music_vibe || "Minimal crisp beat")}</span></div></div>${sceneDoms}<div class="player-bar"><button id="playBtn" type="button">Pause Motion</button><span id="scLbl" style="font-size:10px;color:var(--muted)">Scene 1 / ${totalScenes}</span><button id="nextScBtn" type="button">Next Scene →</button></div></div><script>(function(){var sc=[].slice.call(document.querySelectorAll('.scene')),f=[].slice.call(document.querySelectorAll('.seg-fill')),l=document.getElementById('scLbl'),pb=document.getElementById('playBtn'),i=0,p=0,play=true;function act(n){i=(n+sc.length)%sc.length;p=0;sc.forEach(function(e,k){e.classList.toggle('active',k===i)});f.forEach(function(e,k){e.style.width=k<i?'100%':'0%'});l.textContent='Scene '+(i+1)+' / '+sc.length}setInterval(function(){if(!play)return;p+=3.5;if(f[i])f[i].style.width=Math.min(100,p)+'%';if(p>=100)act(i+1)},140);pb.onclick=function(){play=!play;pb.textContent=play?'Pause Motion':'Play Motion'};document.getElementById('nextScBtn').onclick=function(){act(i+1)}})();</script></body></html>`;
+  const handle = escHtml(cleanBrand.toLowerCase().replace(/[^a-z0-9_]/g, "") || "brand");
+  const safeGoals = { ...(goals || {}), brand_name: cleanBrand };
+  const stripDebug = (txt) =>
+    String(txt || "")
+      .replace(/BRAND MONOGRAM END CARD/gi, cleanBrand)
+      .replace(/Accent crest outro slam/gi, `${cleanBrand}`)
+      .replace(/Save \+ Follow My Brand/gi, `Work with ${cleanBrand}`)
+      .replace(/My Brand/g, cleanBrand)
+      .trim();
+
+  const scenesRaw = Array.isArray(vs.scenes) && vs.scenes.length
+    ? vs.scenes
+    : [
+        { timecode: "0:00 - 0:04", beat: "Hook", spoken_line: creative?.hook_line_1 || creative?.title || "", on_screen_text: creative?.hook_line_1 || creative?.title || "" },
+        { timecode: "0:04 - 0:15", beat: "Problem", spoken_line: creative?.hook_line_2 || niche, on_screen_text: `Why ${goals?.niche || "teams"} leak pipeline` },
+        { timecode: "0:15 - 0:30", beat: "Solution", spoken_line: goals?.what_we_do || `${cleanBrand} execution`, on_screen_text: `${cleanBrand} Architecture` },
+        { timecode: "0:30 - 0:42", beat: "CTA", spoken_line: `Built for ${goals?.target_audience || "serious teams"} at ${cleanBrand}.`, on_screen_text: `Explore ${cleanBrand}` },
+      ];
+
+  const totalScenes = scenesRaw.length;
+  const segs = scenesRaw.map((_, i) => `<div class="seg"><div class="seg-fill" data-seg="${i}"></div></div>`).join("");
+
+  const sceneDoms = scenesRaw.map((sc, i) => {
+    const ost = escHtml(stripDebug(sc.on_screen_text || sc.spoken_line || creative?.title || ""));
+    const spoken = escHtml(stripDebug(sc.spoken_line || ""));
+    const cue = escHtml(stripDebug(sc.broll_cue || niche));
+    const isLast = i === totalScenes - 1 && totalScenes >= 2;
+    let visualBlock = "";
+    if (i === 0) {
+      visualBlock = `<div class="hero-stage"><div class="kicker-tag">${niche}</div><h2 class="hero-headline">${ost}</h2><div class="sweep-line"></div><p class="hero-sub">${spoken}</p></div>`;
+    } else if (isLast) {
+      visualBlock = `<div class="end-stage"><div class="end-logo-ring">${cloudLogoCrestHtml(safeGoals, "end-crest", 56)}</div><div class="end-brand">${brand}</div><h2 class="end-cta">${ost || `Connect with ${brand}`}</h2><div class="end-handle-pill">@${handle} · ${niche}</div></div>`;
+    } else if (i % 3 === 1) {
+      visualBlock = `<div class="bento-stage"><h2 class="mid-headline">${ost}</h2><div class="ui-panel"><div class="ui-top"><span class="ui-dots"><i></i><i></i><i></i></span><span class="ui-badge">LIVE DIAGNOSTIC</span></div><div class="ui-row"><span class="ui-lbl">Buyer Friction</span><span class="ui-val warn">Detected</span></div><div class="ui-bar"><span class="fill-warn"></span></div><div class="ui-row" style="margin-top:8px"><span class="ui-lbl">${cue.slice(0, 34)}</span><span class="ui-val ok">Fixable</span></div><div class="ui-bar"><span class="fill-ok"></span></div></div></div>`;
+    } else if (i % 3 === 2) {
+      visualBlock = `<div class="flow-stage"><h2 class="mid-headline">${ost}</h2><div class="flow-nodes"><div class="f-node"><span class="f-num">01</span><span>Signal</span></div><div class="f-pulse"></div><div class="f-node active-node"><span class="f-num">02</span><span>${brand}</span></div><div class="f-pulse"></div><div class="f-node"><span class="f-num">03</span><span>Impact</span></div></div><div class="glass-note">${cue}</div></div>`;
+    } else {
+      visualBlock = `<div class="compare-stage"><h2 class="mid-headline">${ost}</h2><div class="cmp-cards"><div class="cmp-card old"><span class="cmp-tag">BEFORE</span><p>Generic static outreach</p><div class="meter"><span style="width:32%"></span></div></div><div class="cmp-card new"><span class="cmp-tag">${brand}</span><p>${cue.slice(0, 42)}</p><div class="meter"><span style="width:92%"></span></div></div></div></div>`;
+    }
+    const captionBar = !isLast && spoken ? `<div class="caption-strip"><p>${spoken}</p></div>` : "";
+    return `<article class="scene${i === 0 ? " active" : ""}" data-scene="${i}"><div class="stage-wrap">${visualBlock}</div>${captionBar}</article>`;
+  }).join("");
+
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>${escHtml(stripDebug(vs.cover_title || creative?.title || "Motion Reel"))} — ${brand}</title><style>*{box-sizing:border-box;margin:0;padding:0}:root{--bg:${tok.bg};--bg2:${tok.bg2};--surface:${tok.surface};--text:${tok.text};--muted:${tok.muted};--accent:${tok.accent};--accent-soft:${tok.accentSoft};--border:${tok.border};--grid:${tok.grid}}body{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#050507;color:var(--text);display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;padding:8px}.phone-frame{position:relative;width:100%;max-width:340px;aspect-ratio:9/16;border-radius:26px;overflow:hidden;background:radial-gradient(circle at 80% 18%,var(--accent-soft),transparent 52%),radial-gradient(circle at 18% 82%,var(--accent-soft),transparent 52%),linear-gradient(165deg,var(--bg) 0%,var(--bg2) 100%);border:1px solid var(--border);box-shadow:0 28px 70px rgba(0,0,0,.6);display:flex;flex-direction:column;padding:14px 16px}.glow-orb{position:absolute;width:220px;height:220px;border-radius:999px;background:var(--accent);opacity:.18;filter:blur(52px);top:-60px;right:-60px;animation:orbFloat 7s ease-in-out infinite alternate;pointer-events:none}@keyframes orbFloat{0%{transform:translate(0,0) scale(1)}100%{transform:translate(-40px,60px) scale(1.18)}}.top-hud{position:relative;z-index:4;display:flex;flex-direction:column;gap:9px}.seg-bars{display:grid;grid-template-columns:repeat(${totalScenes},1fr);gap:5px}.seg{height:3.5px;border-radius:99px;background:rgba(255,255,255,.16);overflow:hidden}.seg-fill{height:100%;width:0%;background:var(--accent);border-radius:99px;transition:width .18s linear}.brand-row{display:flex;align-items:center;justify-content:space-between;font-size:11px}.brand-left{display:flex;align-items:center;gap:8px;font-weight:700}.av{width:24px;height:24px;border-radius:8px;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:800}.live-pill{font-size:9px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);padding:3px 8px;border-radius:999px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1)}.scene{display:none;flex:1;flex-direction:column;justify-content:space-between;padding-top:10px;position:relative;z-index:3}.scene.active{display:flex}.stage-wrap{margin:auto 0;width:100%}.kicker-tag{display:inline-block;padding:4px 10px;border-radius:999px;background:var(--accent-soft);border:1px solid var(--border);font-size:9.5px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:#e0e7ff;margin-bottom:12px}.hero-headline{font-size:26px;line-height:1.08;font-weight:900;letter-spacing:-.035em;animation:slamIn .5s cubic-bezier(.16,1,.3,1) both}.sweep-line{height:4px;width:72px;border-radius:99px;background:var(--accent);margin:14px 0;animation:growBar .7s .15s cubic-bezier(.16,1,.3,1) both}@keyframes growBar{from{width:0;opacity:0}to{width:72px;opacity:1}}.hero-sub{font-size:12.5px;line-height:1.45;color:var(--muted);animation:subFade .5s .2s ease both}.mid-headline{font-size:21px;line-height:1.15;font-weight:850;letter-spacing:-.03em;margin-bottom:14px;animation:slamIn .48s cubic-bezier(.16,1,.3,1) both}.ui-panel{border-radius:16px;background:rgba(15,18,32,.86);border:1px solid var(--border);padding:12px;box-shadow:0 16px 32px rgba(0,0,0,.38);animation:cardSlide .55s .12s cubic-bezier(.16,1,.3,1) both}.ui-top{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}.ui-dots{display:flex;gap:4px}.ui-dots i{width:6px;height:6px;border-radius:99px;background:rgba(255,255,255,.22);display:block}.ui-badge{font-size:8.5px;font-weight:800;letter-spacing:.06em;color:var(--accent)}.ui-row{display:flex;justify-content:space-between;font-size:10.5px;margin-bottom:4px}.ui-lbl{color:var(--muted)}.ui-val.warn{color:#fb7185;font-weight:700}.ui-val.ok{color:#34d399;font-weight:700}.ui-bar{height:6px;border-radius:99px;background:rgba(255,255,255,.08);overflow:hidden}.fill-warn{display:block;height:100%;width:68%;background:#fb7185;border-radius:99px;animation:barGrow 1s .2s ease both}.fill-ok{display:block;height:100%;width:92%;background:#34d399;border-radius:99px;animation:barGrow 1.1s .35s ease both}@keyframes barGrow{from{transform:scaleX(0);transform-origin:left}to{transform:scaleX(1);transform-origin:left}}.flow-nodes{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:12px;animation:cardSlide .55s .1s cubic-bezier(.16,1,.3,1) both}.f-node{flex:1;padding:10px 6px;border-radius:12px;background:rgba(255,255,255,.05);border:1px solid var(--border);display:flex;flex-direction:column;align-items:center;gap:4px;font-size:10px;font-weight:700}.f-node.active-node{background:var(--accent-soft);border-color:var(--accent)}.f-num{font-size:9px;color:var(--accent);font-family:ui-monospace,monospace}.f-pulse{width:14px;height:2px;background:var(--accent);border-radius:99px;animation:pulseLine 1.2s infinite}@keyframes pulseLine{0%,100%{opacity:.3}50%{opacity:1}}.glass-note{padding:10px 12px;border-radius:12px;background:rgba(255,255,255,.05);border:1px solid var(--border);font-size:11px;color:var(--muted);line-height:1.4}.cmp-cards{display:grid;grid-template-columns:1fr 1fr;gap:8px;animation:cardSlide .55s .12s cubic-bezier(.16,1,.3,1) both}.cmp-card{padding:10px;border-radius:14px;background:rgba(255,255,255,.04);border:1px solid var(--border);font-size:10.5px;display:flex;flex-direction:column;gap:6px}.cmp-card.new{background:var(--accent-soft);border-color:var(--accent)}.cmp-tag{font-size:8.5px;font-weight:800;letter-spacing:.06em;color:var(--accent)}.meter{height:5px;border-radius:99px;background:rgba(255,255,255,.1);overflow:hidden;margin-top:auto}.meter span{display:block;height:100%;background:var(--accent);border-radius:99px;animation:barGrow 1s .25s ease both}.end-stage{display:flex;flex-direction:column;align-items:center;text-align:center;gap:12px;animation:slamIn .55s cubic-bezier(.16,1,.3,1) both}.end-logo-ring{padding:10px;border-radius:20px;background:rgba(255,255,255,.07);border:1px solid var(--border);box-shadow:0 0 32px var(--accent-soft)}.end-crest{width:56px;height:56px;border-radius:14px;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;font-size:24px;font-weight:900}.end-brand{font-size:18px;font-weight:900;letter-spacing:-.02em}.end-cta{font-size:20px;line-height:1.18;font-weight:800;max-width:260px}.end-handle-pill{padding:6px 14px;border-radius:999px;background:var(--accent);color:#fff;font-size:11px;font-weight:700}@keyframes slamIn{0%{opacity:0;transform:translateY(18px) scale(.94);filter:blur(5px)}100%{opacity:1;transform:translateY(0) scale(1);filter:blur(0)}}@keyframes cardSlide{0%{opacity:0;transform:translateX(-12px)}100%{opacity:1;transform:translateX(0)}}@keyframes subFade{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}.caption-strip{padding:8px 11px;border-radius:12px;background:rgba(7,8,13,.82);border:1px solid rgba(255,255,255,.12);text-align:center;animation:subFade .4s ease both}.caption-strip p{font-size:11.5px;line-height:1.38;font-weight:600;color:#fafafa}.player-bar{position:relative;z-index:5;display:flex;align-items:center;justify-content:space-between;margin-top:8px;padding-top:8px;border-top:1px solid var(--border)}.player-bar button{background:rgba(255,255,255,.1);color:#fff;border:1px solid rgba(255,255,255,.15);border-radius:8px;padding:4px 10px;font-size:10.5px;font-weight:600;cursor:pointer}.player-bar button:hover{background:var(--accent);border-color:var(--accent)}</style></head><body><div class="phone-frame"><div class="glow-orb"></div><div class="top-hud"><div class="seg-bars">${segs}</div><div class="brand-row"><div class="brand-left">${cloudLogoCrestHtml(safeGoals, "av", 24)}<span>${brand}</span></div><span class="live-pill">@${handle}</span></div></div>${sceneDoms}<div class="player-bar"><button id="playBtn" type="button">Pause Motion</button><span id="scLbl" style="font-size:10px;color:var(--muted)">Scene 1 / ${totalScenes}</span><button id="nextScBtn" type="button">Next Scene →</button></div></div><script>(function(){var sc=[].slice.call(document.querySelectorAll('.scene')),f=[].slice.call(document.querySelectorAll('.seg-fill')),l=document.getElementById('scLbl'),pb=document.getElementById('playBtn'),i=0,p=0,play=true;function act(n){i=(n+sc.length)%sc.length;p=0;sc.forEach(function(e,k){e.classList.toggle('active',k===i)});f.forEach(function(e,k){e.style.width=k<i?'100%':'0%'});l.textContent='Scene '+(i+1)+' / '+sc.length}setInterval(function(){if(!play)return;p+=3.2;if(f[i])f[i].style.width=Math.min(100,p)+'%';if(p>=100)act(i+1)},130);pb.onclick=function(){play=!play;pb.textContent=play?'Pause Motion':'Play Motion'};document.getElementById('nextScBtn').onclick=function(){act(i+1)}})();</script></body></html>`;
 }
 
 function renderSingleImageHtml(creative, goals, themeOverride) {
@@ -4471,7 +4631,8 @@ export async function POST(request) {
 
   if (path === "/api/social-ai/creatives/render-html") {
     const cr = body.creative || {};
-    const goals = body.goals || {};
+    const rawGoals = body.goals || {};
+    const goals = { ...rawGoals, brand_name: resolveCloudBrandName(rawGoals, actingUser) };
     const kit = cr.production_kit || {};
     const theme = body.theme || kit.design_theme || "dark_editorial";
     return json({
@@ -4486,7 +4647,7 @@ export async function POST(request) {
     if (limErr) return json({ detail: limErr.detail, code: limErr.code }, limErr.status);
     const niche = String(body.niche || "AI Automation & Digital Growth").trim();
     const goals = body.goals || {};
-    const brandName = goals.brand_name || "My Brand";
+    const brandName = resolveCloudBrandName(goals, actingUser);
     const overviewCtx = clamp200Words(goals.brand_overview || goals.what_we_do || niche);
     const pf = String(body.platform || "all").toLowerCase();
     const channelQueries = {
@@ -4624,34 +4785,85 @@ export async function POST(request) {
   if (path === "/api/social-ai/references/analyze") {
     const title = String(body.title || body.file_name || "Reference Asset").trim();
     const mediaType = String(body.media_type || "image");
+    const mimeType = String(body.mime_type || (mediaType === "video" ? "video/mp4" : "image/png"));
+    const blobPath = String(body.blob_path || "").trim();
     const notes = String(body.notes || "").trim();
     const tags = Array.isArray(body.focus_tags) ? body.focus_tags.slice(0, 8) : [];
     const competitorName = String(body.competitor_name || "").trim();
-    const goals = body.goals || {};
+    const rawGoals = body.goals || {};
+    const brandName = resolveCloudBrandName(rawGoals, actingUser);
+
     let dna = {
       hook_pattern: `${mediaType === "video" ? "Video" : "Graphic"} pattern-interrupt modeled on '${title}' (${notes.slice(0, 100) || "high-contrast focal anchor"}).`,
+      exact_opening_hook: "",
       visual_style: notes.slice(0, 150) || (mediaType === "video" ? "Dynamic kinetic captions, fast visual cuts every 2-3s." : "Clean typography hierarchy with high-contrast focal block."),
       pacing_notes: mediaType === "video" ? "0-3s hook slam -> 3-18s tight problem framing -> direct CTA" : "1 crisp point per slide.",
+      color_typography_vibe: "Bold high-contrast kinetic typography with dark canvas & sharp brand highlight",
+      scene_blueprint: [],
       virality_triggers: tags.length ? tags : ["Pattern interrupt", "Visual contrast", "Shareable framework"],
-      copy_takeaway: `Emulate the framing from '${title}' for ${goals.brand_name || "your brand"}.`,
+      copy_takeaway: `Emulate the framing from '${title}' for ${brandName}.`,
       ai_provider: "Reference DNA Extractor",
     };
-    const ai = await generateAiText(
-      cfg,
-      `Reference: ${title} (${mediaType}) | Competitor: ${competitorName || "None"}\nUser Notes: ${notes || "Extract hook, visual design, pacing & virality patterns"}\nTags: ${tags.join(", ")}\nBrand: ${goals.brand_name || "Brand"} (${goals.niche || ""})\nReturn JSON ONLY: hook_pattern, visual_style, pacing_notes, virality_triggers (3-4 strings), copy_takeaway.`,
-      "You are a 15-Year Viral Creative Director extracting reusable hook, design & virality patterns from user-uploaded reference creatives and videos."
-    );
-    if (ai.text) {
+
+    const sysPrompt =
+      "You are a 15-Year Viral Creative & Motion Director. Analyze this uploaded reference creative/video in detail and extract reusable blueprints so our brand can produce scroll-stopping, non-generic content matching this exact standard.\n" +
+      "Return valid JSON ONLY with keys: hook_pattern, exact_opening_hook (the exact opening line or on-screen hook shown in frame 1-3s), visual_style (motion/animation/layout mechanics observed), pacing_notes, color_typography_vibe, scene_blueprint (array of 4-5 beat-by-beat descriptions observed), virality_triggers (array of 3-5 strings), copy_takeaway (how our brand should mirror the messaging style without sounding salesy).";
+    const userPrompt =
+      `Reference Asset: ${title} (${mediaType})\nCompetitor/Source: ${competitorName || "Reference Upload"}\n` +
+      `Brand Target: ${brandName} (${rawGoals.niche || ""}) | Overview: ${clamp200Words(rawGoals.brand_overview || rawGoals.what_we_do || "")}\n` +
+      `User Focus Notes: ${notes || "Dissect exact opening hook, visual pacing, motion design, messaging cadence & why viewers watch to the end."}\n` +
+      `Tags: ${tags.join(", ")}`;
+
+    let aiRaw = null;
+    let aiLabel = "";
+    const geminiKey = cfg.gemini_api_key || process.env.GEMINI_API_KEY || "";
+    const allowedPrefix = actingUser ? `reach-data/${actingUser.id}/references/` : "";
+    if (
+      geminiKey &&
+      blobPath &&
+      authEnv.blobToken &&
+      !blobPath.includes("..") &&
+      (isOwner ? blobPath.startsWith("reach-data/") : allowedPrefix && blobPath.startsWith(allowedPrefix))
+    ) {
       try {
-        const parsed = JSON.parse(ai.text.replace(/^```(?:json)?|```$/gi, "").trim());
+        const blobRes = await blobGet(blobPath, { access: "private", useCache: false, token: authEnv.blobToken });
+        if (blobRes && blobRes.statusCode === 200 && blobRes.stream) {
+          const ab = await new Response(blobRes.stream).arrayBuffer();
+          if (ab.byteLength > 0 && ab.byteLength <= 55 * 1024 * 1024) {
+            aiRaw = await callGeminiMultimodal(
+              userPrompt,
+              sysPrompt,
+              geminiKey,
+              cfg.gemini_model || "gemini-2.5-flash",
+              Buffer.from(ab),
+              blobRes.blob?.contentType || mimeType
+            );
+            aiLabel = `Gemini Multimodal (${cfg.gemini_model || "gemini-2.5-flash"})`;
+          }
+        }
+      } catch {}
+    }
+
+    if (!aiRaw) {
+      const textAi = await generateAiText(cfg, userPrompt, sysPrompt);
+      aiRaw = textAi.text;
+      aiLabel = textAi.label;
+    }
+
+    if (aiRaw) {
+      try {
+        const parsed = JSON.parse(aiRaw.replace(/^```(?:json)?|```$/gi, "").trim());
         if (parsed && typeof parsed === "object") {
           dna = {
-            hook_pattern: String(parsed.hook_pattern || dna.hook_pattern).slice(0, 240),
-            visual_style: String(parsed.visual_style || dna.visual_style).slice(0, 240),
+            hook_pattern: String(parsed.hook_pattern || dna.hook_pattern).slice(0, 260),
+            exact_opening_hook: String(parsed.exact_opening_hook || "").slice(0, 180),
+            visual_style: String(parsed.visual_style || dna.visual_style).slice(0, 260),
             pacing_notes: String(parsed.pacing_notes || dna.pacing_notes).slice(0, 240),
-            virality_triggers: Array.isArray(parsed.virality_triggers) ? parsed.virality_triggers.slice(0, 5) : dna.virality_triggers,
-            copy_takeaway: String(parsed.copy_takeaway || dna.copy_takeaway).slice(0, 240),
-            ai_provider: ai.label,
+            color_typography_vibe: String(parsed.color_typography_vibe || dna.color_typography_vibe).slice(0, 180),
+            scene_blueprint: Array.isArray(parsed.scene_blueprint) ? parsed.scene_blueprint.slice(0, 5).map((s) => String(s).slice(0, 160)) : [],
+            virality_triggers: Array.isArray(parsed.virality_triggers) ? parsed.virality_triggers.slice(0, 5).map(String) : dna.virality_triggers,
+            copy_takeaway: String(parsed.copy_takeaway || dna.copy_takeaway).slice(0, 260),
+            ai_provider: aiLabel || "AI Reference Analyzer",
           };
         }
       } catch {}
@@ -4832,22 +5044,14 @@ export async function POST(request) {
     const formatType = String(body.format_type || "carousel").toLowerCase();
     const topicOverride = String(body.topic_override || "").trim();
     const count = Math.min(4, Math.max(1, Number(body.count || 2)));
-    const goals = body.goals || {};
+    const rawGoals = body.goals || {};
+    const goals = { ...rawGoals, brand_name: resolveCloudBrandName(rawGoals, actingUser) };
     const references = Array.isArray(body.references) ? body.references : [];
     const activeVoiceName =
       (Array.isArray(goals.voices) ? goals.voices : []).find((v) => v.id === goals.active_voice_id)?.name || "Company page";
-    const refSummary = references.length
-      ? "UPLOADED REFERENCE CREATIVES & VIDEOS (MUST EMULATE HOOKS, DESIGN & VIRALITY):\n" +
-        references
-          .slice(0, 20)
-          .map(
-            (r) =>
-              `- [${String(r.media_type || "image").toUpperCase()} REF: ${r.title}] Notes: ${r.notes || "Virality"} | Hook: ${r.extracted_dna?.hook_pattern || ""} | Visual: ${r.extracted_dna?.visual_style || ""}`
-          )
-          .join("\n")
-      : "";
+    const refSummary = buildReferenceDnaPromptBlock(references);
     const niche = goals.niche || "AI Automation & Digital Growth";
-    const brandName = goals.brand_name || "My Brand";
+    const brandName = goals.brand_name;
     const brandStage = goals.brand_stage || "Early-Stage Startup";
     const brandOverview = clamp200Words(goals.brand_overview || "");
     const brandStrategy = goals.brand_strategy || {};
@@ -4902,11 +5106,15 @@ export async function POST(request) {
         `ACTIVE CONTENT DNA RULES:\n${contentDna}\n` +
         (refSummary ? `${refSummary}\n` : "") +
         `REQUIRED STRUCTURE: ${structDescs[chosenStruct] || structDescs.structure_b}\n\n` +
-        `STRICT RULES: Sound like a reflective operator sharing conviction (never a marketer pitching a funnel). Zero corporate jargon, zero emoji spam, zero em dashes, zero fake $2B claims.\n` +
-        `Return JSON ONLY: title, hook_line_1, hook_line_2, hooks (array of 3 crisp alternative hooks), caption, pinned_comment, story_angle, proof_text, needs_checking, headline_graphic, subheadline_graphic, key_points (4 crisp non-generic insights), stat_callout, score_hook, score_voice, score_value, score_structure, score_shareability, gemini_image_prompt.`;
+        `STRICT RULES:\n` +
+        `- Ground EVERY line in ${brandName}'s exact brand overview & uploaded reference video style/messaging.\n` +
+        `- NEVER write generic phrases like "Unpopular opinion:", "Most teams automate noise", "Execution > Hype", "Save + Follow My Brand", or corporate fluff.\n` +
+        `- Hooks must stop the scroll immediately using sharp specific insight or buyer tension for ${targetAudience}.\n` +
+        `- Zero emoji spam, zero em dashes, zero fake $2B claims.\n` +
+        `Return JSON ONLY: title, hook_line_1, hook_line_2, hooks (array of 3 crisp alternative hooks), caption, pinned_comment, story_angle, proof_text, needs_checking, headline_graphic, subheadline_graphic, key_points (4 crisp non-generic insights), stat_callout, video_scenes (array of 5 objects: {timecode, beat, spoken_line, on_screen_text, broll_cue} modeled directly on the reference video pacing & motion style), score_hook, score_voice, score_value, score_structure, score_shareability, gemini_image_prompt.`;
       const ai = await generateAiText(
         cfg,
-        `Channel: ${platform} | Format: ${formatType}\nLive Industry Signal: ${topic}\nBrand-Specific Trend Hijack Angle: ${tr.brand_angle || tr.hook_pattern || ""}\nSource URL: ${tr.url || "N/A"}`,
+        `Channel: ${platform} | Format: ${formatType}\nBrand: ${brandName}\nTopic/Signal: ${topic}\nBrand Angle: ${tr.brand_angle || tr.hook_pattern || ""}\nSource URL: ${tr.url || "N/A"}`,
         sys
       );
       let parsed = {};
@@ -4923,12 +5131,12 @@ export async function POST(request) {
         rawH2 = "";
         rawCap = "";
       }
-      const h1 = (rawH1 || `Unpopular opinion on ${niche}:`).slice(0, 55);
-      const h2 = (rawH2 || "Most teams automate noise before clarity.").slice(0, 55);
+      const h1 = (rawH1 || `${topic.slice(0, 52)}`).slice(0, 58);
+      const h2 = (rawH2 || `Why ${targetAudience} notice the gap at ${brandName}`).slice(0, 58);
       const fallbackCap =
         chosenStruct === "structure_c"
-          ? `Watching how ${niche} is shifting this month made me reflect.\n\n${topic}.\n\nIt tends to be the case that when everyone chases faster tools, the teams who understand customer reality win the long game.\n\nBuilding ${brandName} (${brandStage}), I believe our real edge comes from staying closer to everyday execution around ${brandOffer}.\n\nThe vision is clear.\n\nBuild things that actually solve the problem, not demos that only look good for a week.`
-          : `${h1}\n${h2}\n\nThis week I was looking closely at what's happening in ${niche} around ${topic}.\n\nI deeply believe clear thinking is what separates durable startups from noisy ones.\n\nWhen teams rush into ${niche} without fixing the core friction, they scale confusion instead of trust.\n\nAt ${brandName}, our focus stays anchored on ${brandOffer}.\n\nYour product is only as clear as your thinking.\nYour growth is only as durable as the problem you solve.\nDon't stop building with clarity.`;
+          ? `Watching how ${niche} is shifting right now made one pattern hard to ignore.\n\n${topic}.\n\nMost teams copy the surface workflow and wonder why buyers still hesitate. When you strip away the noise, trust comes from how clearly the real problem is solved.\n\nAt ${brandName} (${brandStage}), everything we build around ${brandOffer} starts with that exact buyer friction.\n\nClarity compounds.\n\nBuild for real usage, not for screenshots.`
+          : `${h1}\n${h2}\n\nLook closely at what ${targetAudience} actually run into every week in ${niche}.\n\nMost solutions focus on loud promises instead of fixing the bottleneck slowing down daily execution.\n\nThat is why at ${brandName}, our work stays centered on ${brandOffer}.\n\nWhen the core friction disappears, growth stops feeling forced.\n\nBuild with precision.`;
       const caption = (rawCap || fallbackCap).replace(/—/g, "-");
       const sh = Number(parsed.score_hook || 9);
       const sv = Number(parsed.score_voice || 9);
@@ -4960,18 +5168,21 @@ export async function POST(request) {
         { slide_no: 5, role: "contrast", kicker: "04 / REALITY CHECK", headline: "Old Playbook vs Brand Shift", body: graphicBrief.key_points[3] || `Problem-led execution built around ${brandOffer}.`, highlight_chip: "Save & Compare" },
         { slide_no: 6, role: "cta", kicker: `05 / ${brandName.toUpperCase()}`, headline: `Built for serious teams in ${niche}`, body: `Save this deck & share with your team. Follow ${brandName}.`, highlight_chip: `Save & Follow ${brandName}` },
       ];
-      const initVideo = {
-        duration_seconds: 45,
-        music_vibe: "Crisp minimalist electronic pulse (115 BPM) under direct voiceover",
+      const fallbackVideo = {
+        duration_seconds: 38,
+        music_vibe: "Crisp modern pulse",
         cover_title: graphicBrief.headline.slice(0, 42),
         scenes: [
-          { timecode: "0:00 - 0:03", beat: "Kinetic Hook Slam", spoken_line: `${h1} ${h2}`, on_screen_text: h1.slice(0, 46), camera_shot: "Spring-scale bold display type + subtle grid zoom", broll_cue: `Dark Swiss kinetic backdrop (${niche})` },
-          { timecode: "0:03 - 0:14", beat: "Buyer Reality Check", spoken_line: `If you serve ${targetAudience}, notice why generic hacks fail by week two.`, on_screen_text: `Where ${niche} Leaks Trust`, camera_shot: "Split Bento tension frame + warning chip", broll_cue: "Animated audit checklist HUD" },
-          { timecode: "0:14 - 0:30", beat: "Core Solution Breakdown", spoken_line: `At ${brandName}, we anchor execution around ${brandOffer}.`, on_screen_text: "Practical Architecture > Hype", camera_shot: "Floating frosted UI card + audio waveform", broll_cue: `Workflow walk-through for ${brandName}` },
-          { timecode: "0:30 - 0:39", beat: "Grounded Proof", spoken_line: realProof.slice(0, 140) || "Clear thinking compounds faster than noisy ad spend.", on_screen_text: "Execution Compounds", camera_shot: "Editorial quote card zoom", broll_cue: "High-contrast closer" },
-          { timecode: "0:39 - 0:45", beat: "Signature CTA", spoken_line: `Save this breakdown & follow ${brandName}.`, on_screen_text: `Save + Follow ${brandName}`, camera_shot: "Accent crest outro slam", broll_cue: "Brand monogram end card" },
+          { timecode: "0:00 - 0:04", beat: "Hook", spoken_line: `${h1} ${h2}`.trim(), on_screen_text: h1.slice(0, 48), broll_cue: topic.slice(0, 44) },
+          { timecode: "0:04 - 0:14", beat: "Friction", spoken_line: `${targetAudience} lose momentum when ${graphicBrief.key_points[0] || `friction stalls in ${niche}`}`, on_screen_text: `Where ${niche} breaks`, broll_cue: graphicBrief.key_points[0] || niche },
+          { timecode: "0:14 - 0:24", beat: "Shift", spoken_line: `At ${brandName}, we focus directly on ${brandOffer}.`, on_screen_text: `${brandName} Approach`, broll_cue: graphicBrief.key_points[1] || brandOffer.slice(0, 44) },
+          { timecode: "0:24 - 0:32", beat: "Contrast", spoken_line: realProof.slice(0, 140) || graphicBrief.key_points[2] || `Built to deliver outcomes for ${targetAudience}.`, on_screen_text: graphicBrief.key_points[2] || "Real Impact", broll_cue: `${brandName} workflow` },
+          { timecode: "0:32 - 0:38", beat: "Outro", spoken_line: `Explore how ${brandName} handles ${niche}.`, on_screen_text: `See ${brandName} in action`, broll_cue: brandName },
         ],
       };
+      const initVideo = Array.isArray(parsed.video_scenes) && parsed.video_scenes.length >= 3
+        ? { ...fallbackVideo, scenes: parsed.video_scenes.slice(0, 6) }
+        : fallbackVideo;
       const initKit = {
         design_theme: "dark_editorial",
         generated_at: nowIso(),
@@ -5040,7 +5251,10 @@ export async function POST(request) {
 
   if (path === "/api/social-ai/publish" || /^\/api\/social-ai\/creatives\/[^/]+\/action$/.test(path)) {
     const cr = body.creative || {};
-    const goals = body.goals || {};
+    const rawGoals = body.goals || {};
+    const brandName = resolveCloudBrandName(rawGoals, actingUser);
+    const goals = { ...rawGoals, brand_name: brandName };
+    const references = Array.isArray(body.references) ? body.references : [];
     const action = body.action || "post_now";
     const platform = String(cr.platform || "linkedin").toLowerCase();
     const webhook = String(goals.publisher_webhook_url || "").trim();
@@ -5058,19 +5272,23 @@ export async function POST(request) {
     // Build full Trendy Carousel Deck + Realistic Video/Reel Script when approved/requested
     let prodKit = cr.production_kit || {};
     if (!prodKit?.carousel_slides?.length || action === "build_kit") {
-      const brand = goals.brand_name || "My Brand";
+      const brand = brandName;
       const stage = goals.brand_stage || "Early-Stage Startup";
       const niche = goals.niche || "Growth";
-      const offer = goals.what_we_do || `delivering measurable outcomes in ${niche}`;
+      const offer = goals.what_we_do || clamp200Words(goals.brand_overview || "") || `delivering measurable outcomes in ${niche}`;
       const audience = goals.target_audience || "founders and buyers";
       const realProof = goals.real_proof_points || "";
       const kpts = cr.graphic_brief?.key_points || [];
+      const refCtx = buildReferenceDnaPromptBlock(references);
 
       const kitSys =
-        `You are an Elite Social Production Director.\nBRAND: ${brand} (${stage}) | NICHE: ${niche} | OFFER: ${offer} | AUDIENCE: ${audience}\n` +
+        `You are an Elite Social & Motion Creative Director.\nBRAND: ${brand} (${stage}) | NICHE: ${niche} | OFFER: ${offer} | AUDIENCE: ${audience}\n` +
+        `BRAND OVERVIEW: ${clamp200Words(goals.brand_overview || "")}\n` +
+        (refCtx ? `${refCtx}\n` : "") +
         `VERIFIED PROOF ONLY: ${realProof || "NONE — NEVER invent billion/million revenue claims"}\n` +
+        `RULES: Follow the exact visual cadence, hook punchiness, and pacing of any uploaded reference videos. NEVER emit generic filler ('Execution > Hype', 'BRAND MONOGRAM END CARD', 'Accent crest outro slam', 'Save + Follow My Brand').\n` +
         `Return JSON ONLY with keys: carousel_slides (6 objects: {slide_no, role, kicker, headline, body, highlight_chip}) ` +
-        `and video_script ({duration_seconds, music_vibe, cover_title, scenes (5 objects: {timecode, beat, spoken_line, on_screen_text, camera_shot, broll_cue})}).`;
+        `and video_script ({duration_seconds, music_vibe, cover_title, scenes (5 objects: {timecode, beat, spoken_line, on_screen_text, broll_cue})}).`;
       const kitAi = await generateAiText(cfg, `Title: ${cr.title}\nHook: ${editedH1} / ${editedH2}\nCopy:\n${editedCaption.slice(0, 1200)}`, kitSys);
       let kParsed = {};
       if (kitAi.text && !/\b\d+\s*(?:billion|trillion|cr|crore)\s*(?:company|valuation|exit)\b/i.test(kitAi.text)) {
@@ -5079,23 +5297,23 @@ export async function POST(request) {
         } catch {}
       }
       const fallbackSlides = [
-        { slide_no: 1, role: "cover", kicker: `${niche.toUpperCase()} · PLAYBOOK`, headline: cr.graphic_brief?.headline || editedH1, body: editedH2, highlight_chip: `Swipe for ${brand} breakdown →` },
-        { slide_no: 2, role: "problem", kicker: "01 / THE BOTTLENECK", headline: "Why most teams stall here", body: kpts[0] || `Teams in ${niche} chase volume before fixing friction.`, highlight_chip: "Real Pain Point" },
-        { slide_no: 3, role: "insight", kicker: "02 / THE SHIFT", headline: "What actually changes conversion", body: kpts[1] || `Show clear proof of ${offer} in 5 seconds.`, highlight_chip: "Operator Insight" },
-        { slide_no: 4, role: "step", kicker: "03 / EXECUTION", headline: "Step-by-step fix this week", body: kpts[2] || "Audit entry flow, tighten buyer copy, and ship fast.", highlight_chip: "Actionable Step" },
-        { slide_no: 5, role: "contrast", kicker: "04 / REALITY CHECK", headline: "Stop guessing. Measure what converts.", body: kpts[3] || `Replace fluff with problem-led execution in ${niche}.`, highlight_chip: "High Value" },
-        { slide_no: 6, role: "cta", kicker: `05 / ${brand.toUpperCase()}`, headline: `Want this setup for your ${niche} team?`, body: `Save this deck & DM or comment if you want the checklist from ${brand}.`, highlight_chip: `Save & Follow ${brand}` },
+        { slide_no: 1, role: "cover", kicker: `${niche.toUpperCase()} · ${brand.toUpperCase()}`, headline: cr.graphic_brief?.headline || editedH1, body: editedH2, highlight_chip: `Inside ${brand}` },
+        { slide_no: 2, role: "problem", kicker: "01 / THE BOTTLENECK", headline: `Where ${audience} lose time`, body: kpts[0] || `Teams in ${niche} chase volume before fixing friction.`, highlight_chip: "Diagnosis" },
+        { slide_no: 3, role: "insight", kicker: "02 / THE SHIFT", headline: "What changes conversion", body: kpts[1] || `Delivering ${offer} without wasted steps.`, highlight_chip: "Core Shift" },
+        { slide_no: 4, role: "step", kicker: "03 / EXECUTION", headline: "How it runs in practice", body: kpts[2] || `How ${brand} solves this cleanly.`, highlight_chip: "Workflow" },
+        { slide_no: 5, role: "contrast", kicker: "04 / REALITY CHECK", headline: `Manual Chaos vs ${brand}`, body: kpts[3] || `Problem-led execution in ${niche}.`, highlight_chip: "Result" },
+        { slide_no: 6, role: "cta", kicker: `05 / ${brand.toUpperCase()}`, headline: `Built for ${audience}`, body: `Connect with ${brand} for ${niche}.`, highlight_chip: `Follow ${brand}` },
       ];
       const fallbackVideo = {
-        duration_seconds: 50,
-        music_vibe: "Clean modern lo-fi / subtle percussion under crisp voiceover",
+        duration_seconds: 38,
+        music_vibe: "Crisp modern pulse",
         cover_title: String(cr.graphic_brief?.headline || cr.title || "").slice(0, 42),
         scenes: [
-          { timecode: "0:00 - 0:03", beat: "Scroll-Stopping Hook", spoken_line: `${editedH1} ${editedH2}`, on_screen_text: editedH1.slice(0, 42), camera_shot: "Tight chest-up talking head, fast jump cut at 1.5s", broll_cue: `Screen recording of ${niche} problem` },
-          { timecode: "0:03 - 0:15", beat: "Relatable Pain", spoken_line: `If you're in ${niche}, you see why ${audience} bounce before converting.`, on_screen_text: `The real ${niche} leak`, camera_shot: "115% zoom with bold kinetic captions", broll_cue: "Show typical broken flow on screen" },
-          { timecode: "0:15 - 0:35", beat: "Practical Playbook", spoken_line: `Here is how we handle it at ${brand}: ${kpts.slice(0, 2).join("; ") || offer}`, on_screen_text: "Realistic Execution", camera_shot: "Picture-in-picture UI walkthrough", broll_cue: `Product demo showing ${offer}` },
-          { timecode: "0:35 - 0:44", beat: "Realistic Takeaway", spoken_line: realProof.slice(0, 140) || "No hype hacks — just clear execution around buyer problems.", on_screen_text: "Execution > Hype", camera_shot: "Main camera close-up", broll_cue: "Checklist overlay" },
-          { timecode: "0:44 - 0:50", beat: "Direct CTA", spoken_line: `Save this reel & follow ${brand} for practical ${niche} breakdowns.`, on_screen_text: `Save + Follow ${brand}`, camera_shot: "End card with brand handle", broll_cue: "Branded end slide" },
+          { timecode: "0:00 - 0:04", beat: "Hook", spoken_line: `${editedH1} ${editedH2}`.trim(), on_screen_text: editedH1.slice(0, 48), broll_cue: cr.title || niche },
+          { timecode: "0:04 - 0:14", beat: "Friction", spoken_line: `${audience} lose momentum when ${kpts[0] || `friction stalls in ${niche}`}.`, on_screen_text: `Why ${niche} stalls`, broll_cue: kpts[0] || niche },
+          { timecode: "0:14 - 0:24", beat: "Mechanism", spoken_line: `At ${brand}, we build directly around ${offer}.`, on_screen_text: `${brand} Workflow`, broll_cue: kpts[1] || offer.slice(0, 44) },
+          { timecode: "0:24 - 0:32", beat: "Proof", spoken_line: realProof.slice(0, 140) || kpts[2] || `Designed around real buyer outcomes at ${brand}.`, on_screen_text: kpts[2] || `${brand} Edge`, broll_cue: `${brand} proof` },
+          { timecode: "0:32 - 0:38", beat: "Outro", spoken_line: `See how ${brand} simplifies ${niche}.`, on_screen_text: `Work with ${brand}`, broll_cue: brand },
         ],
       };
       prodKit = {

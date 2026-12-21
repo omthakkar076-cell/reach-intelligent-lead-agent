@@ -47,7 +47,54 @@ const OUTREACH_CONFIG_KEY = "reach_outreach_config_v1";
 let runtimeMode: "local" | "vercel-cloud" = "local";
 let activeUserScopeId: string | null = null;
 let activeUserIsOwner = false;
+let activeUserCompanyName = "";
 let cloudSyncTimer: ReturnType<typeof setTimeout> | null = null;
+
+function isPlaceholderBrandName(name?: string | null): boolean {
+  const n = String(name || "").trim().toLowerCase();
+  return !n || n === "my brand" || n === "brand" || n === "reach brand";
+}
+
+function resizeLogoToDataUrl(file: File, maxDim = 256): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const isSvg = file.type === "image/svg+xml" || /\.svg$/i.test(file.name);
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Could not read logo file."));
+    reader.onload = () => {
+      const rawDataUrl = String(reader.result || "");
+      if (isSvg) {
+        resolve(rawDataUrl);
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const w = img.naturalWidth || maxDim;
+          const h = img.naturalHeight || maxDim;
+          const scale = Math.min(1, maxDim / Math.max(w, h));
+          const cw = Math.max(1, Math.round(w * scale));
+          const ch = Math.max(1, Math.round(h * scale));
+          const canvas = document.createElement("canvas");
+          canvas.width = cw;
+          canvas.height = ch;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) {
+            resolve(rawDataUrl);
+            return;
+          }
+          ctx.clearRect(0, 0, cw, ch);
+          ctx.drawImage(img, 0, 0, cw, ch);
+          resolve(canvas.toDataURL("image/png"));
+        } catch {
+          resolve(rawDataUrl);
+        }
+      };
+      img.onerror = () => resolve(rawDataUrl);
+      img.src = rawDataUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 function scopedKey(base: string): string {
   return activeUserScopeId ? `${base}_${activeUserScopeId}` : `${base}_anon`;
@@ -76,9 +123,10 @@ function scheduleCloudWorkspaceSync(): void {
   }, 500);
 }
 
-export function setClientStorageScope(userId: string | null, isOwner: boolean): void {
+export function setClientStorageScope(userId: string | null, isOwner: boolean, companyName?: string): void {
   activeUserScopeId = userId ? userId.trim() : null;
   activeUserIsOwner = Boolean(isOwner);
+  activeUserCompanyName = userId && companyName ? companyName.trim() : "";
   // Remove legacy unscoped workspace caches so profiles never see prior account data
   if (typeof window !== "undefined") {
     try {
@@ -713,9 +761,21 @@ export const api = {
       const local = readCloudSocial();
       if (local) {
         const mergedGoals = { ...res.goals, ...local.goals };
-        const syncedBrands = local.brands?.length
-          ? local.brands
-          : [{ ...mergedGoals, id: mergedGoals.active_brand_id || "brand_default", is_active: true }];
+        if (isPlaceholderBrandName(mergedGoals.brand_name) && activeUserCompanyName) {
+          mergedGoals.brand_name = activeUserCompanyName;
+        }
+        const syncedBrands = (
+          local.brands?.length
+            ? local.brands
+            : [{ ...mergedGoals, id: mergedGoals.active_brand_id || "brand_default", is_active: true }]
+        ).map((b) =>
+          b.id === (mergedGoals.active_brand_id || "brand_default") || b.is_active
+            ? {
+                ...b,
+                brand_name: isPlaceholderBrandName(b.brand_name) && activeUserCompanyName ? activeUserCompanyName : b.brand_name,
+              }
+            : b
+        );
         return {
           ...local,
           goals: mergedGoals,
@@ -728,12 +788,20 @@ export const api = {
           daily_briefs: local.daily_briefs || [],
         };
       }
+      const seededGoals = {
+        ...res.goals,
+        brand_name: isPlaceholderBrandName(res.goals?.brand_name) && activeUserCompanyName ? activeUserCompanyName : res.goals.brand_name,
+      };
       const seeded: SocialAiState = {
         ...res,
-        brands: [{ ...res.goals, id: res.goals.active_brand_id || "brand_default", is_active: true }],
+        goals: seededGoals,
+        brands: [{ ...seededGoals, id: seededGoals.active_brand_id || "brand_default", is_active: true }],
       };
       writeCloudSocial(seeded);
       return seeded;
+    }
+    if (isPlaceholderBrandName(res.goals?.brand_name) && activeUserCompanyName) {
+      res.goals.brand_name = activeUserCompanyName;
     }
     return res;
   },
@@ -824,59 +892,22 @@ export const api = {
     });
   },
 
-  renderCreativeHtml: async (creative: SocialCreative, theme?: string): Promise<{ image_html?: string; carousel_html: string; video_html: string }> => {
+  renderCreativeHtml: async (
+    creative: SocialCreative,
+    theme?: string,
+    goalsOverride?: SocialGoals
+  ): Promise<{ image_html?: string; carousel_html: string; video_html: string }> => {
     const cur = runtimeMode === "vercel-cloud" ? readCloudSocial() : null;
     return request<{ image_html?: string; carousel_html: string; video_html: string }>("/api/social-ai/creatives/render-html", {
       method: "POST",
-      body: JSON.stringify({ creative, theme, goals: cur?.goals }),
+      body: JSON.stringify({ creative, theme, goals: goalsOverride || cur?.goals }),
     });
   },
 
   uploadBrandLogo: async (brandId: string, file: File): Promise<{ brand_logo_url: string; goals: SocialGoals }> => {
     if (runtimeMode === "vercel-cloud") {
       const cur = readCloudSocial() || (await api.getSocialAiState());
-      const cleanName = (() => {
-        const dot = file.name.lastIndexOf(".");
-        const ext = dot > 0 ? file.name.slice(dot).replace(/[^a-zA-Z0-9.]/g, "").toLowerCase() : ".png";
-        const stem = (dot > 0 ? file.name.slice(0, dot) : file.name).replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 48) || "logo";
-        return `${stem}${ext || ".png"}`;
-      })();
-      const scopeUid = activeUserScopeId || "anon";
-      const inferredLogoMime =
-        file.type && file.type !== "application/octet-stream"
-          ? file.type
-          : /\.svg$/i.test(cleanName)
-            ? "image/svg+xml"
-            : /\.webp$/i.test(cleanName)
-              ? "image/webp"
-              : /\.jpe?g$/i.test(cleanName)
-                ? "image/jpeg"
-                : "image/png";
-      let logoUrl = "";
-      try {
-        const targetLogoPath = `reach-data/${scopeUid}/logos/${brandId}-${cleanName}`;
-        const tok = await request<{ clientToken?: string }>("/api/social-ai/references/blob-upload", {
-          method: "POST",
-          body: JSON.stringify({
-            type: "blob.generate-client-token",
-            payload: { pathname: targetLogoPath, multipart: false, clientPayload: null },
-          }),
-        });
-        if (!tok?.clientToken) throw new Error("Missing upload token.");
-        const blob = await blobClientPut(targetLogoPath, file, {
-          access: "private",
-          token: tok.clientToken,
-          contentType: inferredLogoMime,
-        });
-        logoUrl = apiUrl(`/api/social-ai/references/media?path=${encodeURIComponent(blob.pathname)}`);
-      } catch {
-        logoUrl = await new Promise<string>((resolve, reject) => {
-          const fr = new FileReader();
-          fr.onload = () => resolve(String(fr.result || ""));
-          fr.onerror = () => reject(new Error("Could not read logo file."));
-          fr.readAsDataURL(file);
-        });
-      }
+      const logoUrl = await resizeLogoToDataUrl(file, 256);
       const nextBrands = (cur.brands || []).map((b) => (b.id === brandId ? { ...b, brand_logo_url: logoUrl } : b));
       const isAct = (cur.goals.active_brand_id || "brand_default") === brandId;
       const nextGoals: SocialGoals = isAct ? { ...cur.goals, brand_logo_url: logoUrl } : cur.goals;
@@ -1149,6 +1180,8 @@ export const api = {
           title: payload.title || cleanName,
           file_name: cleanName,
           media_type: mediaType,
+          mime_type: resolvedMime,
+          blob_path: blobPath || "",
           notes: payload.notes || "",
           focus_tags: tags,
           competitor_name: payload.competitor_name || "",
@@ -1198,6 +1231,36 @@ export const api = {
       data.reference.media_url = apiUrl(data.reference.media_url);
     }
     return data;
+  },
+
+  reanalyzeSocialReference: async (ref: SocialReferenceAsset): Promise<{ reference: SocialReferenceAsset }> => {
+    const cur = runtimeMode === "vercel-cloud" ? readCloudSocial() : null;
+    if (runtimeMode === "vercel-cloud" && cur) {
+      const analyzed = await request<{ extracted_dna: SocialReferenceAsset["extracted_dna"] }>("/api/social-ai/references/analyze", {
+        method: "POST",
+        body: JSON.stringify({
+          title: ref.title,
+          file_name: ref.file_name,
+          media_type: ref.media_type,
+          mime_type: ref.mime_type,
+          blob_path: ref.blob_path || "",
+          notes: ref.notes || "",
+          focus_tags: ref.focus_tags || [],
+          competitor_name: ref.competitor_name || "",
+          goals: cur.goals,
+        }),
+      });
+      const updatedRef: SocialReferenceAsset = {
+        ...ref,
+        extracted_dna: analyzed.extracted_dna || ref.extracted_dna,
+      };
+      writeCloudSocial({
+        ...cur,
+        references: (cur.references || []).map((r) => (r.id === ref.id ? updatedRef : r)),
+      });
+      return { reference: updatedRef };
+    }
+    return { reference: ref };
   },
 
   deleteSocialReference: async (refId: string) => {
@@ -1360,12 +1423,20 @@ export const api = {
   ) => {
     const cur = runtimeMode === "vercel-cloud" ? readCloudSocial() : null;
     const liTok = typeof window !== "undefined" ? localStorage.getItem("reach_cloud_li_token") || "" : "";
+    const resolvedGoals = cur
+      ? {
+          ...cur.goals,
+          brand_name: isPlaceholderBrandName(cur.goals?.brand_name) && activeUserCompanyName ? activeUserCompanyName : cur.goals.brand_name,
+          linkedin_access_token: liTok,
+        }
+      : undefined;
     const res = await request<{ creative: SocialCreative }>(`/api/social-ai/creatives/${encodeURIComponent(creative.id)}/action`, {
       method: "POST",
       body: JSON.stringify({
         ...payload,
         creative,
-        goals: cur ? { ...cur.goals, linkedin_access_token: liTok } : undefined,
+        goals: resolvedGoals,
+        references: cur?.references || [],
       }),
     });
     if (runtimeMode === "vercel-cloud" && cur && res.creative) {

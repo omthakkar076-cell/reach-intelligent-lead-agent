@@ -322,6 +322,316 @@ function downloadHtmlFile(filename: string, htmlContent: string) {
   URL.revokeObjectURL(url);
 }
 
+async function downloadMotionReelVideo(
+  cr: SocialCreative,
+  goals: SocialGoals | undefined,
+  theme: CarouselTheme,
+  logoUrl?: string
+): Promise<void> {
+  if (typeof window === "undefined" || typeof MediaRecorder === "undefined") {
+    throw new Error("Browser video recording is not supported here. Please use Export Motion Reel HTML.");
+  }
+  const canvas = document.createElement("canvas");
+  if (typeof canvas.captureStream !== "function") {
+    throw new Error("Canvas video capture is not supported in this browser.");
+  }
+  const W = 1080;
+  const H = 1920;
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Unable to initialize 2D canvas.");
+
+  const pal = THEME_PALETTES[theme] || THEME_PALETTES.indigo_obsidian;
+  const accent = theme === "warm_editorial" ? pal.accentDefault : goals?.brand_accent_hex || cr.graphic_brief?.accent_hex || pal.accentDefault;
+  const rawBrand = String(goals?.brand_name || cr.graphic_brief?.brand_name || "Brand").trim();
+  const brand = /^(my brand|reach brand)$/i.test(rawBrand) ? String(cr.graphic_brief?.brand_name || rawBrand) : rawBrand;
+  const handle = brand.toLowerCase().replace(/[^a-z0-9_]/g, "") || "brand";
+  const niche = goals?.niche || "Growth";
+  const cleanTxt = (v: unknown) =>
+    String(v || "")
+      .replace(/BRAND MONOGRAM END CARD/gi, brand)
+      .replace(/Accent crest outro slam/gi, brand)
+      .replace(/Save \+ Follow My Brand/gi, `Work with ${brand}`)
+      .replace(/My Brand/g, brand)
+      .trim();
+
+  const rawScenes = cr.production_kit?.video_script?.scenes?.length
+    ? cr.production_kit.video_script.scenes
+    : [
+        { timecode: "0:00", beat: "Hook", spoken_line: cr.hook_line_1, on_screen_text: cr.hook_line_1, broll_cue: niche },
+        { timecode: "0:04", beat: "Problem", spoken_line: cr.hook_line_2, on_screen_text: `Why ${niche} stalls`, broll_cue: niche },
+        { timecode: "0:12", beat: "Solution", spoken_line: goals?.what_we_do || brand, on_screen_text: `${brand} Workflow`, broll_cue: brand },
+        { timecode: "0:22", beat: "CTA", spoken_line: `Explore ${brand}`, on_screen_text: `Work with ${brand}`, broll_cue: brand },
+      ];
+  const scenes = rawScenes.map((s) => ({
+    ost: cleanTxt(s.on_screen_text || s.spoken_line || cr.title),
+    spoken: cleanTxt(s.spoken_line || ""),
+    cue: cleanTxt(s.broll_cue || niche),
+  }));
+
+  let logoImg: HTMLImageElement | undefined;
+  if (logoUrl) {
+    logoImg = await new Promise<HTMLImageElement | undefined>((resolve) => {
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.onload = () => resolve(img);
+      img.onerror = () => resolve(undefined);
+      img.src = logoUrl;
+    });
+  }
+
+  const mime = MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
+    ? "video/webm;codecs=vp9"
+    : MediaRecorder.isTypeSupported("video/webm")
+      ? "video/webm"
+      : "";
+  if (!mime) throw new Error("No WebM MediaRecorder codec available in this browser.");
+
+  const stream = canvas.captureStream(30);
+  const recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 4_500_000 });
+  const chunks: Blob[] = [];
+  recorder.ondataavailable = (ev) => {
+    if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+  };
+
+  const donePromise = new Promise<Blob>((resolve) => {
+    recorder.onstop = () => resolve(new Blob(chunks, { type: "video/webm" }));
+  });
+
+  const sceneMs = 2600;
+  const totalMs = scenes.length * sceneMs;
+  recorder.start(200);
+  const t0 = performance.now();
+
+  const drawFrame = (elapsed: number) => {
+    const sIdx = Math.min(scenes.length - 1, Math.floor(elapsed / sceneMs));
+    const localT = Math.min(1, (elapsed - sIdx * sceneMs) / sceneMs);
+    const ease = 1 - Math.pow(1 - Math.min(1, localT * 3.2), 3);
+    const sc = scenes[sIdx];
+    const isLast = sIdx === scenes.length - 1 && scenes.length >= 2;
+
+    ctx.fillStyle = pal.bg;
+    ctx.fillRect(0, 0, W, H);
+    const orbX = W * (0.78 - 0.16 * Math.sin(elapsed / 1200));
+    const orbY = H * (0.2 + 0.1 * Math.cos(elapsed / 1500));
+    const grad = ctx.createRadialGradient(orbX, orbY, 20, orbX, orbY, 540);
+    grad.addColorStop(0, `${accent}44`);
+    grad.addColorStop(1, "transparent");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+
+    const padX = 56;
+    const barGap = 16;
+    const barW = (W - padX * 2 - (scenes.length - 1) * barGap) / Math.max(1, scenes.length);
+    for (let i = 0; i < scenes.length; i++) {
+      ctx.fillStyle = "rgba(255,255,255,0.18)";
+      ctx.beginPath();
+      ctx.roundRect(padX + i * (barW + barGap), 64, barW, 10, 5);
+      ctx.fill();
+      const fillRatio = i < sIdx ? 1 : i === sIdx ? localT : 0;
+      if (fillRatio > 0) {
+        ctx.fillStyle = accent;
+        ctx.beginPath();
+        ctx.roundRect(padX + i * (barW + barGap), 64, barW * fillRatio, 10, 5);
+        ctx.fill();
+      }
+    }
+
+    if (logoImg) {
+      ctx.drawImage(logoImg, padX, 112, 64, 64);
+    } else {
+      ctx.fillStyle = accent;
+      ctx.beginPath();
+      ctx.roundRect(padX, 112, 64, 64, 18);
+      ctx.fill();
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "800 32px Inter, system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(brand.slice(0, 1).toUpperCase(), padX + 32, 155);
+      ctx.textAlign = "left";
+    }
+    ctx.fillStyle = pal.title;
+    ctx.font = "700 32px Inter, system-ui, sans-serif";
+    ctx.fillText(brand, padX + 84, 155);
+    ctx.fillStyle = pal.body;
+    ctx.font = "600 26px Inter, system-ui, sans-serif";
+    ctx.textAlign = "right";
+    ctx.fillText(`@${handle}`, W - padX, 155);
+    ctx.textAlign = "left";
+
+    ctx.save();
+    ctx.globalAlpha = ease;
+    ctx.translate(0, (1 - ease) * 48);
+
+    if (sIdx === 0) {
+      ctx.fillStyle = `${accent}33`;
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(padX, 460, Math.min(540, niche.length * 16 + 70), 54, 27);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#e0e7ff";
+      ctx.font = "800 24px Inter, system-ui, sans-serif";
+      ctx.fillText(niche.toUpperCase(), padX + 28, 496);
+
+      ctx.fillStyle = pal.title;
+      ctx.font = "900 78px Inter, system-ui, sans-serif";
+      const nextY = wrapCanvasText(ctx, sc.ost, padX, 620, W - padX * 2, 94, 4);
+      ctx.fillStyle = accent;
+      ctx.beginPath();
+      ctx.roundRect(padX, nextY + 24, 180 * ease, 10, 5);
+      ctx.fill();
+      ctx.fillStyle = pal.body;
+      ctx.font = "500 38px Inter, system-ui, sans-serif";
+      wrapCanvasText(ctx, sc.spoken, padX, nextY + 96, W - padX * 2, 54, 4);
+    } else if (isLast) {
+      const cx = W / 2;
+      if (logoImg) {
+        ctx.fillStyle = "rgba(255,255,255,0.08)";
+        ctx.beginPath();
+        ctx.roundRect(cx - 104, 520, 208, 208, 44);
+        ctx.fill();
+        ctx.drawImage(logoImg, cx - 80, 544, 160, 160);
+      } else {
+        ctx.fillStyle = accent;
+        ctx.beginPath();
+        ctx.roundRect(cx - 90, 540, 180, 180, 40);
+        ctx.fill();
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "900 84px Inter, system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(brand.slice(0, 1).toUpperCase(), cx, 658);
+      }
+      ctx.textAlign = "center";
+      ctx.fillStyle = pal.title;
+      ctx.font = "900 56px Inter, system-ui, sans-serif";
+      ctx.fillText(brand, cx, 810);
+      ctx.font = "800 52px Inter, system-ui, sans-serif";
+      wrapCanvasText(ctx, sc.ost || `Connect with ${brand}`, cx, 920, W - 160, 68, 3);
+      ctx.fillStyle = accent;
+      ctx.beginPath();
+      ctx.roundRect(cx - 210, 1150, 420, 74, 37);
+      ctx.fill();
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "700 30px Inter, system-ui, sans-serif";
+      ctx.fillText(`@${handle}`, cx, 1197);
+      ctx.textAlign = "left";
+    } else if (sIdx % 3 === 1) {
+      ctx.fillStyle = pal.title;
+      ctx.font = "800 62px Inter, system-ui, sans-serif";
+      wrapCanvasText(ctx, sc.ost, padX, 500, W - padX * 2, 76, 3);
+
+      ctx.fillStyle = pal.cardBg;
+      ctx.strokeStyle = pal.border;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(padX, 820, W - padX * 2, 400, 36);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = accent;
+      ctx.font = "800 24px Inter, system-ui, sans-serif";
+      ctx.fillText("LIVE DIAGNOSTIC", padX + 44, 886);
+      ctx.fillStyle = pal.body;
+      ctx.font = "600 30px Inter, system-ui, sans-serif";
+      ctx.fillText("Buyer Friction", padX + 44, 960);
+      ctx.fillStyle = "#fb7185";
+      ctx.textAlign = "right";
+      ctx.fillText("Detected", W - padX - 44, 960);
+      ctx.textAlign = "left";
+      ctx.fillStyle = "rgba(255,255,255,0.1)";
+      ctx.beginPath();
+      ctx.roundRect(padX + 44, 985, W - padX * 2 - 88, 20, 10);
+      ctx.fill();
+      ctx.fillStyle = "#fb7185";
+      ctx.beginPath();
+      ctx.roundRect(padX + 44, 985, (W - padX * 2 - 88) * 0.68 * ease, 20, 10);
+      ctx.fill();
+
+      ctx.fillStyle = pal.body;
+      ctx.fillText(sc.cue.slice(0, 34), padX + 44, 1085);
+      ctx.fillStyle = "#34d399";
+      ctx.textAlign = "right";
+      ctx.fillText("Actionable", W - padX - 44, 1085);
+      ctx.textAlign = "left";
+      ctx.fillStyle = "rgba(255,255,255,0.1)";
+      ctx.beginPath();
+      ctx.roundRect(padX + 44, 1110, W - padX * 2 - 88, 20, 10);
+      ctx.fill();
+      ctx.fillStyle = "#34d399";
+      ctx.beginPath();
+      ctx.roundRect(padX + 44, 1110, (W - padX * 2 - 88) * 0.92 * ease, 20, 10);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = pal.title;
+      ctx.font = "800 62px Inter, system-ui, sans-serif";
+      wrapCanvasText(ctx, sc.ost, padX, 500, W - padX * 2, 76, 3);
+
+      const cols = ["Signal", brand, "Impact"];
+      const boxW = (W - padX * 2 - 48) / 3;
+      cols.forEach((lbl, idx) => {
+        const bx = padX + idx * (boxW + 24);
+        ctx.fillStyle = idx === 1 ? `${accent}33` : pal.cardBg;
+        ctx.strokeStyle = idx === 1 ? accent : pal.border;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.roundRect(bx, 840, boxW, 240, 28);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = accent;
+        ctx.font = "700 24px ui-monospace, monospace";
+        ctx.textAlign = "center";
+        ctx.fillText(`0${idx + 1}`, bx + boxW / 2, 920);
+        ctx.fillStyle = pal.title;
+        ctx.font = "700 30px Inter, system-ui, sans-serif";
+        ctx.fillText(lbl.slice(0, 12), bx + boxW / 2, 995);
+        ctx.textAlign = "left";
+      });
+    }
+    ctx.restore();
+
+    if (!isLast && sc.spoken) {
+      ctx.fillStyle = "rgba(7,8,13,0.86)";
+      ctx.strokeStyle = "rgba(255,255,255,0.16)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(padX, H - 300, W - padX * 2, 180, 28);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#fafafa";
+      ctx.font = "600 32px Inter, system-ui, sans-serif";
+      wrapCanvasText(ctx, sc.spoken, padX + 36, H - 230, W - padX * 2 - 72, 46, 3);
+    }
+  };
+
+  await new Promise<void>((resolve) => {
+    const tick = () => {
+      const elapsed = performance.now() - t0;
+      if (elapsed >= totalMs) {
+        drawFrame(totalMs - 1);
+        recorder.stop();
+        resolve();
+        return;
+      }
+      drawFrame(elapsed);
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+
+  const videoBlob = await donePromise;
+  const dlUrl = URL.createObjectURL(videoBlob);
+  const a = document.createElement("a");
+  a.href = dlUrl;
+  a.download = `${cr.platform}-reel-${cr.id}.webm`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(dlUrl);
+}
+
 function PlatformIconBadge({ platform }: { platform: string }) {
   const p = String(platform || "linkedin").toLowerCase();
   if (p === "linkedin") {
@@ -468,6 +778,8 @@ export function SocialAiPage({ onNavigateSettings }: { onNavigateSettings?: () =
   const [themeMap, setThemeMap] = useState<Record<string, CarouselTheme>>({});
   const [studioTabMap, setStudioTabMap] = useState<Record<string, "image" | "preview" | "html" | "video">>({});
   const [htmlOverrideMap, setHtmlOverrideMap] = useState<Record<string, { image_html?: string; carousel_html?: string; video_html?: string }>>({});
+  const [inlineLogoDataUrl, setInlineLogoDataUrl] = useState<string>("");
+  const [videoExporting, setVideoExporting] = useState(false);
   const [showQualityTip, setShowQualityTip] = useState(false);
 
   // Calendar Tab pagination & selected date
@@ -850,6 +1162,69 @@ export function SocialAiPage({ onNavigateSettings }: { onNavigateSettings?: () =
       ? `${getApiBaseUrl().replace(/\/+$/, "")}${goals.brand_logo_url}`
       : goals.brand_logo_url
     : "";
+  const effectiveLogoUrl = inlineLogoDataUrl || resolvedLogoUrl;
+  const goalsForRender = useMemo(
+    () => (goals ? { ...goals, brand_logo_url: effectiveLogoUrl || goals.brand_logo_url } : undefined),
+    [goals, effectiveLogoUrl]
+  );
+
+  // Auto-inline /api/... brand logos so sandboxed preview iframes & Canvas exports render crisply without cookies
+  useEffect(() => {
+    const raw = goals?.brand_logo_url || "";
+    if (!raw) {
+      setInlineLogoDataUrl("");
+      return;
+    }
+    if (raw.startsWith("data:image/")) {
+      setInlineLogoDataUrl(raw);
+      return;
+    }
+    if (raw.startsWith("/api/") || raw.startsWith("http")) {
+      let cancelled = false;
+      const url = raw.startsWith("/api/") && getApiBaseUrl() ? `${getApiBaseUrl().replace(/\/+$/, "")}${raw}` : raw;
+      fetch(url, { credentials: "include" })
+        .then((r) => (r.ok ? r.blob() : null))
+        .then((blob) => {
+          if (!blob || cancelled) return;
+          const fr = new FileReader();
+          fr.onload = () => {
+            if (!cancelled && typeof fr.result === "string" && fr.result.startsWith("data:image/")) {
+              setInlineLogoDataUrl(fr.result);
+            }
+          };
+          fr.readAsDataURL(blob);
+        })
+        .catch(() => {});
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [goals?.brand_logo_url]);
+
+  // Automatically re-render stale draft HTML that contains old @mybrand/My Brand/SCENE 05/cookie logo URLs
+  useEffect(() => {
+    if (!activeDraft || !goalsForRender) return;
+    const kit = activeDraft.production_kit;
+    const combined = `${kit?.image_html || ""}\n${kit?.carousel_html || ""}\n${kit?.video_html || ""}`;
+    const looksStale =
+      !kit?.video_html ||
+      !kit?.image_html ||
+      /@mybrand\b|Save \+ Follow My Brand|BRAND MONOGRAM END CARD|Accent crest outro slam|SCENE 0\d|\/api\/social-ai\/references\/media/i.test(combined);
+    if (!looksStale || htmlOverrideMap[activeDraft.id]) return;
+    let cancelled = false;
+    const th = themeMap[activeDraft.id] || kit?.design_theme || "dark_editorial";
+    api
+      .renderCreativeHtml(activeDraft, th, goalsForRender)
+      .then((rendered) => {
+        if (!cancelled && rendered) {
+          setHtmlOverrideMap((p) => ({ ...p, [activeDraft.id]: rendered }));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeDraft?.id, goalsForRender?.brand_name, goalsForRender?.brand_logo_url]);
   const latestBrief: DailySocialBrief | null = state?.daily_briefs?.[0] || null;
   const followerPct = goals?.monthly_followers_goal
     ? Math.min(100, Math.round((goals.current_followers / goals.monthly_followers_goal) * 100))
@@ -2174,9 +2549,9 @@ export function SocialAiPage({ onNavigateSettings }: { onNavigateSettings?: () =
                     {/* Native Social Author Row */}
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2.5">
-                        {resolvedLogoUrl ? (
+                        {effectiveLogoUrl ? (
                           <img
-                            src={resolvedLogoUrl}
+                            src={effectiveLogoUrl}
                             alt={goals?.brand_name || "Brand"}
                             className="h-10 w-10 rounded-full border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 object-contain p-1"
                           />
@@ -2235,8 +2610,8 @@ export function SocialAiPage({ onNavigateSettings }: { onNavigateSettings?: () =
                             type="button"
                             onClick={async () => {
                               setStudioTabMap((p) => ({ ...p, [cr.id]: "image" }));
-                              if (!imageHtml) {
-                                const rendered = await api.renderCreativeHtml(cr, activeTheme).catch(() => null);
+                              if (!imageHtml || /\/api\/social-ai\/references\/media/i.test(imageHtml)) {
+                                const rendered = await api.renderCreativeHtml(cr, activeTheme, goalsForRender).catch(() => null);
                                 if (rendered) setHtmlOverrideMap((p) => ({ ...p, [cr.id]: rendered }));
                               }
                             }}
@@ -2273,7 +2648,7 @@ export function SocialAiPage({ onNavigateSettings }: { onNavigateSettings?: () =
                             onChange={async (e) => {
                               const th = e.target.value as CarouselTheme;
                               setThemeMap((p) => ({ ...p, [cr.id]: th }));
-                              const rendered = await api.renderCreativeHtml(cr, th).catch(() => null);
+                              const rendered = await api.renderCreativeHtml(cr, th, goalsForRender).catch(() => null);
                               if (rendered) {
                                 setHtmlOverrideMap((p) => ({ ...p, [cr.id]: rendered }));
                               }
@@ -2305,7 +2680,7 @@ export function SocialAiPage({ onNavigateSettings }: { onNavigateSettings?: () =
                           <div className="flex flex-wrap gap-2">
                             <button
                               type="button"
-                              onClick={() => downloadGraphicPng(cr, resolvedLogoUrl || undefined)}
+                              onClick={() => downloadGraphicPng(cr, effectiveLogoUrl || undefined)}
                               className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 py-2 text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800"
                             >
                               <Download className="h-3.5 w-3.5" /> Download Image PNG (1080×1350)
@@ -2349,7 +2724,7 @@ export function SocialAiPage({ onNavigateSettings }: { onNavigateSettings?: () =
                           </div>
                           <button
                             type="button"
-                            onClick={() => slides.forEach((_, sIdx) => downloadCarouselSlidePng(cr, sIdx, activeTheme, resolvedLogoUrl || undefined))}
+                            onClick={() => slides.forEach((_, sIdx) => downloadCarouselSlidePng(cr, sIdx, activeTheme, effectiveLogoUrl || undefined))}
                             className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 py-2 text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800"
                           >
                             <Download className="h-3.5 w-3.5" /> Download all slides ({slides.length} PNGs)
@@ -2383,13 +2758,34 @@ export function SocialAiPage({ onNavigateSettings }: { onNavigateSettings?: () =
                             className="h-[520px] w-full rounded-xl border border-zinc-800 bg-zinc-950"
                             sandbox="allow-scripts"
                           />
-                          <button
-                            type="button"
-                            onClick={() => downloadHtmlFile(`${cr.platform}-reel-${cr.id}.html`, videoHtml)}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 px-3 py-1.5 text-[11px] text-zinc-300"
-                          >
-                            <Download className="h-3 w-3" /> Export Motion Reel HTML
-                          </button>
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              disabled={videoExporting}
+                              onClick={async () => {
+                                setVideoExporting(true);
+                                setError(null);
+                                try {
+                                  await downloadMotionReelVideo(cr, goalsForRender, activeTheme, effectiveLogoUrl || undefined);
+                                } catch (e: any) {
+                                  setError(e?.message || "Failed to export video.");
+                                } finally {
+                                  setVideoExporting(false);
+                                }
+                              }}
+                              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                            >
+                              {videoExporting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+                              {videoExporting ? "Rendering 1080×1920 Reel..." : "Download Reel Video (1080×1920 .webm)"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => downloadHtmlFile(`${cr.platform}-reel-${cr.id}.html`, videoHtml)}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700 px-3 py-2 text-[11px] text-zinc-300 hover:bg-zinc-800"
+                            >
+                              <Download className="h-3 w-3" /> HTML Reel
+                            </button>
+                          </div>
                         </div>
                       )}
                     </div>

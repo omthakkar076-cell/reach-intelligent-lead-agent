@@ -1409,12 +1409,46 @@ export function SettingsPage({
                       <span className="font-semibold text-indigo-400">Hook DNA:</span> {ref.extracted_dna.hook_pattern}
                     </div>
                   )}
-                  <div className="flex flex-wrap gap-1">
-                    {(ref.focus_tags || []).slice(0, 4).map((t) => (
-                      <span key={t} className="rounded bg-indigo-500/10 border border-indigo-500/20 px-1.5 py-0.5 text-[10px] text-indigo-300">
-                        {t}
-                      </span>
-                    ))}
+                  {ref.extracted_dna?.exact_opening_hook && (
+                    <div className="text-[10px] text-zinc-500 dark:text-zinc-400 line-clamp-1">
+                      <span className="font-semibold text-emerald-400">Ref Hook:</span> &ldquo;{ref.extracted_dna.exact_opening_hook}&rdquo;
+                    </div>
+                  )}
+                  {ref.extracted_dna?.color_typography_vibe && (
+                    <div className="text-[10px] text-zinc-500 dark:text-zinc-400 line-clamp-1">
+                      <span className="font-semibold text-sky-400">Visual Vibe:</span> {ref.extracted_dna.color_typography_vibe}
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center justify-between gap-1 pt-0.5">
+                    <div className="flex flex-wrap gap-1">
+                      {(ref.focus_tags || []).slice(0, 3).map((t) => (
+                        <span key={t} className="rounded bg-indigo-500/10 border border-indigo-500/20 px-1.5 py-0.5 text-[10px] text-indigo-300">
+                          {t}
+                        </span>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setRefUploading(true);
+                        setRefNotice(null);
+                        try {
+                          const r = await api.reanalyzeSocialReference(ref);
+                          await loadSocialBrands();
+                          setRefNotice({
+                            ok: true,
+                            text: `Re-analyzed '${ref.title}' via ${r.reference?.extracted_dna?.ai_provider || "AI"}.`,
+                          });
+                        } catch (err: any) {
+                          setRefNotice({ ok: false, text: err?.message || "Re-analysis failed." });
+                        } finally {
+                          setRefUploading(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 rounded border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.5 text-[10px] font-medium text-indigo-300 hover:bg-indigo-500/20"
+                    >
+                      <Sparkles className="h-2.5 w-2.5" /> Analyze Video/Design
+                    </button>
                   </div>
                 </div>
               </div>

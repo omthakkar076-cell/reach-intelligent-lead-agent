@@ -467,8 +467,11 @@ export interface SocialReferenceAsset {
   competitor_name?: string;
   extracted_dna?: {
     hook_pattern?: string;
+    exact_opening_hook?: string;
     visual_style?: string;
     pacing_notes?: string;
+    color_typography_vibe?: string;
+    scene_blueprint?: string[];
     virality_triggers?: string[];
     copy_takeaway?: string;
     ai_provider?: string;

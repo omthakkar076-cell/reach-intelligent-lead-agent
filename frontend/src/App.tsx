@@ -150,7 +150,7 @@ export default function App() {
         if (cancelled) return;
         if (sess.auth_status) setAuthStatus(sess.auth_status);
         if (sess.authenticated && sess.user) {
-          setClientStorageScope(sess.user.id, Boolean(sess.user.is_owner));
+          setClientStorageScope(sess.user.id, Boolean(sess.user.is_owner), sess.user.company_name);
           setClientUser(sess.user);
           await api.getOverview().catch(() => null);
           await hydrateCloudWorkspace();
@@ -176,7 +176,7 @@ export default function App() {
   }, []);
 
   const handleAuthenticated = async (user: ClientUser) => {
-    setClientStorageScope(user.id, Boolean(user.is_owner));
+    setClientStorageScope(user.id, Boolean(user.is_owner), user.company_name);
     setClientUser(user);
     setNav("overview");
     await api.getOverview().catch(() => null);

@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from .ai_provider import generate_text, get_ai_config, mask_secret
+from .ai_provider import generate_multimodal_text, generate_text, get_ai_config, mask_secret
 from .creative_renderer import render_carousel_deck_html, render_motion_video_html, render_single_image_html
 from .db import get_active_user_id, get_conn, json_dumps, reset_active_user_id, set_active_user_id, utc_now
 from .lead_scraper import USER_AGENT, _clean_text, _extract_meta, _search_duckduckgo, _search_exa, is_safe_public_url
@@ -690,32 +690,50 @@ async def save_reference_asset(
 
     dna: dict[str, Any] = {
         "hook_pattern": f"{media_type.title()} opening pattern-interrupt modeled on '{asset_title}' ({notes[:120] or 'high-contrast focal anchor'}).",
+        "exact_opening_hook": "",
         "visual_style": notes[:160] or ("Dynamic kinetic typography, fast cuts every 2-3s, clear subject framing." if is_video else "Bold visual hierarchy, concise punchline headline, sharp negative space."),
         "pacing_notes": "0-3s curiosity slam -> 3-18s tight problem breakdown -> punchy CTA" if is_video else "1 core idea per slide with scannable 8-word headline.",
+        "color_typography_vibe": "High-contrast kinetic typography with bold accent framing",
+        "scene_blueprint": [],
         "virality_triggers": tags[:5],
         "copy_takeaway": f"Adopt the framing from '{asset_title}' and adapt cleanly for your brand's voice & offer.",
         "ai_provider": "Reference DNA Extractor",
     }
 
     goals = get_social_goals()
-    ai_txt, prov, _ = await generate_text(
+    ref_sys = (
+        "You are a 15-Year Viral Creative & Motion Director extracting reusable content, hook, design, pacing & virality patterns "
+        "from user-uploaded reference creatives and videos.\n"
+        "Return JSON ONLY with keys: hook_pattern, exact_opening_hook, visual_style, pacing_notes, color_typography_vibe, "
+        "scene_blueprint (array of 4-5 beat descriptions), virality_triggers (array of 3-5 short strings), copy_takeaway."
+    )
+    ref_prompt = (
         f"Reference Asset: '{asset_title}' ({media_type}, file: {clean_name})\n"
         f"Competitor / Source: {competitor_name or 'Reference Upload'}\n"
-        f"User Notes (what to emulate for content, design, hooks, virality): {notes or 'Extract high-virality hook, design composition & retention triggers'}\n"
-        f"Focus Tags: {', '.join(tags)}\nTarget Brand: {goals['brand_name']} ({goals['niche']})\n\n"
-        "Return JSON ONLY with keys: hook_pattern, visual_style, pacing_notes, virality_triggers (array of 3-4 short strings), copy_takeaway.",
-        system_instruction="You are a 15-Year Viral Creative Director extracting reusable content, hook, design & virality patterns from user reference creatives and videos.",
+        f"User Notes: {notes or 'Extract exact opening hook, visual motion pacing, typography/color vibe & retention triggers'}\n"
+        f"Focus Tags: {', '.join(tags)}\nTarget Brand: {goals['brand_name']} ({goals['niche']})"
     )
+    ai_txt, prov, _ = await generate_multimodal_text(
+        ref_prompt,
+        system_instruction=ref_sys,
+        media_bytes=file_bytes,
+        mime_type=mime_type or ("video/mp4" if is_video else "image/png"),
+    )
+    if not ai_txt:
+        ai_txt, prov, _ = await generate_text(ref_prompt, system_instruction=ref_sys)
     if ai_txt:
         cleaned = re.sub(r"^```(?:json)?|```$", "", ai_txt.strip(), flags=re.I | re.S).strip()
         parsed = _parse_json_safe(cleaned, {})
         if isinstance(parsed, dict) and parsed:
             dna = {
-                "hook_pattern": str(parsed.get("hook_pattern") or dna["hook_pattern"])[:240],
-                "visual_style": str(parsed.get("visual_style") or dna["visual_style"])[:240],
+                "hook_pattern": str(parsed.get("hook_pattern") or dna["hook_pattern"])[:260],
+                "exact_opening_hook": str(parsed.get("exact_opening_hook") or "")[:180],
+                "visual_style": str(parsed.get("visual_style") or dna["visual_style"])[:260],
                 "pacing_notes": str(parsed.get("pacing_notes") or dna["pacing_notes"])[:240],
+                "color_typography_vibe": str(parsed.get("color_typography_vibe") or dna["color_typography_vibe"])[:180],
+                "scene_blueprint": list(parsed.get("scene_blueprint") or [])[:5],
                 "virality_triggers": list(parsed.get("virality_triggers") or tags)[:5],
-                "copy_takeaway": str(parsed.get("copy_takeaway") or dna["copy_takeaway"])[:240],
+                "copy_takeaway": str(parsed.get("copy_takeaway") or dna["copy_takeaway"])[:260],
                 "ai_provider": prov,
             }
 
@@ -1353,27 +1371,25 @@ async def generate_brand_creatives(
             raw_h2 = ""
             raw_cap = ""
 
-        hook_1 = (raw_h1 or f"Unpopular opinion on {goals['niche']}:")[:55]
-        hook_2 = (raw_h2 or "Most teams automate noise before clarity.")[:55]
+        hook_1 = (raw_h1 or f"{topic_short}")[:58]
+        hook_2 = (raw_h2 or f"Why serious {goals['niche']} buyers switch to {goals['brand_name']}")[:58]
         if chosen_struct == "structure_c":
             fallback_cap = (
-                f"Watching how {goals['niche']} is shifting this month made me reflect.\n\n"
+                f"Watching how {goals['niche']} is shifting right now made one pattern hard to ignore.\n\n"
                 f"{tr['topic']}.\n\n"
-                f"It tends to be the case that when everyone chases faster tools, the teams who actually understand customer reality win the long game.\n\n"
-                f"Building {goals['brand_name']} ({brand_stage}), I believe our real edge comes from staying closer to everyday execution around {brand_offer}.\n\n"
-                f"The vision is clear.\n\n"
-                f"Build things that actually solve the problem, not demos that only look good for a week."
+                f"Most teams copy the surface workflow and wonder why buyers still hesitate. When you strip away the noise, trust comes from how clearly the real problem is solved.\n\n"
+                f"At {goals['brand_name']} ({brand_stage}), everything we build around {brand_offer} starts with that exact buyer friction.\n\n"
+                f"Clarity compounds.\n\n"
+                f"Build for real usage, not for screenshots."
             )
         else:
             fallback_cap = (
                 f"{hook_1}\n{hook_2}\n\n"
-                f"This week I was looking closely at what's happening in {goals['niche']} around {tr['topic']}.\n\n"
-                f"I deeply believe that clear thinking is what separates durable startups from noisy ones.\n\n"
-                f"When teams rush into {goals['niche']} without fixing the core buyer friction, they end up scaling confusion instead of trust.\n\n"
+                f"Look closely at what teams actually run into every week in {goals['niche']}.\n\n"
+                f"Most solutions focus on loud promises instead of fixing the bottleneck slowing down daily execution.\n\n"
                 f"That is why at {goals['brand_name']}, our focus stays anchored on {brand_offer}.\n\n"
-                f"Your product is only as clear as your thinking.\n"
-                f"Your growth is only as durable as the problem you actually solve.\n"
-                f"Don't stop building with clarity."
+                f"When the core friction disappears, growth stops feeling forced.\n\n"
+                f"Build with precision."
             )
         caption = (raw_cap or fallback_cap).replace("—", "-")
         pinned = str(parsed.get("pinned_comment") or f"Want our full breakdown checklist for {goals['niche']}? Drop a comment and I will share the framework.").replace("—", "-")
@@ -1593,55 +1609,55 @@ async def build_production_kit(
             "slide_no": 6,
             "role": "cta",
             "kicker": f"05 / {brand.upper()}",
-            "headline": f"Built for serious teams in {niche}",
-            "body": f"Save this deck & share it with your team. Follow {brand} for unfiltered breakdowns.",
-            "highlight_chip": f"Save & Follow {brand}",
+            "headline": f"Built for {audience}",
+            "body": f"Explore how {brand} simplifies {niche}.",
+            "highlight_chip": f"Follow {brand}",
         },
     ]
     fallback_video = {
-        "duration_seconds": 45,
-        "music_vibe": "Crisp minimalist electronic pulse (115 BPM) under direct voiceover",
+        "duration_seconds": 38,
+        "music_vibe": "Crisp modern pulse",
         "cover_title": (gb.get("headline") or creative["title"])[:42],
         "scenes": [
             {
-                "timecode": "0:00 - 0:03",
-                "beat": "Kinetic Hook Slam",
-                "spoken_line": f"{creative['hook_line_1']} {creative['hook_line_2']}",
-                "on_screen_text": creative["hook_line_1"][:46],
-                "camera_shot": "Spring-scale bold display type + subtle grid zoom",
-                "broll_cue": f"Dark Swiss kinetic typography backdrop ({niche})",
+                "timecode": "0:00 - 0:04",
+                "beat": "Hook",
+                "spoken_line": f"{creative['hook_line_1']} {creative['hook_line_2']}".strip(),
+                "on_screen_text": creative["hook_line_1"][:48],
+                "camera_shot": "Direct punch-in typography",
+                "broll_cue": creative["title"][:44],
             },
             {
-                "timecode": "0:03 - 0:14",
-                "beat": "Buyer Reality Check",
-                "spoken_line": f"If you serve {audience}, notice why generic hacks stop converting after week two.",
-                "on_screen_text": f"Where {niche} Leaks Trust",
-                "camera_shot": "Split Bento tension frame + red warning chip",
-                "broll_cue": "Animated audit checklist HUD",
+                "timecode": "0:04 - 0:14",
+                "beat": "Friction",
+                "spoken_line": f"{audience} lose momentum when " + (key_pts[0] if key_pts else f"workflows break down in {niche}"),
+                "on_screen_text": f"Why {niche} stalls",
+                "camera_shot": "Diagnostic UI breakdown",
+                "broll_cue": key_pts[0] if key_pts else niche,
             },
             {
-                "timecode": "0:14 - 0:30",
-                "beat": "Core Solution Breakdown",
-                "spoken_line": f"At {brand}, we anchor execution around {offer}: " + "; ".join(key_pts[:2] or ["diagnostic precision"]),
-                "on_screen_text": "Practical Architecture > Hype",
-                "camera_shot": "Floating frosted UI card + live audio waveform pulse",
-                "broll_cue": f"Product / workflow walk-through for {brand}",
+                "timecode": "0:14 - 0:24",
+                "beat": "Mechanism",
+                "spoken_line": f"At {brand}, we build around {offer}: " + "; ".join(key_pts[:2] or ["practical clarity"]),
+                "on_screen_text": f"{brand} Workflow",
+                "camera_shot": "Workflow flow nodes",
+                "broll_cue": key_pts[1] if len(key_pts) > 1 else offer[:44],
             },
             {
-                "timecode": "0:30 - 0:39",
-                "beat": "Grounded Proof",
-                "spoken_line": real_proof[:140] if real_proof else "Clear thinking compounds faster than noisy ad spend.",
-                "on_screen_text": "Execution Compounds",
-                "camera_shot": "Editorial quote card zoom-in",
-                "broll_cue": "High-contrast conviction closer",
+                "timecode": "0:24 - 0:32",
+                "beat": "Proof",
+                "spoken_line": real_proof[:140] if real_proof else (key_pts[2] if len(key_pts) > 2 else f"Designed around real outcomes for {audience}."),
+                "on_screen_text": key_pts[2] if len(key_pts) > 2 else f"{brand} Impact",
+                "camera_shot": "Before vs After comparison",
+                "broll_cue": f"{brand} proof",
             },
             {
-                "timecode": "0:39 - 0:45",
-                "beat": "Signature CTA",
-                "spoken_line": f"Save this breakdown & follow {brand} for grounded {niche} playbooks.",
-                "on_screen_text": f"Save + Follow {brand}",
-                "camera_shot": "Accent crest outro slam",
-                "broll_cue": "Brand monogram end card",
+                "timecode": "0:32 - 0:38",
+                "beat": "Outro",
+                "spoken_line": f"See how {brand} handles {niche}.",
+                "on_screen_text": f"Work with {brand}",
+                "camera_shot": "Brand closer",
+                "broll_cue": brand,
             },
         ],
     }

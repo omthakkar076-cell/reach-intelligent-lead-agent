@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 from typing import Any
@@ -82,6 +83,50 @@ async def _call_gemini(prompt: str, *, system_instruction: str, api_key: str, mo
             raise RuntimeError("Gemini returned no candidates.")
         parts = (candidates[0].get("content") or {}).get("parts") or []
         return "\n".join(p.get("text", "") for p in parts if p.get("text")).strip()
+
+
+async def generate_multimodal_text(
+    prompt: str,
+    *,
+    system_instruction: str,
+    media_bytes: bytes,
+    mime_type: str,
+) -> tuple[str | None, str, str | None]:
+    """Send image or video bytes to Gemini 2.5 Flash multimodal API when Gemini is configured."""
+    cfg = get_ai_config()
+    api_key = cfg["gemini_api_key"]
+    if not api_key or not media_bytes or len(media_bytes) > 15 * 1024 * 1024:
+        return None, "", None
+    model = cfg["gemini_model"] if "gemini" in cfg["gemini_model"].lower() else "gemini-2.5-flash"
+    b64 = base64.b64encode(media_bytes).decode("ascii")
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    payload: dict[str, Any] = {
+        "system_instruction": {"parts": [{"text": system_instruction}]},
+        "contents": [
+            {
+                "role": "user",
+                "parts": [
+                    {"inline_data": {"mime_type": mime_type or "video/mp4", "data": b64}},
+                    {"text": prompt},
+                ],
+            }
+        ],
+        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 2048},
+    }
+    try:
+        async with httpx.AsyncClient(timeout=55.0) as client:
+            resp = await client.post(url, params={"key": api_key}, json=payload)
+            if resp.status_code >= 400:
+                return None, f"Gemini Multimodal ({model})", f"Gemini HTTP {resp.status_code}: {resp.text[:200]}"
+            body = resp.json()
+            candidates = body.get("candidates") or []
+            if not candidates:
+                return None, f"Gemini Multimodal ({model})", "Empty candidates"
+            parts = (candidates[0].get("content") or {}).get("parts") or []
+            txt = "\n".join(p.get("text", "") for p in parts if p.get("text")).strip()
+            return txt or None, f"Gemini Multimodal ({model})", None
+    except Exception as exc:
+        return None, f"Gemini Multimodal ({model})", str(exc)
 
 
 async def _call_openai_compatible(

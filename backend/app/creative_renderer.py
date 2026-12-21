@@ -450,222 +450,151 @@ def render_motion_video_html(
     goals: dict[str, Any],
     theme: str | None = None,
 ) -> str:
-    """Render an interactive 9:16 HTML5/CSS3 keyframe motion-graphic reel sequence."""
+    """Render an interactive 9:16 HTML5/CSS3 agency motion-graphic reel sequence without debug labels."""
     vscript = production_kit.get("video_script") or {}
+    gb = creative.get("graphic_brief") or {}
+    raw_brand = str(goals.get("brand_name") or gb.get("brand_name") or "Brand").strip()
+    clean_brand = str(gb.get("brand_name") or raw_brand) if raw_brand.lower() in ("my brand", "reach brand") else raw_brand
+    brand = _esc(clean_brand)
+    niche = _esc(goals.get("niche") or "Growth")
+    handle = _esc(re.sub(r"[^a-z0-9_]", "", clean_brand.lower()) or "brand")
+    safe_goals = {**goals, "brand_name": clean_brand}
+
+    def _clean(txt: Any) -> str:
+        s = str(txt or "")
+        for bad, rep in [
+            ("BRAND MONOGRAM END CARD", clean_brand),
+            ("Accent crest outro slam", clean_brand),
+            ("Save + Follow My Brand", f"Work with {clean_brand}"),
+            ("My Brand", clean_brand),
+        ]:
+            s = s.replace(bad, rep)
+        return s.strip()
+
     scenes = list(vscript.get("scenes") or [])
     if not scenes:
         scenes = [
-            {
-                "timecode": "0:00 - 0:04",
-                "beat": "Scroll-Stopping Hook",
-                "spoken_line": creative.get("hook_line_1") or "Stop scrolling.",
-                "on_screen_text": creative.get("hook_line_1") or creative.get("title") or "Pattern Interrupt",
-                "camera_shot": "Kinetic title slam",
-                "broll_cue": "Clean HUD background",
-            }
+            {"timecode": "0:00 - 0:04", "beat": "Hook", "spoken_line": creative.get("hook_line_1") or creative.get("title") or "", "on_screen_text": creative.get("hook_line_1") or creative.get("title") or ""},
+            {"timecode": "0:04 - 0:15", "beat": "Friction", "spoken_line": creative.get("hook_line_2") or niche, "on_screen_text": f"Why {goals.get('niche') or 'teams'} stall"},
+            {"timecode": "0:15 - 0:30", "beat": "Mechanism", "spoken_line": goals.get("what_we_do") or f"{clean_brand} workflow", "on_screen_text": f"{clean_brand} Architecture"},
+            {"timecode": "0:30 - 0:40", "beat": "CTA", "spoken_line": f"Explore how {clean_brand} simplifies {goals.get('niche') or 'growth'}.", "on_screen_text": f"Work with {clean_brand}"},
         ]
+
     chosen_theme = theme or production_kit.get("design_theme") or "indigo_obsidian"
     tok = _theme_tokens(chosen_theme, goals.get("brand_primary_hex"), goals.get("brand_accent_hex"))
-    brand = _esc(goals.get("brand_name") or "Brand")
-    niche = _esc(goals.get("niche") or "Growth")
-    handle = _esc(re.sub(r"[^a-z0-9_]", "", (goals.get("brand_name") or "brand").lower()) or "brand")
-    music_vibe = _esc(vscript.get("music_vibe") or "Minimal crisp percussive beat")
     total_scenes = len(scenes)
-
     seg_bars = "".join(
         f'<div class="seg"><div class="seg-fill" data-seg="{i}"></div></div>'
         for i in range(total_scenes)
     )
+
     scene_doms: list[str] = []
     for i, sc in enumerate(scenes):
-        beat = _esc(sc.get("beat") or f"Scene {i + 1}")
-        tc = _esc(sc.get("timecode") or "")
-        ost = _esc(sc.get("on_screen_text") or sc.get("spoken_line") or "")
-        spoken = _esc(sc.get("spoken_line") or "")
-        shot = _esc(sc.get("camera_shot") or "")
-        broll = _esc(sc.get("broll_cue") or "")
-        scene_doms.append(
-            f"""
-            <article class="scene{' active' if i == 0 else ''}" data-scene="{i}">
-              <div class="beat-row">
-                <span class="beat-pill"><span class="rec-dot"></span>SCENE {i + 1:02d} · {beat}</span>
-                <span class="tc-pill">{tc}</span>
-              </div>
-              <div class="kinetic-stage">
-                <h2 class="kinetic-title">{ost}</h2>
-                <div class="motion-card">
-                  <div class="mc-label">{broll or niche}</div>
-                  <div class="mc-shot">{shot}</div>
-                  <div class="waveform">
-                    <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
-                  </div>
-                </div>
-              </div>
-              <div class="subtitle-box">
-                <div class="sub-tag">VOICEOVER / KINETIC CAPTION</div>
-                <p class="sub-line">“{spoken}”</p>
-              </div>
-            </article>
-            """
-        )
+        ost = _esc(_clean(sc.get("on_screen_text") or sc.get("spoken_line") or creative.get("title") or ""))
+        spoken = _esc(_clean(sc.get("spoken_line") or ""))
+        cue = _esc(_clean(sc.get("broll_cue") or goals.get("niche") or "Workflow"))
+        is_last = i == total_scenes - 1 and total_scenes >= 2
+        if i == 0:
+            visual_block = f'<div class="hero-stage"><div class="kicker-tag">{niche}</div><h2 class="hero-headline">{ost}</h2><div class="sweep-line"></div><p class="hero-sub">{spoken}</p></div>'
+        elif is_last:
+            visual_block = f'<div class="end-stage"><div class="end-logo-ring">{_logo_badge_html(safe_goals, "end-crest", 56)}</div><div class="end-brand">{brand}</div><h2 class="end-cta">{ost or ("Connect with " + brand)}</h2><div class="end-handle-pill">@{handle} · {niche}</div></div>'
+        elif i % 3 == 1:
+            visual_block = f'<div class="bento-stage"><h2 class="mid-headline">{ost}</h2><div class="ui-panel"><div class="ui-top"><span class="ui-dots"><i></i><i></i><i></i></span><span class="ui-badge">LIVE DIAGNOSTIC</span></div><div class="ui-row"><span class="ui-lbl">Buyer Friction</span><span class="ui-val warn">Detected</span></div><div class="ui-bar"><span class="fill-warn"></span></div><div class="ui-row" style="margin-top:8px"><span class="ui-lbl">{cue[:34]}</span><span class="ui-val ok">Fixable</span></div><div class="ui-bar"><span class="fill-ok"></span></div></div></div>'
+        elif i % 3 == 2:
+            visual_block = f'<div class="flow-stage"><h2 class="mid-headline">{ost}</h2><div class="flow-nodes"><div class="f-node"><span class="f-num">01</span><span>Signal</span></div><div class="f-pulse"></div><div class="f-node active-node"><span class="f-num">02</span><span>{brand}</span></div><div class="f-pulse"></div><div class="f-node"><span class="f-num">03</span><span>Impact</span></div></div><div class="glass-note">{cue}</div></div>'
+        else:
+            visual_block = f'<div class="compare-stage"><h2 class="mid-headline">{ost}</h2><div class="cmp-cards"><div class="cmp-card old"><span class="cmp-tag">BEFORE</span><p>Generic static outreach</p><div class="meter"><span style="width:32%"></span></div></div><div class="cmp-card new"><span class="cmp-tag">{brand}</span><p>{cue[:42]}</p><div class="meter"><span style="width:92%"></span></div></div></div></div>'
+
+        caption_bar = f'<div class="caption-strip"><p>{spoken}</p></div>' if (not is_last and spoken) else ""
+        scene_doms.append(f'<article class="scene{" active" if i == 0 else ""}" data-scene="{i}"><div class="stage-wrap">{visual_block}</div>{caption_bar}</article>')
 
     return f"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>{_esc(vscript.get('cover_title') or creative.get('title') or 'Motion Graphic Reel')} — {brand}</title>
+<title>{_esc(_clean(vscript.get('cover_title') or creative.get('title') or 'Motion Reel'))} — {brand}</title>
 <style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
   :root {{
-    --bg: {tok['bg']};
-    --bg2: {tok['bg2']};
-    --surface: {tok['surface']};
-    --text: {tok['text']};
-    --muted: {tok['muted']};
-    --accent: {tok['accent']};
-    --accent-soft: {tok['accentSoft']};
-    --border: {tok['border']};
-    --grid: {tok['grid']};
+    --bg: {tok['bg']}; --bg2: {tok['bg2']}; --surface: {tok['surface']};
+    --text: {tok['text']}; --muted: {tok['muted']}; --accent: {tok['accent']};
+    --accent-soft: {tok['accentSoft']}; --border: {tok['border']}; --grid: {tok['grid']};
   }}
-  body {{
-    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    background: #050507;
-    color: var(--text);
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    min-height: 100vh;
-    padding: 8px;
-  }}
-  .phone-frame {{
-    position: relative;
-    width: 100%;
-    max-width: 340px;
-    aspect-ratio: 9 / 16;
-    border-radius: 26px;
-    overflow: hidden;
-    background:
-      linear-gradient(to right, var(--grid) 1px, transparent 1px),
-      linear-gradient(to bottom, var(--grid) 1px, transparent 1px),
-      radial-gradient(circle at 20% 15%, var(--accent-soft), transparent 55%),
-      linear-gradient(165deg, var(--bg) 0%, var(--bg2) 100%);
-    background-size: 26px 26px, 26px 26px, 100% 100%, 100% 100%;
-    border: 1px solid var(--border);
-    box-shadow: 0 28px 70px rgba(0,0,0,0.6);
-    display: flex;
-    flex-direction: column;
-    padding: 14px 16px 14px;
-    animation: bgDrift 12s ease-in-out infinite alternate;
-  }}
-  @keyframes bgDrift {{
-    0% {{ background-position: 0 0, 0 0, 0% 0%, 0 0; }}
-    100% {{ background-position: 26px 26px, 26px 26px, 100% 80%, 0 0; }}
-  }}
-  .top-hud {{ position: relative; z-index: 4; display: flex; flex-direction: column; gap: 8px; }}
-  .seg-bars {{ display: grid; grid-template-columns: repeat({total_scenes}, 1fr); gap: 5px; }}
-  .seg {{ height: 3.5px; border-radius: 99px; background: rgba(255,255,255,0.16); overflow: hidden; }}
-  .seg-fill {{ height: 100%; width: 0%; background: var(--accent); border-radius: 99px; transition: width 0.25s linear; }}
-  .brand-row {{ display: flex; align-items: center; justify-content: space-between; font-size: 11px; }}
-  .brand-left {{ display: flex; align-items: center; gap: 7px; font-weight: 700; }}
-  .av {{
-    width: 22px; height: 22px; border-radius: 999px;
-    background: var(--accent); color: #fff;
-    display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 800;
-  }}
-  .audio-chip {{ font-size: 9.5px; color: var(--muted); max-width: 140px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
-  .scene {{
-    display: none;
-    flex: 1;
-    flex-direction: column;
-    justify-content: space-between;
-    padding-top: 14px;
-    position: relative;
-    z-index: 3;
-  }}
-  .scene.active {{ display: flex; }}
-  .beat-row {{ display: flex; align-items: center; justify-content: space-between; gap: 6px; }}
-  .beat-pill {{
-    display: inline-flex; align-items: center; gap: 6px;
-    padding: 4px 9px; border-radius: 999px;
-    background: var(--accent-soft); border: 1px solid var(--border);
-    font-size: 9.5px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: #e0e7ff;
-  }}
-  .rec-dot {{ width: 6px; height: 6px; border-radius: 999px; background: #fb7185; animation: blink 1s infinite; }}
-  @keyframes blink {{ 50% {{ opacity: 0.25; }} }}
-  .tc-pill {{ font-family: ui-monospace, monospace; font-size: 10px; color: var(--muted); }}
-  .kinetic-stage {{ margin: auto 0; display: flex; flex-direction: column; gap: 14px; }}
-  .scene.active .kinetic-title {{
-    font-size: 26px;
-    line-height: 1.08;
-    font-weight: 900;
-    letter-spacing: -0.035em;
-    animation: slamIn 0.55s cubic-bezier(0.16, 1, 0.3, 1) both;
-  }}
-  @keyframes slamIn {{
-    0% {{ opacity: 0; transform: translateY(22px) scale(0.92); filter: blur(6px); }}
-    100% {{ opacity: 1; transform: translateY(0) scale(1); filter: blur(0); }}
-  }}
-  .scene.active .motion-card {{
-    padding: 12px;
-    border-radius: 16px;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    backdrop-filter: blur(14px);
-    animation: cardSlide 0.65s 0.12s cubic-bezier(0.16, 1, 0.3, 1) both;
-  }}
-  @keyframes cardSlide {{
-    0% {{ opacity: 0; transform: translateX(-16px); }}
-    100% {{ opacity: 1; transform: translateX(0); }}
-  }}
-  .mc-label {{ font-size: 10.5px; font-weight: 700; color: var(--accent); text-transform: uppercase; letter-spacing: 0.04em; }}
-  .mc-shot {{ font-size: 11px; color: var(--muted); margin-top: 3px; line-height: 1.35; }}
-  .waveform {{ display: flex; align-items: flex-end; gap: 4px; height: 18px; margin-top: 8px; }}
-  .waveform span {{
-    width: 4px; border-radius: 4px; background: var(--accent); opacity: 0.85;
-    animation: eq 0.9s ease-in-out infinite alternate;
-  }}
-  .waveform span:nth-child(2) {{ animation-delay: 0.12s; }}
-  .waveform span:nth-child(3) {{ animation-delay: 0.25s; }}
-  .waveform span:nth-child(4) {{ animation-delay: 0.08s; }}
-  .waveform span:nth-child(5) {{ animation-delay: 0.34s; }}
-  .waveform span:nth-child(6) {{ animation-delay: 0.18s; }}
-  .waveform span:nth-child(7) {{ animation-delay: 0.42s; }}
-  @keyframes eq {{ from {{ height: 4px; }} to {{ height: 17px; }} }}
-  .scene.active .subtitle-box {{
-    padding: 10px 12px;
-    border-radius: 14px;
-    background: rgba(9,9,11,0.78);
-    border: 1px solid rgba(255,255,255,0.14);
-    animation: subFade 0.45s 0.08s ease-out both;
-  }}
-  @keyframes subFade {{ from {{ opacity: 0; transform: translateY(8px); }} to {{ opacity: 1; transform: translateY(0); }} }}
-  .sub-tag {{ font-size: 8.5px; font-weight: 700; letter-spacing: 0.08em; color: var(--accent); margin-bottom: 3px; }}
-  .sub-line {{ font-size: 12px; line-height: 1.4; font-weight: 600; color: #fafafa; }}
-  .player-bar {{
-    position: relative; z-index: 5;
-    display: flex; align-items: center; justify-content: space-between;
-    margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border);
-  }}
-  .player-bar button {{
-    background: rgba(255,255,255,0.1); color: #fff;
-    border: 1px solid rgba(255,255,255,0.15);
-    border-radius: 8px; padding: 4px 10px; font-size: 10.5px; font-weight: 600; cursor: pointer;
-  }}
-  .player-bar button:hover {{ background: var(--accent); border-color: var(--accent); }}
+  body {{ font-family: Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:#050507; color:var(--text); display:flex; flex-direction:column; align-items:center; justify-content:center; min-height:100vh; padding:8px; }}
+  .phone-frame {{ position:relative; width:100%; max-width:340px; aspect-ratio:9/16; border-radius:26px; overflow:hidden; background:radial-gradient(circle at 80% 18%,var(--accent-soft),transparent 52%),radial-gradient(circle at 18% 82%,var(--accent-soft),transparent 52%),linear-gradient(165deg,var(--bg) 0%,var(--bg2) 100%); border:1px solid var(--border); box-shadow:0 28px 70px rgba(0,0,0,0.6); display:flex; flex-direction:column; padding:14px 16px; }}
+  .glow-orb {{ position:absolute; width:220px; height:220px; border-radius:999px; background:var(--accent); opacity:.18; filter:blur(52px); top:-60px; right:-60px; animation:orbFloat 7s ease-in-out infinite alternate; pointer-events:none; }}
+  @keyframes orbFloat {{ 0% {{ transform:translate(0,0) scale(1); }} 100% {{ transform:translate(-40px,60px) scale(1.18); }} }}
+  .top-hud {{ position:relative; z-index:4; display:flex; flex-direction:column; gap:9px; }}
+  .seg-bars {{ display:grid; grid-template-columns:repeat({total_scenes},1fr); gap:5px; }}
+  .seg {{ height:3.5px; border-radius:99px; background:rgba(255,255,255,0.16); overflow:hidden; }}
+  .seg-fill {{ height:100%; width:0%; background:var(--accent); border-radius:99px; transition:width 0.18s linear; }}
+  .brand-row {{ display:flex; align-items:center; justify-content:space-between; font-size:11px; }}
+  .brand-left {{ display:flex; align-items:center; gap:8px; font-weight:700; }}
+  .av {{ width:24px; height:24px; border-radius:8px; background:var(--accent); color:#fff; display:flex; align-items:center; justify-content:center; font-size:11px; font-weight:800; }}
+  .live-pill {{ font-size:9px; font-weight:700; letter-spacing:0.06em; text-transform:uppercase; color:var(--muted); padding:3px 8px; border-radius:999px; background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.1); }}
+  .scene {{ display:none; flex:1; flex-direction:column; justify-content:space-between; padding-top:10px; position:relative; z-index:3; }}
+  .scene.active {{ display:flex; }}
+  .stage-wrap {{ margin:auto 0; width:100%; }}
+  .kicker-tag {{ display:inline-block; padding:4px 10px; border-radius:999px; background:var(--accent-soft); border:1px solid var(--border); font-size:9.5px; font-weight:800; letter-spacing:0.08em; text-transform:uppercase; color:#e0e7ff; margin-bottom:12px; }}
+  .hero-headline {{ font-size:26px; line-height:1.08; font-weight:900; letter-spacing:-0.035em; animation:slamIn 0.5s cubic-bezier(0.16,1,0.3,1) both; }}
+  .sweep-line {{ height:4px; width:72px; border-radius:99px; background:var(--accent); margin:14px 0; animation:growBar 0.7s 0.15s cubic-bezier(0.16,1,0.3,1) both; }}
+  @keyframes growBar {{ from {{ width:0; opacity:0; }} to {{ width:72px; opacity:1; }} }}
+  .hero-sub {{ font-size:12.5px; line-height:1.45; color:var(--muted); animation:subFade 0.5s 0.2s ease both; }}
+  .mid-headline {{ font-size:21px; line-height:1.15; font-weight:850; letter-spacing:-0.03em; margin-bottom:14px; animation:slamIn 0.48s cubic-bezier(0.16,1,0.3,1) both; }}
+  .ui-panel {{ border-radius:16px; background:rgba(15,18,32,0.86); border:1px solid var(--border); padding:12px; box-shadow:0 16px 32px rgba(0,0,0,0.38); animation:cardSlide 0.55s 0.12s cubic-bezier(0.16,1,0.3,1) both; }}
+  .ui-top {{ display:flex; align-items:center; justify-content:space-between; margin-bottom:10px; }}
+  .ui-dots {{ display:flex; gap:4px; }}
+  .ui-dots i {{ width:6px; height:6px; border-radius:99px; background:rgba(255,255,255,0.22); display:block; }}
+  .ui-badge {{ font-size:8.5px; font-weight:800; letter-spacing:0.06em; color:var(--accent); }}
+  .ui-row {{ display:flex; justify-content:space-between; font-size:10.5px; margin-bottom:4px; }}
+  .ui-lbl {{ color:var(--muted); }}
+  .ui-val.warn {{ color:#fb7185; font-weight:700; }}
+  .ui-val.ok {{ color:#34d399; font-weight:700; }}
+  .ui-bar {{ height:6px; border-radius:99px; background:rgba(255,255,255,0.08); overflow:hidden; }}
+  .fill-warn {{ display:block; height:100%; width:68%; background:#fb7185; border-radius:99px; animation:barGrow 1s 0.2s ease both; }}
+  .fill-ok {{ display:block; height:100%; width:92%; background:#34d399; border-radius:99px; animation:barGrow 1.1s 0.35s ease both; }}
+  @keyframes barGrow {{ from {{ transform:scaleX(0); transform-origin:left; }} to {{ transform:scaleX(1); transform-origin:left; }} }}
+  .flow-nodes {{ display:flex; align-items:center; justify-content:space-between; gap:6px; margin-bottom:12px; animation:cardSlide 0.55s 0.1s cubic-bezier(0.16,1,0.3,1) both; }}
+  .f-node {{ flex:1; padding:10px 6px; border-radius:12px; background:rgba(255,255,255,0.05); border:1px solid var(--border); display:flex; flex-direction:column; align-items:center; gap:4px; font-size:10px; font-weight:700; }}
+  .f-node.active-node {{ background:var(--accent-soft); border-color:var(--accent); }}
+  .f-num {{ font-size:9px; color:var(--accent); font-family:ui-monospace,monospace; }}
+  .f-pulse {{ width:14px; height:2px; background:var(--accent); border-radius:99px; animation:pulseLine 1.2s infinite; }}
+  @keyframes pulseLine {{ 0%,100% {{ opacity:0.3; }} 50% {{ opacity:1; }} }}
+  .glass-note {{ padding:10px 12px; border-radius:12px; background:rgba(255,255,255,0.05); border:1px solid var(--border); font-size:11px; color:var(--muted); line-height:1.4; }}
+  .cmp-cards {{ display:grid; grid-template-columns:1fr 1fr; gap:8px; animation:cardSlide 0.55s 0.12s cubic-bezier(0.16,1,0.3,1) both; }}
+  .cmp-card {{ padding:10px; border-radius:14px; background:rgba(255,255,255,0.04); border:1px solid var(--border); font-size:10.5px; display:flex; flex-direction:column; gap:6px; }}
+  .cmp-card.new {{ background:var(--accent-soft); border-color:var(--accent); }}
+  .cmp-tag {{ font-size:8.5px; font-weight:800; letter-spacing:0.06em; color:var(--accent); }}
+  .meter {{ height:5px; border-radius:99px; background:rgba(255,255,255,0.1); overflow:hidden; margin-top:auto; }}
+  .meter span {{ display:block; height:100%; background:var(--accent); border-radius:99px; animation:barGrow 1s 0.25s ease both; }}
+  .end-stage {{ display:flex; flex-direction:column; align-items:center; text-align:center; gap:12px; animation:slamIn 0.55s cubic-bezier(0.16,1,0.3,1) both; }}
+  .end-logo-ring {{ padding:10px; border-radius:20px; background:rgba(255,255,255,0.07); border:1px solid var(--border); box-shadow:0 0 32px var(--accent-soft); }}
+  .end-crest {{ width:56px; height:56px; border-radius:14px; background:var(--accent); color:#fff; display:flex; align-items:center; justify-content:center; font-size:24px; font-weight:900; }}
+  .end-brand {{ font-size:18px; font-weight:900; letter-spacing:-0.02em; }}
+  .end-cta {{ font-size:20px; line-height:1.18; font-weight:800; max-width:260px; }}
+  .end-handle-pill {{ padding:6px 14px; border-radius:999px; background:var(--accent); color:#fff; font-size:11px; font-weight:700; }}
+  @keyframes slamIn {{ 0% {{ opacity:0; transform:translateY(18px) scale(0.94); filter:blur(5px); }} 100% {{ opacity:1; transform:translateY(0) scale(1); filter:blur(0); }} }}
+  @keyframes cardSlide {{ 0% {{ opacity:0; transform:translateX(-12px); }} 100% {{ opacity:1; transform:translateX(0); }} }}
+  @keyframes subFade {{ from {{ opacity:0; transform:translateY(6px); }} to {{ opacity:1; transform:translateY(0); }} }}
+  .caption-strip {{ padding:8px 11px; border-radius:12px; background:rgba(7,8,13,0.82); border:1px solid rgba(255,255,255,0.12); text-align:center; animation:subFade 0.4s ease both; }}
+  .caption-strip p {{ font-size:11.5px; line-height:1.38; font-weight:600; color:#fafafa; }}
+  .player-bar {{ position:relative; z-index:5; display:flex; align-items:center; justify-content:space-between; margin-top:8px; padding-top:8px; border-top:1px solid var(--border); }}
+  .player-bar button {{ background:rgba(255,255,255,0.1); color:#fff; border:1px solid rgba(255,255,255,0.15); border-radius:8px; padding:4px 10px; font-size:10.5px; font-weight:600; cursor:pointer; }}
+  .player-bar button:hover {{ background:var(--accent); border-color:var(--accent); }}
 </style>
 </head>
 <body>
   <div class="phone-frame">
+    <div class="glow-orb"></div>
     <div class="top-hud">
       <div class="seg-bars">{seg_bars}</div>
       <div class="brand-row">
         <div class="brand-left">
-          {_logo_badge_html(goals, "av", 22)}
-          <span>@{handle}</span>
+          {_logo_badge_html(safe_goals, "av", 24)}
+          <span>{brand}</span>
         </div>
-        <span class="audio-chip" title="{music_vibe}">♪ {music_vibe}</span>
+        <span class="live-pill">@{handle}</span>
       </div>
     </div>
     {"".join(scene_doms)}
@@ -691,10 +620,10 @@ def render_motion_video_html(
       }}
       setInterval(function() {{
         if (!playing) return;
-        pct += 3.5;
+        pct += 3.2;
         if (fills[idx]) fills[idx].style.width = Math.min(100, pct) + '%';
         if (pct >= 100) activate(idx + 1);
-      }}, 140);
+      }}, 130);
       playBtn.onclick = function() {{
         playing = !playing;
         playBtn.textContent = playing ? 'Pause Motion' : 'Play Motion';
