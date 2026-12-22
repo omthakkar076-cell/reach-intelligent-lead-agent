@@ -1148,15 +1148,6 @@ export function SocialAiPage({ onNavigateSettings }: { onNavigateSettings?: () =
     });
   }, [calOffsetWeeks, todayIso]);
 
-  if (loading && !state) {
-    return (
-      <div className="flex items-center justify-center rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-12 text-xs text-zinc-500">
-        <Loader2 className="mr-2 h-4 w-4 animate-spin text-indigo-400" /> Loading Social AI Studio...
-      </div>
-    );
-  }
-
-  const brandInitials = (goals?.brand_name || "R").slice(0, 2).toUpperCase();
   const resolvedLogoUrl = goals?.brand_logo_url
     ? goals.brand_logo_url.startsWith("/api/") && getApiBaseUrl()
       ? `${getApiBaseUrl().replace(/\/+$/, "")}${goals.brand_logo_url}`
@@ -1225,6 +1216,16 @@ export function SocialAiPage({ onNavigateSettings }: { onNavigateSettings?: () =
       cancelled = true;
     };
   }, [activeDraft?.id, goalsForRender?.brand_name, goalsForRender?.brand_logo_url]);
+
+  if (loading && !state) {
+    return (
+      <div className="flex items-center justify-center rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-12 text-xs text-zinc-500">
+        <Loader2 className="mr-2 h-4 w-4 animate-spin text-indigo-400" /> Loading Social AI Studio...
+      </div>
+    );
+  }
+
+  const brandInitials = (goals?.brand_name || "R").slice(0, 2).toUpperCase();
   const latestBrief: DailySocialBrief | null = state?.daily_briefs?.[0] || null;
   const followerPct = goals?.monthly_followers_goal
     ? Math.min(100, Math.round((goals.current_followers / goals.monthly_followers_goal) * 100))
