@@ -27,6 +27,10 @@ import type {
   SavedLeadReport,
   ScrapedLead,
   SignupOtpRequestResponse,
+  SeoAiState,
+  SeoBlogDraft,
+  SeoChatMessage,
+  SeoWindow,
   SocialAiState,
   SocialBrand,
   SocialCompetitorAd,
@@ -1551,5 +1555,108 @@ export const api = {
     request<{ limits: TaskControlLimits; ai?: AppSettings["ai"] }>("/api/admin/controls", {
       method: "PUT",
       body: JSON.stringify(payload),
+    }),
+
+  // ==================== SEO AI APIs (Per-User Isolated) ====================
+  getSeoAiState: (siteId?: string) =>
+    request<SeoAiState>(siteId ? `/api/seo-ai/state?site_id=${encodeURIComponent(siteId)}` : "/api/seo-ai/state"),
+
+  updateSeoSettings: (payload: {
+    site_id?: string;
+    create_new?: boolean;
+    domain?: string;
+    site_url?: string;
+    brand_name?: string;
+    niche?: string;
+    country?: string;
+    products?: string[];
+    writing_memory?: string;
+    gsc_property?: string;
+    ga4_property_id?: string;
+    pagespeed_api_key?: string;
+    lightspeed_api_key?: string;
+    lightspeed_endpoint?: string;
+    google_access_token?: string;
+    max_crawl_pages?: number;
+    auto_agent_enabled?: boolean;
+  }) =>
+    request<SeoAiState>("/api/seo-ai/settings", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+
+  verifySeoSiteCode: (siteId?: string) =>
+    request<{ verified: boolean; detail: string; state: SeoAiState }>("/api/seo-ai/verify-code", {
+      method: "POST",
+      body: JSON.stringify({ site_id: siteId }),
+    }),
+
+  getGoogleSeoOAuthStartUrl: (siteId?: string) => {
+    const qs = new URLSearchParams();
+    if (siteId) qs.set("site_id", siteId);
+    return apiUrl(`/api/seo-ai/google/oauth/start?${qs.toString()}`);
+  },
+
+  syncGoogleSeo: (siteId?: string, window: SeoWindow = "28d") =>
+    request<{ messages?: string[]; state: SeoAiState }>("/api/seo-ai/google/sync", {
+      method: "POST",
+      body: JSON.stringify({ site_id: siteId, window }),
+    }),
+
+  runSeoAudit: (siteId?: string, url?: string) =>
+    request<{ state: SeoAiState }>("/api/seo-ai/audit", {
+      method: "POST",
+      body: JSON.stringify({ site_id: siteId, url }),
+    }),
+
+  actOnSeoPageFix: (siteId: string | undefined, pageId: string, fixId: string, action: "done" | "dismiss") =>
+    request<SeoAiState>("/api/seo-ai/pages/fix", {
+      method: "POST",
+      body: JSON.stringify({ site_id: siteId, page_id: pageId, fix_id: fixId, action }),
+    }),
+
+  generateSeoBlog: (payload: {
+    site_id?: string;
+    topic?: string;
+    target_keyword?: string;
+    product?: string;
+    revision_notes?: string;
+    existing_blog_id?: string;
+  }) =>
+    request<{ blog: SeoBlogDraft; state: SeoAiState }>("/api/seo-ai/blogs/generate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  actOnSeoBlog: (payload: {
+    site_id?: string;
+    blog_id: string;
+    action: "approve" | "publish" | "reject" | "save";
+    edited_title?: string;
+    edited_markdown?: string;
+    edited_meta_title?: string;
+    edited_meta_description?: string;
+  }) =>
+    request<{ blog: SeoBlogDraft; state: SeoAiState }>("/api/seo-ai/blogs/action", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  addSeoKeyword: (siteId: string | undefined, keyword: string, product?: string) =>
+    request<SeoAiState>("/api/seo-ai/keywords", {
+      method: "POST",
+      body: JSON.stringify({ site_id: siteId, keyword, product }),
+    }),
+
+  scanSeoRivals: (siteId?: string, addDomains?: string[]) =>
+    request<SeoAiState>("/api/seo-ai/rivals/scan", {
+      method: "POST",
+      body: JSON.stringify({ site_id: siteId, add_domains: addDomains || [] }),
+    }),
+
+  askSeoAgent: (siteId: string | undefined, message: string) =>
+    request<{ reply: SeoChatMessage; state: SeoAiState }>("/api/seo-ai/chat", {
+      method: "POST",
+      body: JSON.stringify({ site_id: siteId, message }),
     }),
 };

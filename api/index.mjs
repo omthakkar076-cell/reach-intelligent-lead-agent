@@ -7,6 +7,16 @@ import crypto from "node:crypto";
 import { del as blobDel, get as blobGet, list as blobList, put as blobPut } from "@vercel/blob";
 import { handleUpload } from "@vercel/blob/client";
 import nodemailer from "nodemailer";
+import {
+  buildSeoPublicState,
+  ensureSeoDoc,
+  generateBlogInDoc,
+  normalizeDomain,
+  runAuditInDoc,
+  syncGoogleSeoInDoc,
+  updateSeoSettingsDoc,
+  verifySiteCodeInDoc,
+} from "./_seo-engine.mjs";
 
 const EXA_MCP_URL = "https://mcp.exa.ai/mcp";
 const UA = "ReachIntelligence/1.0 (+https://vercel.com)";
@@ -2189,6 +2199,26 @@ async function loadCloudUserWorkspace(env, userId) {
   return await cloudReadAdminDoc(env, `reach-data/${userId}/workspace.json`, null);
 }
 
+const _memSeoDocs = new Map();
+async function loadCloudSeoDoc(authEnv, actingUser) {
+  const uid = actingUser?.id || "anon";
+  if (authEnv?.storageConfigured) {
+    const raw = await cloudReadAdminDoc(authEnv, `reach-data/${uid}/seo-workspace.json`, null);
+    return ensureSeoDoc(raw ? { seo: raw } : null, actingUser);
+  }
+  return ensureSeoDoc(_memSeoDocs.has(uid) ? { seo: _memSeoDocs.get(uid) } : null, actingUser);
+}
+
+async function saveCloudSeoDoc(authEnv, actingUser, doc) {
+  const uid = actingUser?.id || "anon";
+  doc.updated_at = nowIso();
+  if (authEnv?.storageConfigured) {
+    await cloudWriteAdminDoc(authEnv, `reach-data/${uid}/seo-workspace.json`, doc);
+  } else {
+    _memSeoDocs.set(uid, doc);
+  }
+}
+
 async function saveCloudUserWorkspace(env, userId, payload) {
   if (!userId || !env.storageConfigured) return;
   const safeDoc = {
@@ -2772,6 +2802,15 @@ export async function GET(request) {
     return json(await getCloudUserUsage(authEnv, actingUser.id, isOwner, ownerControls.limits));
   }
 
+  if (path === "/api/seo-ai/settings") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    const body = await request.json().catch(() => ({}));
+    const seoDoc = await loadCloudSeoDoc(authEnv, actingUser);
+    const activeId = updateSeoSettingsDoc(seoDoc, body);
+    await saveCloudSeoDoc(authEnv, actingUser, seoDoc);
+    return json(buildSeoPublicState(seoDoc, activeId));
+  }
+
   if (path === "/api/workspace/state") {
     if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
     const ws = await loadCloudUserWorkspace(authEnv, actingUser.id);
@@ -3308,6 +3347,106 @@ export async function GET(request) {
         "pinned-comment",
       ],
     });
+  }
+
+  if (path === "/api/seo-ai/state") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    const siteId = url.searchParams.get("site_id") || undefined;
+    const seoDoc = await loadCloudSeoDoc(authEnv, actingUser);
+    return json(buildSeoPublicState(seoDoc, siteId));
+  }
+
+  if (path === "/api/seo-ai/google/oauth/start") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    const clientId = String(process.env.GOOGLE_OAUTH_CLIENT_ID || "").trim();
+    const clientSecret = String(process.env.GOOGLE_OAUTH_CLIENT_SECRET || "").trim();
+    if (!clientId || !clientSecret) {
+      return json(
+        {
+          detail: "Server Google OAuth (GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET) is not configured yet. You can paste a Google OAuth Access Token directly in SEO Settings.",
+          code: "GOOGLE_OAUTH_NOT_CONFIGURED",
+        },
+        400
+      );
+    }
+    const siteId = String(url.searchParams.get("site_id") || "");
+    const proto = request.headers.get("x-forwarded-proto") || (url.protocol === "https:" ? "https" : "http");
+    const redirectUri = `${proto}://${url.host}/api/seo-ai/google/oauth/callback`;
+    const nonce = crypto.randomBytes(16).toString("hex");
+    const payload = { nonce, uid: actingUser.id, siteId, exp: Date.now() + 600000 };
+    const rawState = b64UrlEncode(Buffer.from(JSON.stringify(payload), "utf-8"));
+    const sig = crypto.createHmac("sha256", clientSecret).update(rawState).digest("hex");
+    const gUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+    gUrl.searchParams.set("client_id", clientId);
+    gUrl.searchParams.set("redirect_uri", redirectUri);
+    gUrl.searchParams.set("response_type", "code");
+    gUrl.searchParams.set("access_type", "offline");
+    gUrl.searchParams.set("prompt", "consent");
+    gUrl.searchParams.set(
+      "scope",
+      "https://www.googleapis.com/auth/webmasters.readonly https://www.googleapis.com/auth/analytics.readonly"
+    );
+    gUrl.searchParams.set("state", `${rawState}.${sig}`);
+    const stateCookie = serializeCookie("reach_g_seo_state", nonce, {
+      maxAge: 600,
+      path: "/api/seo-ai/google",
+      httpOnly: true,
+      secure: proto === "https",
+      sameSite: "Lax",
+    });
+    return new Response(null, {
+      status: 302,
+      headers: { Location: gUrl.toString(), "Set-Cookie": stateCookie, "Cache-Control": "no-store" },
+    });
+  }
+
+  if (path === "/api/seo-ai/google/oauth/callback") {
+    const clientId = String(process.env.GOOGLE_OAUTH_CLIENT_ID || "").trim();
+    const clientSecret = String(process.env.GOOGLE_OAUTH_CLIENT_SECRET || "").trim();
+    const stateParam = String(url.searchParams.get("state") || "");
+    const code = String(url.searchParams.get("code") || "");
+    const cookieNonce = cookies.reach_g_seo_state || "";
+    const clearCookie = serializeCookie("reach_g_seo_state", "", { maxAge: 0, path: "/api/seo-ai/google", httpOnly: true, sameSite: "Lax" });
+    try {
+      const [rawState, sig] = stateParam.split(".");
+      const expectedSig = crypto.createHmac("sha256", clientSecret).update(rawState || "").digest("hex");
+      if (!rawState || !sig || sig !== expectedSig) throw new Error("Invalid OAuth state");
+      const st = JSON.parse(Buffer.from(rawState.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf-8"));
+      if (!cookieNonce || cookieNonce !== st.nonce || Date.now() > Number(st.exp || 0)) throw new Error("Expired OAuth state");
+      const proto = request.headers.get("x-forwarded-proto") || (url.protocol === "https:" ? "https" : "http");
+      const redirectUri = `${proto}://${url.host}/api/seo-ai/google/oauth/callback`;
+      const tokRes = await fetch("https://oauth2.googleapis.com/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          code,
+          client_id: clientId,
+          client_secret: clientSecret,
+          redirect_uri: redirectUri,
+          grant_type: "authorization_code",
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!tokRes.ok) throw new Error(`Google token HTTP ${tokRes.status}`);
+      const tokJson = await tokRes.json();
+      const targetUser = actingUser || { id: st.uid };
+      const seoDoc = await loadCloudSeoDoc(authEnv, targetUser);
+      updateSeoSettingsDoc(seoDoc, {
+        site_id: st.siteId,
+        google_access_token: tokJson.access_token || "",
+        google_refresh_token: tokJson.refresh_token || "",
+      });
+      await saveCloudSeoDoc(authEnv, targetUser, seoDoc);
+      return new Response(null, {
+        status: 302,
+        headers: { Location: "/?tab=seo-ai&google_oauth=connected", "Set-Cookie": clearCookie, "Cache-Control": "no-store" },
+      });
+    } catch (e) {
+      return new Response(null, {
+        status: 302,
+        headers: { Location: `/?tab=seo-ai&google_oauth=error&msg=${encodeURIComponent(String(e?.message || e))}`, "Set-Cookie": clearCookie, "Cache-Control": "no-store" },
+      });
+    }
   }
 
   return json({ detail: "Not found" }, 404);
@@ -5410,6 +5549,215 @@ export async function POST(request) {
     });
   }
 
+  if (path === "/api/seo-ai/verify-code") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    const seoDoc = await loadCloudSeoDoc(authEnv, actingUser);
+    try {
+      const out = await verifySiteCodeInDoc(seoDoc, body.site_id, isSafePublicHttpUrl);
+      await saveCloudSeoDoc(authEnv, actingUser, seoDoc);
+      return json({ ...out, state: buildSeoPublicState(seoDoc, body.site_id) });
+    } catch (e) {
+      return json({ detail: String(e?.message || e) }, 400);
+    }
+  }
+
+  if (path === "/api/seo-ai/google/sync") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    const seoDoc = await loadCloudSeoDoc(authEnv, actingUser);
+    const messages = await syncGoogleSeoInDoc(seoDoc, body.site_id, String(body.window || "28d"), isSafePublicHttpUrl);
+    await saveCloudSeoDoc(authEnv, actingUser, seoDoc);
+    return json({ messages, state: buildSeoPublicState(seoDoc, body.site_id) });
+  }
+
+  if (path === "/api/seo-ai/audit") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    const limErr = await checkAndConsumeCloudTaskLimit(authEnv, actingUser, "research", ownerControls.limits);
+    if (limErr) return json({ detail: limErr.detail, code: limErr.code }, limErr.status);
+    const seoDoc = await loadCloudSeoDoc(authEnv, actingUser);
+    try {
+      await runAuditInDoc(seoDoc, { siteId: body.site_id, customUrl: body.url, cfg, generateAiText, isSafePublicHttpUrl });
+      await saveCloudSeoDoc(authEnv, actingUser, seoDoc);
+      return json({ state: buildSeoPublicState(seoDoc, body.site_id) });
+    } catch (e) {
+      return json({ detail: String(e?.message || e) }, 400);
+    }
+  }
+
+  if (path === "/api/seo-ai/pages/fix") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    const seoDoc = await loadCloudSeoDoc(authEnv, actingUser);
+    const curState = buildSeoPublicState(seoDoc, body.site_id);
+    const targetData = seoDoc.site_data?.[curState.site.id];
+    const pg = (targetData?.pages || []).find((p) => p.id === body.page_id);
+    if (pg) {
+      for (const fx of pg.ready_fixes || []) {
+        if (fx.id === body.fix_id) fx.status = body.action === "dismiss" ? "dismissed" : "applied";
+      }
+      targetData.agent_logs.unshift({
+        id: `log_${crypto.randomBytes(4).toString("hex")}`,
+        action: `Page fix marked ${body.action || "applied"}`,
+        detail: `Updated fix on ${pg.path}`,
+        status: "done",
+        time_label: new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }),
+        created_at: nowIso(),
+      });
+    }
+    await saveCloudSeoDoc(authEnv, actingUser, seoDoc);
+    return json(buildSeoPublicState(seoDoc, body.site_id));
+  }
+
+  if (path === "/api/seo-ai/blogs/generate") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    const limErr = await checkAndConsumeCloudTaskLimit(authEnv, actingUser, "social_ai", ownerControls.limits);
+    if (limErr) return json({ detail: limErr.detail, code: limErr.code }, limErr.status);
+    const seoDoc = await loadCloudSeoDoc(authEnv, actingUser);
+    const blog = await generateBlogInDoc(seoDoc, body, cfg, generateAiText);
+    await saveCloudSeoDoc(authEnv, actingUser, seoDoc);
+    return json({ blog, state: buildSeoPublicState(seoDoc, body.site_id) });
+  }
+
+  if (path === "/api/seo-ai/blogs/action") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    const seoDoc = await loadCloudSeoDoc(authEnv, actingUser);
+    const curState = buildSeoPublicState(seoDoc, body.site_id);
+    const targetData = seoDoc.site_data?.[curState.site.id];
+    const target = (targetData?.blogs || []).find((b) => b.id === body.blog_id);
+    if (!target) return json({ detail: "Blog draft not found." }, 404);
+    if (body.edited_title !== undefined) target.title = String(body.edited_title);
+    if (body.edited_markdown !== undefined) {
+      target.article_markdown = String(body.edited_markdown);
+      target.word_count = target.article_markdown.split(/\s+/).filter(Boolean).length;
+    }
+    if (body.edited_meta_title !== undefined) target.meta_title = String(body.edited_meta_title);
+    if (body.edited_meta_description !== undefined) target.meta_description = String(body.edited_meta_description);
+    if (body.action === "approve") target.status = "approved";
+    else if (body.action === "publish") target.status = "published";
+    else if (body.action === "reject") target.status = "rejected";
+    target.updated_at = nowIso();
+    targetData.agent_logs.unshift({
+      id: `log_${crypto.randomBytes(4).toString("hex")}`,
+      action: `Blog ${target.status.replace("_", " ")}: ${target.title.slice(0, 44)}`,
+      detail: `Action '${body.action}' recorded.`,
+      status: "done",
+      time_label: new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }),
+      created_at: nowIso(),
+    });
+    await saveCloudSeoDoc(authEnv, actingUser, seoDoc);
+    return json({ blog: target, state: buildSeoPublicState(seoDoc, body.site_id) });
+  }
+
+  if (path === "/api/seo-ai/keywords") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    const kw = String(body.keyword || "").trim();
+    if (!kw) return json({ detail: "Keyword is required." }, 400);
+    const seoDoc = await loadCloudSeoDoc(authEnv, actingUser);
+    const curState = buildSeoPublicState(seoDoc, body.site_id);
+    const targetData = seoDoc.site_data?.[curState.site.id];
+    const kws = (targetData.keywords = targetData.keywords || []);
+    if (!kws.some((k) => k.keyword.toLowerCase() === kw.toLowerCase())) {
+      kws.unshift({
+        id: `kw_${crypto.createHash("md5").update(kw).digest("hex").slice(0, 8)}`,
+        keyword: kw,
+        product: body.product || (curState.site.products || ["Core"])[0],
+        position: null,
+        clicks: 0,
+        impressions: 0,
+        ctr: null,
+        searches: null,
+        difficulty: null,
+        top_rival: "-",
+        target: "Top 10",
+        bucket: "beyond30",
+        sub_group: /^(how|what|why|when|best)\b/i.test(kw) ? "questions" : "tracked",
+        has_ai_answer: false,
+        source: "manual",
+      });
+    }
+    await saveCloudSeoDoc(authEnv, actingUser, seoDoc);
+    return json(buildSeoPublicState(seoDoc, body.site_id));
+  }
+
+  if (path === "/api/seo-ai/rivals/scan") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    const seoDoc = await loadCloudSeoDoc(authEnv, actingUser);
+    const curState = buildSeoPublicState(seoDoc, body.site_id);
+    const targetData = seoDoc.site_data?.[curState.site.id];
+    const rivals = (targetData.rivals = targetData.rivals || []);
+    for (const rawD of Array.isArray(body.add_domains) ? body.add_domains : []) {
+      const dom = normalizeDomain(rawD);
+      if (dom && !rivals.some((r) => r.domain === dom)) {
+        rivals.push({ id: `riv_${crypto.randomBytes(4).toString("hex")}`, domain: dom, name: dom.split(".")[0], share_of_voice_pct: 0, created_at: nowIso() });
+      }
+    }
+    if (!rivals.length) {
+      const hits = await exaSearch(`${curState.site.niche} software platforms alternatives`, 5).catch(() => []);
+      for (const h of hits) {
+        const dom = normalizeDomain(h.url || "");
+        if (dom && dom !== curState.site.domain && !rivals.some((r) => r.domain === dom)) {
+          rivals.push({ id: `riv_${crypto.randomBytes(4).toString("hex")}`, domain: dom, name: dom.split(".")[0], share_of_voice_pct: 0, created_at: nowIso() });
+        }
+      }
+    }
+    const moves = [];
+    const todayLbl = new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short" });
+    for (let i = 0; i < Math.min(8, rivals.length); i++) {
+      const riv = rivals[i];
+      let hits = await exaSearch(`site:${riv.domain} ${curState.site.niche}`, 3).catch(() => []);
+      if (!hits.length) hits = await duckDuckGoSearch(`site:${riv.domain}`, 2).catch(() => []);
+      hits.slice(0, 2).forEach((h, pos) => {
+        moves.push({
+          id: `rm_${crypto.randomBytes(4).toString("hex")}`,
+          rival_domain: riv.domain,
+          keyword: String(h.title || curState.site.niche).slice(0, 65),
+          title: String(h.title || riv.domain).slice(0, 120),
+          url: h.url || `https://${riv.domain}`,
+          their_position: i + pos + 1,
+          day_label: todayLbl,
+        });
+      });
+      riv.share_of_voice_pct = Math.max(5, Math.min(65, hits.length * 18));
+    }
+    if (moves.length) targetData.rival_moves = moves.slice(0, 30);
+    targetData.agent_logs.unshift({
+      id: `log_${crypto.randomBytes(4).toString("hex")}`,
+      action: `Scanned ${rivals.length} rivals across live SERPs`,
+      detail: `Found ${moves.length} rival pages & topics.`,
+      status: "done",
+      time_label: new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }),
+      created_at: nowIso(),
+    });
+    await saveCloudSeoDoc(authEnv, actingUser, seoDoc);
+    return json(buildSeoPublicState(seoDoc, body.site_id));
+  }
+
+  if (path === "/api/seo-ai/chat") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    const msg = String(body.message || "").trim();
+    if (!msg) return json({ detail: "Message is required." }, 400);
+    const seoDoc = await loadCloudSeoDoc(authEnv, actingUser);
+    const st = buildSeoPublicState(seoDoc, body.site_id);
+    const targetData = seoDoc.site_data?.[st.site.id];
+    const history = (targetData.chat_history = targetData.chat_history || []);
+    history.push({ id: `m_${crypto.randomBytes(4).toString("hex")}`, role: "user", text: msg, created_at: nowIso() });
+    const ctx =
+      `WEBSITE: ${st.site.domain} | HEALTH: ${st.site_health.health_score}% (${st.site_health.healthy_pages}/${st.site_health.total_pages}) | ` +
+      `GEO: ${st.geo_report.overall_score}/100 | TOP ISSUES: ${JSON.stringify(st.site_health.problems_by_type.slice(0, 5))} | ` +
+      `KEYWORDS: ${st.keywords.slice(0, 8).map((k) => k.keyword).join(", ")} | WAITING BLOGS: ${st.blogs.filter((b) => b.status === "waiting_approval").length}`;
+    const ai = await generateAiText(
+      cfg,
+      `${ctx}\n\nUSER QUESTION: ${msg}`,
+      "You are the real-time SEO AI Agent inside Reach Intelligence trained on claude-seo & seo-aeo-geo-audit. Be concrete and never invent traffic/volume numbers."
+    );
+    const replyText =
+      ai.text ||
+      `For **${st.site.domain}**: Health score is **${st.site_health.health_score}%**, GEO Readiness is **${st.geo_report.overall_score}/100**, and **${st.blogs.filter((b) => b.status === "waiting_approval").length}** blog draft(s) await your approval.`;
+    const botMsg = { id: `m_${crypto.randomBytes(4).toString("hex")}`, role: "assistant", text: replyText, created_at: nowIso() };
+    history.push(botMsg);
+    targetData.chat_history = history.slice(-30);
+    await saveCloudSeoDoc(authEnv, actingUser, seoDoc);
+    return json({ reply: botMsg, state: buildSeoPublicState(seoDoc, body.site_id) });
+  }
+
   return json({ detail: "Not found" }, 404);
 }
 
@@ -5419,6 +5767,15 @@ export async function PUT(request) {
   const cookies = parseCookies(request);
   const actingUser = await verifyClientSessionFromCookies(authEnv, cookies);
   const isOwner = Boolean(actingUser?.is_owner);
+
+  if (path === "/api/seo-ai/settings") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    const body = await request.json().catch(() => ({}));
+    const seoDoc = await loadCloudSeoDoc(authEnv, actingUser);
+    const activeId = updateSeoSettingsDoc(seoDoc, body);
+    await saveCloudSeoDoc(authEnv, actingUser, seoDoc);
+    return json(buildSeoPublicState(seoDoc, activeId));
+  }
 
   if (path === "/api/workspace/state") {
     if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);

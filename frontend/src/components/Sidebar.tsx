@@ -8,6 +8,7 @@ import {
   LayoutDashboard,
   Plug,
   Radar,
+  Search,
   Settings,
   Sparkles,
   Target,
@@ -19,6 +20,7 @@ const PRIMARY_ITEMS: Array<{ id: NavSection; label: string; icon: React.Componen
   { id: "overview", label: "Overview", icon: LayoutDashboard },
   { id: "lead-scraper", label: "Lead Scraper", icon: Target },
   { id: "social-ai", label: "Social AI", icon: TrendingUp },
+  { id: "seo-ai", label: "SEO AI", icon: Search },
   { id: "competitor-research", label: "Competitor Research", icon: Radar },
 ];
 

@@ -84,6 +84,19 @@ from .outreach import (
 from .reach_runner import ALLOWED_CHANNELS, build_channel_command, run_agent_reach
 from .research_engine import execute_research_task, subscribe_task, unsubscribe_task
 from .creative_renderer import render_carousel_deck_html, render_motion_video_html, render_single_image_html
+from .seo_ai import (
+    act_on_page_fix,
+    act_on_seo_blog,
+    add_seo_keyword,
+    ask_seo_agent,
+    generate_seo_blog_draft,
+    get_seo_ai_state,
+    run_realtime_seo_audit,
+    scan_seo_rivals,
+    sync_google_seo_data,
+    upsert_seo_site_settings,
+    verify_site_code,
+)
 from .social_ai import (
     analyze_brand_strategy,
     analyze_social_accounts,
@@ -1765,6 +1778,100 @@ async def instagram_data_deletion_post_route(request: Request) -> dict[str, str]
         return handle_data_deletion_signed_request(sr, request=request)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+# -------------------- SEO AI Workspace Routes (Per-User Isolated) --------------------
+
+
+@app.get("/api/seo-ai/state")
+async def get_seo_ai_state_route(site_id: str | None = Query(default=None)) -> dict[str, Any]:
+    return get_seo_ai_state(site_id)
+
+
+@app.put("/api/seo-ai/settings")
+async def update_seo_settings_route(payload: dict[str, Any]) -> dict[str, Any]:
+    return upsert_seo_site_settings(payload)
+
+
+@app.post("/api/seo-ai/verify-code")
+async def verify_seo_code_route(payload: dict[str, Any]) -> dict[str, Any]:
+    try:
+        return await verify_site_code(payload.get("site_id"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/seo-ai/google/sync")
+async def sync_google_seo_route(payload: dict[str, Any]) -> dict[str, Any]:
+    return await sync_google_seo_data(payload.get("site_id"), str(payload.get("window") or "28d"))
+
+
+@app.post("/api/seo-ai/audit")
+async def run_seo_audit_route(payload: dict[str, Any]) -> dict[str, Any]:
+    try:
+        return await run_realtime_seo_audit(payload.get("site_id"), payload.get("url"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/seo-ai/pages/fix")
+async def act_seo_page_fix_route(payload: dict[str, Any]) -> dict[str, Any]:
+    return act_on_page_fix(
+        payload.get("site_id"),
+        str(payload.get("page_id") or ""),
+        str(payload.get("fix_id") or ""),
+        str(payload.get("action") or "done"),
+    )
+
+
+@app.post("/api/seo-ai/blogs/generate")
+async def generate_seo_blog_route(payload: dict[str, Any]) -> dict[str, Any]:
+    return await generate_seo_blog_draft(
+        site_id=payload.get("site_id"),
+        topic=str(payload.get("topic") or ""),
+        target_keyword=str(payload.get("target_keyword") or ""),
+        product=str(payload.get("product") or ""),
+        revision_notes=str(payload.get("revision_notes") or ""),
+        existing_blog_id=str(payload.get("existing_blog_id") or ""),
+    )
+
+
+@app.post("/api/seo-ai/blogs/action")
+async def act_seo_blog_route(payload: dict[str, Any]) -> dict[str, Any]:
+    try:
+        return act_on_seo_blog(
+            site_id=payload.get("site_id"),
+            blog_id=str(payload.get("blog_id") or ""),
+            action=str(payload.get("action") or "approve"),
+            edited_title=payload.get("edited_title"),
+            edited_markdown=payload.get("edited_markdown"),
+            edited_meta_title=payload.get("edited_meta_title"),
+            edited_meta_description=payload.get("edited_meta_description"),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/seo-ai/keywords")
+async def add_seo_keyword_route(payload: dict[str, Any]) -> dict[str, Any]:
+    try:
+        return add_seo_keyword(payload.get("site_id"), str(payload.get("keyword") or ""), str(payload.get("product") or ""))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/seo-ai/rivals/scan")
+async def scan_seo_rivals_route(payload: dict[str, Any]) -> dict[str, Any]:
+    add_doms = payload.get("add_domains") if isinstance(payload.get("add_domains"), list) else []
+    return await scan_seo_rivals(payload.get("site_id"), [str(x) for x in add_doms])
+
+
+@app.post("/api/seo-ai/chat")
+async def chat_seo_agent_route(payload: dict[str, Any]) -> dict[str, Any]:
+    msg = str(payload.get("message") or "").strip()
+    if not msg:
+        raise HTTPException(status_code=400, detail="Message is required.")
+    return await ask_seo_agent(payload.get("site_id"), msg)
 
 
 # Serve built Vite SPA when present

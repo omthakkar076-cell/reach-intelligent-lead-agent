@@ -2,6 +2,7 @@ export type NavSection =
   | "overview"
   | "lead-scraper"
   | "social-ai"
+  | "seo-ai"
   | "competitor-research"
   | "history"
   | "reports"
@@ -750,4 +751,298 @@ export interface SignupOtpRequestResponse {
   mobile_sent_via?: string;
   expires_in_seconds: number;
   message: string;
+}
+
+// ==================== SEO AI Studio Types ====================
+
+export type SeoWindow = "28d" | "3m" | "6m";
+
+export interface SeoVerificationSnippet {
+  site_key_masked: string;
+  verification_code: string;
+  meta_tag: string;
+  script_snippet: string;
+  verified: boolean;
+  last_checked_at?: string | null;
+  last_check_detail?: string | null;
+}
+
+export interface SeoSiteConfig {
+  id: string;
+  domain: string;
+  site_url: string;
+  brand_name: string;
+  products: string[];
+  niche: string;
+  country: string;
+  writing_memory: string;
+  verification: SeoVerificationSnippet;
+  gsc_connected: boolean;
+  gsc_property: string;
+  ga4_connected: boolean;
+  ga4_property_id: string;
+  google_oauth_connected: boolean;
+  google_oauth_available?: boolean;
+  pagespeed_configured: boolean;
+  pagespeed_key_masked?: string;
+  lightspeed_configured: boolean;
+  lightspeed_key_masked?: string;
+  lightspeed_endpoint?: string;
+  max_crawl_pages: number;
+  auto_agent_enabled: boolean;
+  schedule_time_label: string;
+  last_audit_at?: string | null;
+  last_google_sync_at?: string | null;
+  created_at: string;
+}
+
+export interface SeoDailyPoint {
+  date: string;
+  label: string;
+  clicks: number;
+  prev_clicks: number;
+  impressions: number;
+  prev_impressions: number;
+  visits: number;
+  prev_visits: number;
+  ai_views: number;
+  prev_ai_views: number;
+}
+
+export interface SeoInsightItem {
+  id: string;
+  badge: string;
+  title: string;
+  summary: string;
+  likely_reason: string;
+  what_to_do: string;
+  affected_url?: string;
+  severity: "high" | "medium" | "low";
+}
+
+export interface SeoKeywordItem {
+  id: string;
+  keyword: string;
+  product: string;
+  position: number | null;
+  clicks: number;
+  impressions: number;
+  ctr: number | null;
+  searches: number | null;
+  difficulty: number | null;
+  top_rival: string;
+  target: string;
+  bucket: "top3" | "4to10" | "11to30" | "beyond30";
+  sub_group: "close_p1" | "rising" | "questions" | "tracked";
+  has_ai_answer?: boolean;
+  source: "gsc" | "crawl_discovery" | "manual";
+}
+
+export interface SeoPageReadyFix {
+  id: string;
+  field: "title" | "meta_description" | "h1" | "intro" | "schema" | "internal_links" | string;
+  current_value: string;
+  suggested_value: string;
+  reason: string;
+  status: "ready" | "applied" | "dismissed";
+}
+
+export interface SeoPageItem {
+  id: string;
+  url: string;
+  path: string;
+  status_code: number;
+  indexed_status: "Indexed" | "Indexable" | "Not indexed" | "Not checked" | string;
+  index_reason?: string;
+  title: string;
+  title_len: number;
+  meta_description: string;
+  desc_len: number;
+  h1: string;
+  h1_count: number;
+  word_count: number;
+  canonical: string;
+  schemas: string[];
+  internal_links_in: number;
+  internal_links_out: number;
+  clicks: number;
+  views: number;
+  position: number | null;
+  lcp_ms: number | null;
+  cls: number | null;
+  psi_score: number | null;
+  is_slow: boolean;
+  problems: Array<{
+    code: string;
+    severity: "high" | "medium" | "low";
+    title: string;
+    detail: string;
+  }>;
+  ready_fixes: SeoPageReadyFix[];
+}
+
+export interface SeoProblemBucket {
+  code: string;
+  severity: "high" | "medium" | "low";
+  label: string;
+  count: number;
+}
+
+export interface SeoGeoReport {
+  overall_score: number;
+  basis: "none" | "thin" | "partial" | "broad";
+  pillars: {
+    citability: number;
+    structural_readability: number;
+    entity_clarity: number;
+    eeat_signals: number;
+    ai_crawler_access: number;
+  };
+  ai_crawlers: Array<{
+    crawler: string;
+    vendor: string;
+    purpose: string;
+    status: "Allowed" | "Blocked" | "Unspecified";
+  }>;
+  ai_queries: Array<{
+    query: string;
+    intent: string;
+    target_page: string;
+    readiness: "Strong" | "Needs AEO Block" | "Missing Page";
+  }>;
+  cited_domains: Array<{ domain: string; citations: number }>;
+  llms_txt_present: boolean;
+}
+
+export interface SeoSiteHealthReport {
+  health_score: number;
+  healthy_pages: number;
+  total_pages: number;
+  indexed_count: number;
+  not_indexed_count: number;
+  index_breakdown: Array<{ label: string; count: number }>;
+  robots_found: boolean;
+  sitemap_found: boolean;
+  sitemap_urls_count: number;
+  pagespeed_mobile_score: number | null;
+  pagespeed_desktop_score: number | null;
+  cwv: {
+    lcp_ms: number | null;
+    inp_ms: number | null;
+    cls: number | null;
+    ttfb_ms: number | null;
+  };
+  problems_by_type: SeoProblemBucket[];
+  fix_first: Array<{ page_url: string; path: string; problem: string; severity: "high" | "medium" | "low" }>;
+}
+
+export interface SeoBlogDraft {
+  id: string;
+  title: string;
+  topic: string;
+  target_keyword: string;
+  product: string;
+  slug: string;
+  status: "waiting_approval" | "approved" | "published" | "rejected";
+  meta_title: string;
+  meta_description: string;
+  article_markdown: string;
+  article_html: string;
+  schema_jsonld: string;
+  word_count: number;
+  geo_score: number;
+  ai_provider: string;
+  saved_label: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SeoContentPlanTask {
+  id: string;
+  title: string;
+  task_type: "Blog" | "Change a page" | "New page" | string;
+  target_keyword: string;
+  target_url?: string;
+  product: string;
+  due_label: string;
+  status: "not_started" | "in_progress" | "done" | "skipped";
+  skip_reason?: string;
+}
+
+export interface SeoRivalItem {
+  id: string;
+  domain: string;
+  name: string;
+  share_of_voice_pct: number;
+  created_at: string;
+}
+
+export interface SeoRivalMove {
+  id: string;
+  rival_domain: string;
+  keyword: string;
+  title: string;
+  url: string;
+  their_position: number | null;
+  day_label: string;
+}
+
+export interface SeoAgentLog {
+  id: string;
+  action: string;
+  detail: string;
+  cost_label?: string;
+  status: "done" | "pending" | "error";
+  time_label: string;
+  created_at: string;
+}
+
+export interface SeoChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  created_at: string;
+}
+
+export interface SeoAiState {
+  runtime?: "local" | "vercel-cloud";
+  site: SeoSiteConfig;
+  sites: SeoSiteConfig[];
+  metrics: {
+    clicks: number;
+    clicks_delta_pct: number;
+    impressions: number;
+    impressions_delta_pct: number;
+    search_visits: number;
+    search_visits_delta_pct: number;
+    ai_answer_views: number;
+    ai_answer_views_delta_pct: number;
+    ai_answer_clicks: number;
+    visits_from_ai_tools: number;
+    website_leads: number;
+    demo_clicks_from_search: number;
+    gsc_synced: boolean;
+    ga4_synced: boolean;
+    pagespeed_synced: boolean;
+  };
+  daily_series: SeoDailyPoint[];
+  insights: SeoInsightItem[];
+  keywords: SeoKeywordItem[];
+  pages: SeoPageItem[];
+  site_health: SeoSiteHealthReport;
+  geo_report: SeoGeoReport;
+  blogs: SeoBlogDraft[];
+  content_plan: SeoContentPlanTask[];
+  rivals: SeoRivalItem[];
+  rival_moves: SeoRivalMove[];
+  agent_logs: SeoAgentLog[];
+  chat_history: SeoChatMessage[];
+  weekly_note: {
+    highlights: string[];
+    focus: string;
+    seasonal_tip: string;
+    keywords_watched: number;
+    tasks_this_week: number;
+  };
+  skills_loaded: string[];
 }

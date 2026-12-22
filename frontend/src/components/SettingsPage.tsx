@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { AlertTriangle, CheckCircle2, Crown, ExternalLink, Film, Gauge, Globe, Image as ImageIcon, KeyRound, Loader2, Mail, MessageCircle, Moon, Palette, Plus, RefreshCw, Save, ShieldCheck, Sparkles, Sun, Trash2, TrendingUp, Upload, Users, Video } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Code2, Copy, Crown, ExternalLink, Film, Gauge, Globe, Image as ImageIcon, KeyRound, Loader2, Mail, MessageCircle, Moon, Palette, Plus, RefreshCw, Save, ShieldCheck, Sparkles, Sun, Trash2, TrendingUp, Upload, Users, Video, Zap } from "lucide-react";
 import { api, getApiBaseUrl, getLocalAiConfig, getOutreachConfig, saveLocalAiConfig, saveOutreachConfig, setApiBaseUrl } from "../api";
-import type { AdminControlsResponse, AppSettings, BrandStrategy, ClientUser, OutreachConfig, SocialBrand, SocialProfile, SocialReferenceAsset, TaskControlLimits, UserUsageSummary } from "../types";
+import type { AdminControlsResponse, AppSettings, BrandStrategy, ClientUser, OutreachConfig, SeoAiState, SocialBrand, SocialProfile, SocialReferenceAsset, TaskControlLimits, UserUsageSummary } from "../types";
 
 function wordCount(text: string): number {
   return text.trim() ? text.trim().split(/\s+/).length : 0;
@@ -159,6 +159,19 @@ export function SettingsPage({
   const [refUploading, setRefUploading] = useState(false);
   const [refNotice, setRefNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
+  // Per-User SEO AI Connections (Website Code, Lightspeed, PageSpeed, GSC, GA4)
+  const [seoState, setSeoState] = useState<SeoAiState | null>(null);
+  const [seoDomain, setSeoDomain] = useState("");
+  const [seoGscProp, setSeoGscProp] = useState("");
+  const [seoGa4Prop, setSeoGa4Prop] = useState("");
+  const [seoGoogleTok, setSeoGoogleTok] = useState("");
+  const [seoPsiKey, setSeoPsiKey] = useState("");
+  const [seoLightspeedKey, setSeoLightspeedKey] = useState("");
+  const [seoLightspeedUrl, setSeoLightspeedUrl] = useState("");
+  const [seoBusy, setSeoBusy] = useState(false);
+  const [seoNotice, setSeoNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [seoCodeCopied, setSeoCodeCopied] = useState(false);
+
   const syncBrandEditorFromGoals = (g: any, list?: SocialBrand[]) => {
     setActiveBrandId(g.active_brand_id || "brand_default");
     setBrandName(g.brand_name || "");
@@ -292,9 +305,23 @@ export function SettingsPage({
       });
   };
 
+  const loadSeoState = () => {
+    api
+      .getSeoAiState()
+      .then((s) => {
+        setSeoState(s);
+        setSeoDomain(s.site.domain || "");
+        setSeoGscProp(s.site.gsc_property || `sc-domain:${s.site.domain}`);
+        setSeoGa4Prop(s.site.ga4_property_id || "");
+        setSeoLightspeedUrl(s.site.lightspeed_endpoint || "");
+      })
+      .catch(() => {});
+  };
+
   useEffect(() => {
     loadSettings();
     loadSocialBrands();
+    loadSeoState();
   }, []);
 
   const handleAnalyzeAndSaveBrand = async (e: React.FormEvent) => {
@@ -1457,6 +1484,193 @@ export function SettingsPage({
         )}
       </div>
 
+      {/* Per-User SEO AI Connections: Unique Site Code, Lightspeed API Key, PageSpeed, GSC & GA4 */}
+      {seoState && (
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setSeoBusy(true);
+            setSeoNotice(null);
+            try {
+              const s = await api.updateSeoSettings({
+                site_id: seoState.site.id,
+                domain: seoDomain.trim(),
+                site_url: seoDomain.trim(),
+                gsc_property: seoGscProp.trim(),
+                ga4_property_id: seoGa4Prop.trim(),
+                google_access_token: seoGoogleTok.trim() || undefined,
+                pagespeed_api_key: seoPsiKey.trim() || undefined,
+                lightspeed_api_key: seoLightspeedKey.trim() || undefined,
+                lightspeed_endpoint: seoLightspeedUrl.trim(),
+              });
+              setSeoState(s);
+              setSeoPsiKey("");
+              setSeoLightspeedKey("");
+              setSeoGoogleTok("");
+              setSeoNotice({ ok: true, text: `Saved SEO connections for ${s.site.domain}. Unique verification code stays private to your account.` });
+            } catch (err: any) {
+              setSeoNotice({ ok: false, text: err?.message || "Failed to save SEO settings." });
+            } finally {
+              setSeoBusy(false);
+            }
+          }}
+          className="rounded-xl border border-indigo-500/30 bg-white dark:bg-zinc-900/60 p-6 space-y-4 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                <Globe className="h-4 w-4 text-indigo-400" />
+                SEO AI — Per-Account Integrations, Lightspeed &amp; Unique Website Code
+              </div>
+              <p className="mt-0.5 text-xs text-zinc-500">
+                Isolated per user account: add your website domain, unique page-head tracking/verification code, Lightspeed API key, PageSpeed key, and connect Google Search Console &amp; GA4.
+              </p>
+            </div>
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
+                seoState.site.verification.verified ? "bg-emerald-500/15 text-emerald-400" : "bg-amber-500/15 text-amber-400"
+              }`}
+            >
+              {seoState.site.verification.verified ? "Site Code Verified ✓" : "Code Verification Pending"}
+            </span>
+          </div>
+
+          <div className="grid gap-3 md:grid-cols-3">
+            <div>
+              <label className="mb-1 block text-zinc-400">Your Website Domain</label>
+              <input
+                value={seoDomain}
+                onChange={(e) => setSeoDomain(e.target.value)}
+                placeholder="e.g. yoursite.com"
+                className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-zinc-400">Google Search Console Property</label>
+              <input
+                value={seoGscProp}
+                onChange={(e) => setSeoGscProp(e.target.value)}
+                placeholder={`sc-domain:${seoDomain || "example.com"}`}
+                className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-zinc-400">Google Analytics 4 (GA4) Property ID</label>
+              <input
+                value={seoGa4Prop}
+                onChange={(e) => setSeoGa4Prop(e.target.value)}
+                placeholder="properties/123456789"
+                className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2"
+              />
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-indigo-500/30 bg-indigo-500/5 p-3.5 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-indigo-300">
+                <Code2 className="h-3.5 w-3.5" /> Unique Website Header Code (Paste inside &lt;head&gt; of all pages)
+              </span>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(seoState.site.verification.script_snippet).catch(() => {});
+                    setSeoCodeCopied(true);
+                    setTimeout(() => setSeoCodeCopied(false), 1800);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 px-2.5 py-1 text-[11px] hover:bg-zinc-800"
+                >
+                  <Copy className="h-3 w-3" /> {seoCodeCopied ? "Copied ✓" : "Copy Code"}
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setSeoBusy(true);
+                    setSeoNotice(null);
+                    try {
+                      const r = await api.verifySeoSiteCode(seoState.site.id);
+                      setSeoState(r.state);
+                      setSeoNotice({ ok: r.verified, text: r.detail });
+                    } catch (err: any) {
+                      setSeoNotice({ ok: false, text: err?.message || "Verification failed." });
+                    } finally {
+                      setSeoBusy(false);
+                    }
+                  }}
+                  className="rounded-lg bg-indigo-600 px-3 py-1 text-[11px] font-medium text-white hover:bg-indigo-500"
+                >
+                  Verify Tag on {seoState.site.domain}
+                </button>
+              </div>
+            </div>
+            <pre className="overflow-x-auto rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 font-mono text-[10.5px] text-zinc-300">
+              {seoState.site.verification.script_snippet}
+            </pre>
+          </div>
+
+          <div className="grid gap-3 md:grid-cols-3">
+            <div>
+              <label className="mb-1 block text-zinc-400">
+                Lightspeed API Key {seoState.site.lightspeed_configured ? `(${seoState.site.lightspeed_key_masked})` : ""}
+              </label>
+              <input
+                type="password"
+                value={seoLightspeedKey}
+                onChange={(e) => setSeoLightspeedKey(e.target.value)}
+                placeholder="Your per-account Lightspeed API key"
+                className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-zinc-400">
+                Google PageSpeed API Key {seoState.site.pagespeed_configured ? `(${seoState.site.pagespeed_key_masked})` : ""}
+              </label>
+              <input
+                type="password"
+                value={seoPsiKey}
+                onChange={(e) => setSeoPsiKey(e.target.value)}
+                placeholder="AIza... (Core Web Vitals & Lighthouse)"
+                className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-zinc-400">
+                Google OAuth Token (GSC + GA4) {seoState.site.google_oauth_connected ? "(Connected ✓)" : ""}
+              </label>
+              <input
+                type="password"
+                value={seoGoogleTok}
+                onChange={(e) => setSeoGoogleTok(e.target.value)}
+                placeholder="ya29.... or connect via OAuth"
+                className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-[11px]">{seoNotice && <span className={seoNotice.ok ? "text-emerald-400" : "text-amber-400"}>{seoNotice.text}</span>}</div>
+            <div className="flex flex-wrap gap-2">
+              {seoState.site.google_oauth_available && (
+                <a
+                  href={api.getGoogleSeoOAuthStartUrl(seoState.site.id)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-500"
+                >
+                  <Zap className="h-3.5 w-3.5" /> Connect Google Search Console &amp; GA4
+                </a>
+              )}
+              <button
+                type="submit"
+                disabled={seoBusy}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+              >
+                {seoBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+                Save My SEO Connections
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
+
       {hasFullAccountAccess && currentUser && (
         <form onSubmit={handleSaveLimits} className="rounded-2xl border border-indigo-500/30 bg-white dark:bg-zinc-900/70 p-5 text-xs space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1501,6 +1715,193 @@ export function SettingsPage({
             ))}
           </div>
           {limitsNotice && <div className="text-[11px] text-emerald-400">{limitsNotice}</div>}
+        </form>
+      )}
+
+      {/* Per-User SEO AI Connections: Unique Site Code, Lightspeed API Key, PageSpeed, GSC & GA4 */}
+      {seoState && (
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setSeoBusy(true);
+            setSeoNotice(null);
+            try {
+              const s = await api.updateSeoSettings({
+                site_id: seoState.site.id,
+                domain: seoDomain.trim(),
+                site_url: seoDomain.trim(),
+                gsc_property: seoGscProp.trim(),
+                ga4_property_id: seoGa4Prop.trim(),
+                google_access_token: seoGoogleTok.trim() || undefined,
+                pagespeed_api_key: seoPsiKey.trim() || undefined,
+                lightspeed_api_key: seoLightspeedKey.trim() || undefined,
+                lightspeed_endpoint: seoLightspeedUrl.trim(),
+              });
+              setSeoState(s);
+              setSeoPsiKey("");
+              setSeoLightspeedKey("");
+              setSeoGoogleTok("");
+              setSeoNotice({ ok: true, text: `Saved SEO connections for ${s.site.domain}. Unique verification code stays private to your account.` });
+            } catch (err: any) {
+              setSeoNotice({ ok: false, text: err?.message || "Failed to save SEO settings." });
+            } finally {
+              setSeoBusy(false);
+            }
+          }}
+          className="rounded-xl border border-indigo-500/30 bg-white dark:bg-zinc-900/60 p-6 space-y-4 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                <Globe className="h-4 w-4 text-indigo-400" />
+                SEO AI — Per-Account Integrations, Lightspeed &amp; Unique Website Code
+              </div>
+              <p className="mt-0.5 text-xs text-zinc-500">
+                Isolated per user account: add your website domain, unique page-head tracking/verification code, Lightspeed API key, PageSpeed key, and connect Google Search Console &amp; GA4.
+              </p>
+            </div>
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
+                seoState.site.verification.verified ? "bg-emerald-500/15 text-emerald-400" : "bg-amber-500/15 text-amber-400"
+              }`}
+            >
+              {seoState.site.verification.verified ? "Site Code Verified ✓" : "Code Verification Pending"}
+            </span>
+          </div>
+
+          <div className="grid gap-3 md:grid-cols-3">
+            <div>
+              <label className="mb-1 block text-zinc-400">Your Website Domain</label>
+              <input
+                value={seoDomain}
+                onChange={(e) => setSeoDomain(e.target.value)}
+                placeholder="e.g. yoursite.com"
+                className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-zinc-400">Google Search Console Property</label>
+              <input
+                value={seoGscProp}
+                onChange={(e) => setSeoGscProp(e.target.value)}
+                placeholder={`sc-domain:${seoDomain || "example.com"}`}
+                className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-zinc-400">Google Analytics 4 (GA4) Property ID</label>
+              <input
+                value={seoGa4Prop}
+                onChange={(e) => setSeoGa4Prop(e.target.value)}
+                placeholder="properties/123456789"
+                className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2"
+              />
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-indigo-500/30 bg-indigo-500/5 p-3.5 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-indigo-300">
+                <Code2 className="h-3.5 w-3.5" /> Unique Website Header Code (Paste inside &lt;head&gt; of all pages)
+              </span>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(seoState.site.verification.script_snippet).catch(() => {});
+                    setSeoCodeCopied(true);
+                    setTimeout(() => setSeoCodeCopied(false), 1800);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 px-2.5 py-1 text-[11px] hover:bg-zinc-800"
+                >
+                  <Copy className="h-3 w-3" /> {seoCodeCopied ? "Copied ✓" : "Copy Code"}
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setSeoBusy(true);
+                    setSeoNotice(null);
+                    try {
+                      const r = await api.verifySeoSiteCode(seoState.site.id);
+                      setSeoState(r.state);
+                      setSeoNotice({ ok: r.verified, text: r.detail });
+                    } catch (err: any) {
+                      setSeoNotice({ ok: false, text: err?.message || "Verification failed." });
+                    } finally {
+                      setSeoBusy(false);
+                    }
+                  }}
+                  className="rounded-lg bg-indigo-600 px-3 py-1 text-[11px] font-medium text-white hover:bg-indigo-500"
+                >
+                  Verify Tag on {seoState.site.domain}
+                </button>
+              </div>
+            </div>
+            <pre className="overflow-x-auto rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 font-mono text-[10.5px] text-zinc-300">
+              {seoState.site.verification.script_snippet}
+            </pre>
+          </div>
+
+          <div className="grid gap-3 md:grid-cols-3">
+            <div>
+              <label className="mb-1 block text-zinc-400">
+                Lightspeed API Key {seoState.site.lightspeed_configured ? `(${seoState.site.lightspeed_key_masked})` : ""}
+              </label>
+              <input
+                type="password"
+                value={seoLightspeedKey}
+                onChange={(e) => setSeoLightspeedKey(e.target.value)}
+                placeholder="Your per-account Lightspeed API key"
+                className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-zinc-400">
+                Google PageSpeed API Key {seoState.site.pagespeed_configured ? `(${seoState.site.pagespeed_key_masked})` : ""}
+              </label>
+              <input
+                type="password"
+                value={seoPsiKey}
+                onChange={(e) => setSeoPsiKey(e.target.value)}
+                placeholder="AIza... (Core Web Vitals & Lighthouse)"
+                className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-zinc-400">
+                Google OAuth Token (GSC + GA4) {seoState.site.google_oauth_connected ? "(Connected ✓)" : ""}
+              </label>
+              <input
+                type="password"
+                value={seoGoogleTok}
+                onChange={(e) => setSeoGoogleTok(e.target.value)}
+                placeholder="ya29.... or connect via OAuth"
+                className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-[11px]">{seoNotice && <span className={seoNotice.ok ? "text-emerald-400" : "text-amber-400"}>{seoNotice.text}</span>}</div>
+            <div className="flex flex-wrap gap-2">
+              {seoState.site.google_oauth_available && (
+                <a
+                  href={api.getGoogleSeoOAuthStartUrl(seoState.site.id)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-500"
+                >
+                  <Zap className="h-3.5 w-3.5" /> Connect Google Search Console &amp; GA4
+                </a>
+              )}
+              <button
+                type="submit"
+                disabled={seoBusy}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+              >
+                {seoBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+                Save My SEO Connections
+              </button>
+            </div>
+          </div>
         </form>
       )}
 

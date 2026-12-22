@@ -1063,3 +1063,87 @@ def test_unlimited_competitors_references_ideas_and_hooks():
             st_end = client.get("/api/social-ai/state").json()
             active_bid = st_end["goals"].get("active_brand_id") or "brand_default"
             client.delete(f"/api/social-ai/brands/{active_bid}/logo")
+
+
+def test_seo_ai_per_user_isolation_codes_and_blog_approval():
+    import json
+    from app.client_auth import CLIENT_SESSION_COOKIE, create_client_session_token
+    from app.db import get_conn, utc_now
+    from app.main import app
+
+    now = utc_now()
+    with get_conn() as conn:
+        for uid, email, comp in (
+            ("seo_test_user_a", "seo_a@example.com", "Ideawonder AI"),
+            ("seo_test_user_b", "seo_b@example.com", "Other Agency"),
+        ):
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO client_users (
+                    id, name, company_name, mobile, email, password_hash,
+                    email_verified, mobile_verified, is_active, role, access_level, permissions_json,
+                    created_at, updated_at, last_login_at
+                ) VALUES (?, ?, ?, '+910000000001', ?, 'hash', 1, 1, 1, 'member', 'workspace', '[]', ?, ?, ?)
+                """,
+                (uid, uid, comp, email, now, now, now),
+            )
+
+    tok_a = create_client_session_token({"id": "seo_test_user_a", "email": "seo_a@example.com", "role": "member", "access_level": "workspace"})
+    tok_b = create_client_session_token({"id": "seo_test_user_b", "email": "seo_b@example.com", "role": "member", "access_level": "workspace"})
+
+    try:
+        with TestClient(app) as client_a:
+            client_a.cookies.set(CLIENT_SESSION_COOKIE, tok_a)
+            upd = client_a.put(
+                "/api/seo-ai/settings",
+                json={
+                    "domain": "ideawonder.ai",
+                    "brand_name": "Ideawonder AI",
+                    "niche": "AI Agents",
+                    "pagespeed_api_key": "AIza_secret_psi_1234",
+                    "lightspeed_api_key": "ls_secret_key_9999",
+                    "gsc_property": "sc-domain:ideawonder.ai",
+                    "ga4_property_id": "properties/99887766",
+                },
+            )
+            assert upd.status_code == 200
+            st_a = upd.json()
+            assert st_a["site"]["domain"] == "ideawonder.ai"
+            assert st_a["site"]["pagespeed_configured"] is True
+            assert st_a["site"]["lightspeed_configured"] is True
+            assert "AIza_secret_psi_1234" not in json.dumps(st_a)
+            assert "ls_secret_key_9999" not in json.dumps(st_a)
+            code_a = st_a["site"]["verification"]["verification_code"]
+            assert code_a.startswith("scv1-")
+
+            gen = client_a.post(
+                "/api/seo-ai/blogs/generate",
+                json={"topic": "How AI agents qualify inbound leads", "target_keyword": "ai lead qualification"},
+            )
+            assert gen.status_code == 200
+            blog = gen.json()["blog"]
+            assert blog["status"] == "waiting_approval"
+
+            app_res = client_a.post(
+                "/api/seo-ai/blogs/action",
+                json={"blog_id": blog["id"], "action": "approve"},
+            )
+            assert app_res.status_code == 200
+            assert app_res.json()["blog"]["status"] == "approved"
+
+            chat_res = client_a.post("/api/seo-ai/chat", json={"message": "What should I do today?"})
+            assert chat_res.status_code == 200
+            assert chat_res.json()["reply"]["role"] == "assistant"
+
+        with TestClient(app) as client_b:
+            client_b.cookies.set(CLIENT_SESSION_COOKIE, tok_b)
+            upd_b = client_b.put("/api/seo-ai/settings", json={"domain": "ideawonder.ai"})
+            assert upd_b.status_code == 200
+            st_b = upd_b.json()
+            assert st_b["site"]["verification"]["verification_code"] != code_a
+            assert st_b["site"]["lightspeed_configured"] is False
+            assert len(st_b["blogs"]) == 0
+    finally:
+        with get_conn() as conn:
+            conn.execute("DELETE FROM seo_workspaces WHERE user_id IN ('seo_test_user_a', 'seo_test_user_b')")
+            conn.execute("DELETE FROM client_users WHERE id IN ('seo_test_user_a', 'seo_test_user_b')")
