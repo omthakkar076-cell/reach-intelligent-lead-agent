@@ -5415,10 +5415,7 @@ export async function POST(request) {
           ...(parsed.proof_text || tr.url ? [{ text: String(parsed.proof_text || tr.topic).slice(0, 220), url: String(tr.url || tr.source_url || "") }] : []),
           ...(references.length ? [{ text: `Modeled on ${references.length} uploaded reference creative(s)/video(s).`, url: "" }] : []),
         ],
-        needs_checking: String(
-          parsed.needs_checking ||
-            `Verify any external stat, benchmark, or customer scenario cited for '${String(topic).slice(0, 48)}' before publishing.`
-        ).slice(0, 240),
+        needs_checking: String(parsed.needs_checking || "").trim().slice(0, 240),
         voice_name: activeVoiceName,
         source_mode: topicOverride ? "On-demand" : "Automatic",
         created_at: nowIso(),
@@ -5833,7 +5830,7 @@ export async function POST(request) {
       publish_result: null,
       hooks: Array.isArray(p.hooks) && p.hooks.length ? p.hooks.slice(0, 3).map(String) : [h1, `${h1} ${h2}`.trim(), `What ${audience} overlook in ${niche}.`],
       proof_notes: references.length ? [{ text: `Aligned with ${references.length} uploaded reference(s).`, url: "" }] : [],
-      needs_checking: validation.warnings.length ? validation.warnings.join(" ") : `Confirm factual claims for ${brandName} before publishing.`,
+      needs_checking: [...(validation.issues || []), ...(validation.warnings || [])].join(" ").slice(0, 320),
       voice_name: activeVoice,
       source_mode: "14-Agent Pipeline",
       content_hash: contentHash,

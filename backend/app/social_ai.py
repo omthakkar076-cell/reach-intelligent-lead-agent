@@ -2430,6 +2430,7 @@ async def run_social_pipeline(
     cr["search_keywords"] = search_kws
     cr["source_mode"] = "14-Agent Pipeline"
     cr["validation"] = validation
+    cr["needs_checking"] = " ".join(validation["issues"] + validation["warnings"])[:320]
     cr["verification_status"] = quality_report["verification_status"]
     cr["quality_report"] = quality_report
     cr["qa_report"] = {"total_score": qa_total, "threshold": 85, "hard_gates_passed": all(g["passed"] for g in gates), "gates": gates, "breakdown": breakdown}

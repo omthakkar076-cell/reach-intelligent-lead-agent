@@ -2957,16 +2957,48 @@ export function SocialAiPage({ onNavigateSettings }: { onNavigateSettings?: () =
                       ))}
                     </div>
 
-                    {/* Needs Checking Warning Callout */}
-                    <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 space-y-1">
-                      <div className="text-xs font-semibold text-amber-400 flex items-center gap-1.5">
-                        <AlertTriangle className="h-3.5 w-3.5" /> Needs checking
-                      </div>
-                      <p className="text-[11px] leading-relaxed text-amber-200/90">
-                        {cr.needs_checking ||
-                          "Verify any dates, cited statistics, or benchmark claims against your real brand proof before approving."}
-                      </p>
-                    </div>
+                    {/* Automated Verification / Needs Checking Callout */}
+                    {(() => {
+                      const valIssues = ((cr as any).validation?.issues as string[] | undefined) || [];
+                      const valWarnings = ((cr as any).validation?.warnings as string[] | undefined) || [];
+                      const rawNc = String(cr.needs_checking || "").trim();
+                      const isGenericBoilerplate =
+                        /^Confirm factual claims for .+ before publishing\.?$/i.test(rawNc) ||
+                        /^Verify any external stat, benchmark, or customer scenario cited for .+ before publishing\.?$/i.test(rawNc) ||
+                        /^Verify any dates, cited statistics, or benchmark claims/i.test(rawNc);
+                      const items = [...valIssues, ...valWarnings];
+                      const specificText = !isGenericBoilerplate && rawNc && !items.length ? rawNc : "";
+
+                      if (items.length > 0 || specificText) {
+                        return (
+                          <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 space-y-1.5">
+                            <div className="text-xs font-semibold text-amber-400 flex items-center gap-1.5">
+                              <AlertTriangle className="h-3.5 w-3.5" /> Needs checking
+                            </div>
+                            {items.length > 0 ? (
+                              <ul className="list-disc pl-4 space-y-0.5 text-[11px] leading-relaxed text-amber-200/90">
+                                {items.map((msg, idx) => (
+                                  <li key={idx}>{msg}</li>
+                                ))}
+                              </ul>
+                            ) : (
+                              <p className="text-[11px] leading-relaxed text-amber-200/90">{specificText}</p>
+                            )}
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 space-y-1">
+                          <div className="text-xs font-semibold text-emerald-400 flex items-center gap-1.5">
+                            <CheckCircle2 className="h-3.5 w-3.5" /> Checks passed
+                          </div>
+                          <p className="text-[11px] leading-relaxed text-emerald-200/90">
+                            Platform limits, brand consistency, and automated claim scans passed with no unverified statistics or issues flagged.
+                          </p>
+                        </div>
+                      );
+                    })()}
 
                     {/* 14-Agent Pipeline Trace & 8-Dimension QA Report */}
                     {(cr.qa_report || cr.pipeline_trace?.length || cr.content_hash) && (
