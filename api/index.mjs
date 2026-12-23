@@ -17,6 +17,12 @@ import {
   updateSeoSettingsDoc,
   verifySiteCodeInDoc,
 } from "./_seo-engine.mjs";
+import {
+  evaluateQuality,
+  validatePhone,
+  validateSocialContent,
+  verifyEmail5Tier,
+} from "./_verify.mjs";
 
 const EXA_MCP_URL = "https://mcp.exa.ai/mcp";
 const UA = "ReachIntelligence/1.0 (+https://vercel.com)";
@@ -4302,14 +4308,55 @@ export async function POST(request) {
     });
   }
 
+  if (path === "/api/verify/email") {
+    const email = String(body.email || "").trim();
+    if (!email) return json({ detail: "email is required" }, 400);
+    return json(await verifyEmail5Tier(email));
+  }
+
   if (path === "/api/leads/enrich-batch") {
     const candidates = Array.isArray(body.candidates) ? body.candidates.slice(0, 20) : [];
     const serviceType = String(body.service_type || "Digital Marketing").trim();
     const accuracyMode = String(body.accuracy_mode || "deep").trim() || "deep";
     const { doms: exclDoms, comps: exclComps } = buildExcludeSets(body);
     const rows = await Promise.all(candidates.map((c) => enrichLeadCandidate(c, serviceType, accuracyMode)));
-    const leads = rows.filter(
+    const filtered = rows.filter(
       (l) => l && !isExcludedLead({ url: l.website, domain: l.domain, company_name: l.company_name, doms: exclDoms, comps: exclComps })
+    );
+    const seenDoms = new Set();
+    const seenEmails = new Set();
+    const leads = await Promise.all(
+      filtered.map(async (lead) => {
+        const ems = Array.isArray(lead.emails) ? lead.emails.slice(0, 3) : [];
+        const emailVerifs = await Promise.all(ems.map((e) => verifyEmail5Tier(e)));
+        const phoneChecks = (Array.isArray(lead.phones) ? lead.phones.slice(0, 3) : []).map((ph) => validatePhone(ph));
+        const domKey = String(lead.domain || "").toLowerCase().replace(/^www\./, "");
+        const primaryEm = String(ems[0] || "").toLowerCase();
+        const isDup = (domKey && seenDoms.has(domKey)) || (primaryEm && seenEmails.has(primaryEm));
+        if (!isDup) {
+          if (domKey) seenDoms.add(domKey);
+          if (primaryEm) seenEmails.add(primaryEm);
+        }
+        const primaryEv = emailVerifs[0] || null;
+        return {
+          ...lead,
+          email_verifications: emailVerifs,
+          primary_email_verification: primaryEv,
+          phone_validations: phoneChecks,
+          is_duplicate: Boolean(isDup),
+          overall_verification_status: isDup
+            ? "Needs Review"
+            : lead.scrape_status === "scraped"
+              ? "Partially Verified"
+              : "Unverified",
+          field_statuses: {
+            website: lead.scrape_status === "scraped" ? "Verified" : lead.has_website ? "Needs Review" : "Unverified",
+            email: primaryEv ? primaryEv.verification_status : "Unverified",
+            phone: phoneChecks[0] ? phoneChecks[0].verification_status : "Unverified",
+          },
+          retrieved_at: lead.scraped_at || nowIso(),
+        };
+      })
     );
     return json({ leads, count: leads.length });
   }
@@ -5747,6 +5794,21 @@ export async function POST(request) {
       { stage: "13-performance-intelligence", label: "Performance Intelligence", status: "completed", summary: `Baseline tracking prepared for post-publish learnings.` }
     );
 
+    const validation = validateSocialContent({
+      platform,
+      caption,
+      hookLine1: h1,
+      brandName,
+    });
+    const qualityReport = evaluateQuality({
+      product: "social_ai",
+      checks: [
+        { name: "platform_char_limit", status: validation.issues.length ? "failed" : "passed", detail: `${validation.char_count}/${validation.char_limit} chars` },
+        { name: "unverified_claims", status: validation.flagged_claims.length ? "warning" : "passed", detail: `${validation.flagged_claims.length} claim(s) flagged` },
+        { name: "hard_publish_gates", status: hardPassed ? "passed" : "failed", detail: `${gates.filter((g) => g.passed).length}/${gates.length} gates passed` },
+      ],
+      notes: [...validation.issues, ...validation.warnings],
+    });
     const creative = {
       id: crId,
       platform,
@@ -5771,18 +5833,21 @@ export async function POST(request) {
       publish_result: null,
       hooks: Array.isArray(p.hooks) && p.hooks.length ? p.hooks.slice(0, 3).map(String) : [h1, `${h1} ${h2}`.trim(), `What ${audience} overlook in ${niche}.`],
       proof_notes: references.length ? [{ text: `Aligned with ${references.length} uploaded reference(s).`, url: "" }] : [],
-      needs_checking: `Confirm factual claims for ${brandName} before publishing.`,
+      needs_checking: validation.warnings.length ? validation.warnings.join(" ") : `Confirm factual claims for ${brandName} before publishing.`,
       voice_name: activeVoice,
       source_mode: "14-Agent Pipeline",
       content_hash: contentHash,
       alt_text: altText,
       search_keywords: searchKeywords,
+      validation,
+      verification_status: qualityReport.verification_status,
+      quality_report: qualityReport,
       qa_report: { total_score: qaTotal, threshold: 85, hard_gates_passed: hardPassed, gates, breakdown },
       pipeline_trace: trace,
       created_at: nowIso(),
       updated_at: nowIso(),
     };
-    return json({ creative, pipeline_trace: trace });
+    return json({ creative, pipeline_trace: trace, validation, quality_report: qualityReport });
   }
 
   if (path === "/api/seo-ai/blogs/action") {

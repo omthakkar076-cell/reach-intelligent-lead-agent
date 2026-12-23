@@ -1690,4 +1690,35 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ site_id: siteId, message }),
     }),
+
+  // ==================== ACCURACY-FIRST VERIFICATION & JOBS APIs ====================
+  verifyEmail5Tier: (email: string) =>
+    request<import("./types").EmailVerificationResult>("/api/verify/email", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    }),
+
+  listJobs: (limit = 25, jobType?: string) =>
+    request<{ jobs: import("./types").ProcessingJob[] }>(
+      `/api/jobs?limit=${limit}${jobType ? `&job_type=${encodeURIComponent(jobType)}` : ""}`
+    ),
+
+  getJob: (jobId: string) =>
+    request<{ job: import("./types").ProcessingJob }>(`/api/jobs/${encodeURIComponent(jobId)}`),
+
+  cancelJob: (jobId: string) =>
+    request<{ job: import("./types").ProcessingJob }>(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {
+      method: "POST",
+    }),
+
+  getAiCostUsage: () =>
+    request<{
+      total_calls: number;
+      prompt_tokens_est: number;
+      completion_tokens_est: number;
+      estimated_cost_usd: number;
+      avg_latency_ms: number;
+      cost_basis: string;
+      recent: any[];
+    }>("/api/usage/ai-cost"),
 };

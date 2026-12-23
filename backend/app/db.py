@@ -471,6 +471,43 @@ def init_db() -> None:
                     data_json TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS processing_jobs (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL DEFAULT 'legacy_local',
+                    job_type TEXT NOT NULL,
+                    title TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'queued',
+                    current_stage TEXT NOT NULL DEFAULT '',
+                    stages_json TEXT NOT NULL DEFAULT '[]',
+                    total_records INTEGER NOT NULL DEFAULT 0,
+                    processed_records INTEGER NOT NULL DEFAULT 0,
+                    succeeded_records INTEGER NOT NULL DEFAULT 0,
+                    failed_records INTEGER NOT NULL DEFAULT 0,
+                    idempotency_key TEXT,
+                    result_json TEXT,
+                    quality_report_json TEXT,
+                    error_message TEXT,
+                    cancel_requested INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    completed_at TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS ai_usage_logs (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL DEFAULT 'legacy_local',
+                    operation TEXT NOT NULL,
+                    provider TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                    completion_tokens INTEGER NOT NULL DEFAULT 0,
+                    estimated_cost_usd REAL NOT NULL DEFAULT 0.0,
+                    latency_ms INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'ok',
+                    error_message TEXT,
+                    created_at TEXT NOT NULL
+                );
                 """
             )
             # Safe schema migrations for existing SQLite DBs
@@ -632,3 +669,287 @@ def log_system_error(source: str, code: str, message: str, user_email: str = "")
             )
     except Exception:
         pass
+
+
+# ---------------------------------------------------------------------------
+# Deep-Processing Job Store & AI Usage Cost Tracking
+# ---------------------------------------------------------------------------
+def recover_interrupted_jobs() -> int:
+    """Mark jobs left in 'processing' or 'queued' state after an unexpected restart."""
+    try:
+        with get_conn() as conn:
+            cur = conn.execute(
+                """
+                UPDATE processing_jobs
+                SET status = 'failed',
+                    current_stage = 'interrupted_by_restart',
+                    error_message = 'Server restarted before job completed. Partial results (if any) were preserved.',
+                    updated_at = ?,
+                    completed_at = ?
+                WHERE status IN ('queued', 'processing')
+                """,
+                (utc_now(), utc_now()),
+            )
+            return int(cur.rowcount or 0)
+    except Exception:
+        return 0
+
+
+def create_processing_job(
+    *,
+    job_type: str,
+    title: str,
+    stages: list[dict[str, Any]],
+    total_records: int = 0,
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    uid = get_active_user_id()
+    now = utc_now()
+    if idempotency_key:
+        with get_conn() as conn:
+            existing = conn.execute(
+                """
+                SELECT * FROM processing_jobs
+                WHERE user_id = ? AND idempotency_key = ? AND status IN ('queued', 'processing', 'completed')
+                ORDER BY created_at DESC LIMIT 1
+                """,
+                (uid, idempotency_key),
+            ).fetchone()
+            if existing:
+                return _row_to_job(existing)
+
+    jid = f"job_{uuid.uuid4().hex[:12]}"
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO processing_jobs
+            (id, user_id, job_type, title, status, current_stage, stages_json, total_records,
+             processed_records, succeeded_records, failed_records, idempotency_key,
+             created_at, updated_at)
+            VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, 0, 0, 0, ?, ?, ?)
+            """,
+            (
+                jid,
+                uid,
+                job_type,
+                title[:200],
+                stages[0]["key"] if stages else "",
+                json_dumps(stages),
+                max(0, int(total_records)),
+                idempotency_key,
+                now,
+                now,
+            ),
+        )
+        row = conn.execute("SELECT * FROM processing_jobs WHERE id = ?", (jid,)).fetchone()
+    return _row_to_job(row)
+
+
+def _row_to_job(row: Any) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "user_id": row["user_id"],
+        "job_type": row["job_type"],
+        "title": row["title"],
+        "status": row["status"],
+        "current_stage": row["current_stage"],
+        "stages": json.loads(row["stages_json"] or "[]"),
+        "total_records": row["total_records"],
+        "processed_records": row["processed_records"],
+        "succeeded_records": row["succeeded_records"],
+        "failed_records": row["failed_records"],
+        "result": json.loads(row["result_json"]) if row["result_json"] else None,
+        "quality_report": json.loads(row["quality_report_json"]) if row["quality_report_json"] else None,
+        "error_message": row["error_message"],
+        "cancel_requested": bool(row["cancel_requested"]),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "completed_at": row["completed_at"],
+    }
+
+
+def update_processing_job(
+    job_id: str,
+    *,
+    status: str | None = None,
+    current_stage: str | None = None,
+    stages: list[dict[str, Any]] | None = None,
+    total_records: int | None = None,
+    processed_records: int | None = None,
+    succeeded_records: int | None = None,
+    failed_records: int | None = None,
+    result: Any | None = None,
+    quality_report: Any | None = None,
+    error_message: str | None = None,
+    completed: bool = False,
+) -> None:
+    fields: list[str] = ["updated_at = ?"]
+    vals: list[Any] = [utc_now()]
+    if status is not None:
+        fields.append("status = ?")
+        vals.append(status)
+    if current_stage is not None:
+        fields.append("current_stage = ?")
+        vals.append(current_stage)
+    if stages is not None:
+        fields.append("stages_json = ?")
+        vals.append(json_dumps(stages))
+    if total_records is not None:
+        fields.append("total_records = ?")
+        vals.append(max(0, int(total_records)))
+    if processed_records is not None:
+        fields.append("processed_records = ?")
+        vals.append(max(0, int(processed_records)))
+    if succeeded_records is not None:
+        fields.append("succeeded_records = ?")
+        vals.append(max(0, int(succeeded_records)))
+    if failed_records is not None:
+        fields.append("failed_records = ?")
+        vals.append(max(0, int(failed_records)))
+    if result is not None:
+        fields.append("result_json = ?")
+        vals.append(json_dumps(result))
+    if quality_report is not None:
+        fields.append("quality_report_json = ?")
+        vals.append(json_dumps(quality_report))
+    if error_message is not None:
+        fields.append("error_message = ?")
+        vals.append(str(error_message)[:1000])
+    if completed:
+        fields.append("completed_at = ?")
+        vals.append(utc_now())
+    vals.append(job_id)
+    with get_conn() as conn:
+        conn.execute(f"UPDATE processing_jobs SET {', '.join(fields)} WHERE id = ?", vals)
+
+
+def get_processing_job(job_id: str, include_any_user: bool = False) -> dict[str, Any] | None:
+    uid = get_active_user_id()
+    with get_conn() as conn:
+        if include_any_user:
+            row = conn.execute("SELECT * FROM processing_jobs WHERE id = ?", (job_id,)).fetchone()
+        else:
+            row = conn.execute("SELECT * FROM processing_jobs WHERE id = ? AND user_id = ?", (job_id, uid)).fetchone()
+    return _row_to_job(row) if row else None
+
+
+def is_job_cancel_requested(job_id: str) -> bool:
+    with get_conn() as conn:
+        row = conn.execute("SELECT cancel_requested FROM processing_jobs WHERE id = ?", (job_id,)).fetchone()
+    return bool(row and row["cancel_requested"])
+
+
+def request_job_cancel(job_id: str) -> dict[str, Any] | None:
+    uid = get_active_user_id()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            UPDATE processing_jobs
+            SET cancel_requested = 1,
+                status = CASE WHEN status = 'queued' THEN 'cancelled' ELSE status END,
+                updated_at = ?
+            WHERE id = ? AND user_id = ?
+            """,
+            (utc_now(), job_id, uid),
+        )
+        row = conn.execute("SELECT * FROM processing_jobs WHERE id = ? AND user_id = ?", (job_id, uid)).fetchone()
+    return _row_to_job(row) if row else None
+
+
+def list_processing_jobs(limit: int = 25, job_type: str | None = None) -> list[dict[str, Any]]:
+    uid = get_active_user_id()
+    with get_conn() as conn:
+        if job_type:
+            rows = conn.execute(
+                "SELECT * FROM processing_jobs WHERE user_id = ? AND job_type = ? ORDER BY created_at DESC LIMIT ?",
+                (uid, job_type, max(1, min(100, limit))),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM processing_jobs WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
+                (uid, max(1, min(100, limit))),
+            ).fetchall()
+    return [_row_to_job(r) for r in rows]
+
+
+def log_ai_usage(
+    *,
+    operation: str,
+    provider: str,
+    model: str,
+    prompt_chars: int = 0,
+    completion_chars: int = 0,
+    latency_ms: int = 0,
+    status: str = "ok",
+    error_message: str | None = None,
+) -> None:
+    """Estimate token count & cost transparently per user and operation."""
+    try:
+        ptok = max(0, prompt_chars // 4)
+        ctok = max(0, completion_chars // 4)
+        # Approximate list prices per 1K tokens (conservative estimates, clearly marked estimated_cost_usd)
+        low = f"{provider} {model}".lower()
+        if "flash" in low:
+            rate_in, rate_out = 0.00015, 0.0006
+        elif "haiku" in low:
+            rate_in, rate_out = 0.0008, 0.004
+        elif "gpt-4o-mini" in low:
+            rate_in, rate_out = 0.00015, 0.0006
+        else:
+            rate_in, rate_out = 0.001, 0.003
+        est_cost = round((ptok / 1000.0) * rate_in + (ctok / 1000.0) * rate_out, 6)
+        with get_conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO ai_usage_logs
+                (id, user_id, operation, provider, model, prompt_tokens, completion_tokens,
+                 estimated_cost_usd, latency_ms, status, error_message, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    f"aiu_{uuid.uuid4().hex[:10]}",
+                    get_active_user_id(),
+                    operation[:64],
+                    provider[:64],
+                    model[:64],
+                    ptok,
+                    ctok,
+                    est_cost,
+                    max(0, int(latency_ms)),
+                    status[:24],
+                    (error_message or "")[:400] or None,
+                    utc_now(),
+                ),
+            )
+    except Exception:
+        pass
+
+
+def get_ai_usage_summary() -> dict[str, Any]:
+    uid = get_active_user_id()
+    with get_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT COUNT(*) AS calls,
+                   COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+                   COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+                   COALESCE(SUM(estimated_cost_usd), 0.0) AS estimated_cost_usd,
+                   COALESCE(AVG(latency_ms), 0) AS avg_latency_ms
+            FROM ai_usage_logs WHERE user_id = ?
+            """,
+            (uid,),
+        ).fetchone()
+        recent = conn.execute(
+            "SELECT operation, provider, model, prompt_tokens, completion_tokens, estimated_cost_usd, latency_ms, status, created_at "
+            "FROM ai_usage_logs WHERE user_id = ? ORDER BY created_at DESC LIMIT 20",
+            (uid,),
+        ).fetchall()
+    return {
+        "total_calls": int(row["calls"] or 0),
+        "prompt_tokens_est": int(row["prompt_tokens"] or 0),
+        "completion_tokens_est": int(row["completion_tokens"] or 0),
+        "estimated_cost_usd": round(float(row["estimated_cost_usd"] or 0.0), 6),
+        "avg_latency_ms": int(row["avg_latency_ms"] or 0),
+        "cost_basis": "estimated_from_chars",
+        "recent": [dict(r) for r in recent],
+    }

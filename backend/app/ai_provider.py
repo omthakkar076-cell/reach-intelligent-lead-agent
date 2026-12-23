@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
+import time
 from typing import Any
 
 import httpx
 
-from .db import get_setting
+from .db import get_setting, log_ai_usage
 
 
 def get_ai_config() -> dict[str, str]:
@@ -168,38 +170,87 @@ async def _call_anthropic(prompt: str, *, system_instruction: str, api_key: str,
         return "\n".join(b.get("text", "") for b in blocks if b.get("text")).strip()
 
 
-async def generate_text(prompt: str, *, system_instruction: str) -> tuple[str | None, str, str | None]:
-    """Call configured AI provider. Returns (text, provider_label, error_if_any)."""
+async def generate_text(
+    prompt: str,
+    *,
+    system_instruction: str,
+    operation: str = "generate_text",
+    max_retries: int = 2,
+) -> tuple[str | None, str, str | None]:
+    """Call configured AI provider with exponential backoff retry & usage/cost tracking.
+
+    Returns (text, provider_label, error_if_any).
+    """
     cfg = get_ai_config()
     provider = cfg["provider"]
 
+    async def _run_with_retry(provider_name: str, model_name: str, fn: Any) -> tuple[str | None, str, str | None]:
+        label = f"{provider_name} ({model_name})"
+        t0 = time.monotonic()
+        last_err = ""
+        for attempt in range(max_retries + 1):
+            try:
+                out = await fn()
+                latency = int((time.monotonic() - t0) * 1000)
+                log_ai_usage(
+                    operation=operation,
+                    provider=provider_name,
+                    model=model_name,
+                    prompt_chars=len(prompt) + len(system_instruction),
+                    completion_chars=len(out or ""),
+                    latency_ms=latency,
+                    status="ok",
+                )
+                return out, label, None
+            except Exception as exc:
+                last_err = str(exc)
+                transient = any(code in last_err for code in ("429", "502", "503", "504", "Timeout", "ReadTimeout", "ConnectTimeout"))
+                if attempt < max_retries and transient:
+                    await asyncio.sleep(0.8 * (2 ** attempt))
+                    continue
+                break
+        latency = int((time.monotonic() - t0) * 1000)
+        log_ai_usage(
+            operation=operation,
+            provider=provider_name,
+            model=model_name,
+            prompt_chars=len(prompt) + len(system_instruction),
+            completion_chars=0,
+            latency_ms=latency,
+            status="error",
+            error_message=last_err,
+        )
+        return None, label, last_err
+
     if provider == "gemini" and cfg["gemini_api_key"]:
-        try:
-            out = await _call_gemini(
+        return await _run_with_retry(
+            "Gemini",
+            cfg["gemini_model"],
+            lambda: _call_gemini(
                 prompt,
                 system_instruction=system_instruction,
                 api_key=cfg["gemini_api_key"],
                 model=cfg["gemini_model"],
-            )
-            return out, f"Gemini ({cfg['gemini_model']})", None
-        except Exception as exc:
-            return None, f"Gemini ({cfg['gemini_model']})", str(exc)
+            ),
+        )
 
     if provider == "anthropic" and cfg["anthropic_api_key"]:
-        try:
-            out = await _call_anthropic(
+        return await _run_with_retry(
+            "Claude",
+            cfg["anthropic_model"],
+            lambda: _call_anthropic(
                 prompt,
                 system_instruction=system_instruction,
                 api_key=cfg["anthropic_api_key"],
                 model=cfg["anthropic_model"],
-            )
-            return out, f"Claude ({cfg['anthropic_model']})", None
-        except Exception as exc:
-            return None, f"Claude ({cfg['anthropic_model']})", str(exc)
+            ),
+        )
 
     if provider == "openai_compatible" and cfg["openai_api_key"]:
-        try:
-            out = await _call_openai_compatible(
+        return await _run_with_retry(
+            "OpenAI-Compatible",
+            cfg["openai_model"],
+            lambda: _call_openai_compatible(
                 [
                     {"role": "system", "content": system_instruction},
                     {"role": "user", "content": prompt},
@@ -207,10 +258,8 @@ async def generate_text(prompt: str, *, system_instruction: str) -> tuple[str | 
                 api_key=cfg["openai_api_key"],
                 base_url=cfg["openai_base_url"],
                 model=cfg["openai_model"],
-            )
-            return out, f"OpenAI-Compatible ({cfg['openai_model']})", None
-        except Exception as exc:
-            return None, f"OpenAI-Compatible ({cfg['openai_model']})", str(exc)
+            ),
+        )
 
     return None, "Local Evidence Synthesizer (No AI Key Configured)", None
 

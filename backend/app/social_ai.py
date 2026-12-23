@@ -2407,10 +2407,31 @@ async def run_social_pipeline(
         {"stage": "12-quality-assurance-publishing", "label": "QA & Approval Gate", "status": "completed", "summary": f"QA {qa_total}/100 (threshold 85) · Hash {content_hash}."},
         {"stage": "13-performance-intelligence", "label": "Performance Intelligence", "status": "completed", "summary": "Baseline tracking prepared for post-publish learnings."},
     ]
+    from .verification_engine import evaluate_quality, validate_social_content
+
+    validation = validate_social_content(
+        platform=platform,
+        caption=cr.get("caption") or "",
+        hook_line_1=cr.get("hook_line_1") or "",
+        brand_name=goals.get("brand_name") or "",
+    )
+    quality_report = evaluate_quality(
+        product="social_ai",
+        checks=[
+            {"name": "platform_char_limit", "status": "failed" if validation["issues"] else "passed", "detail": f"{validation['char_count']}/{validation['char_limit']} chars for {platform}"},
+            {"name": "unverified_claims", "status": "warning" if validation["flagged_claims"] else "passed", "detail": f"{len(validation['flagged_claims'])} claim(s) flagged for review"},
+            {"name": "brand_alignment", "status": "passed" if not any("Brand name" in w for w in validation["warnings"]) else "warning", "detail": f"Checked against brand '{goals.get('brand_name')}'"},
+            {"name": "hard_publish_gates", "status": "passed" if all(g["passed"] for g in gates) else "failed", "detail": f"{sum(1 for g in gates if g['passed'])}/{len(gates)} gates passed"},
+        ],
+        notes=validation["issues"] + validation["warnings"],
+    )
     cr["content_hash"] = content_hash
     cr["alt_text"] = alt_text
     cr["search_keywords"] = search_kws
     cr["source_mode"] = "14-Agent Pipeline"
+    cr["validation"] = validation
+    cr["verification_status"] = quality_report["verification_status"]
+    cr["quality_report"] = quality_report
     cr["qa_report"] = {"total_score": qa_total, "threshold": 85, "hard_gates_passed": all(g["passed"] for g in gates), "gates": gates, "breakdown": breakdown}
     cr["pipeline_trace"] = trace
-    return {"creative": cr, "pipeline_trace": trace}
+    return {"creative": cr, "pipeline_trace": trace, "validation": validation, "quality_report": quality_report}

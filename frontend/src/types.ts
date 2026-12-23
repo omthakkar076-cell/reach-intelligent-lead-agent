@@ -211,6 +211,69 @@ export type LeadSearchEngine = "auto" | "google_gemini" | "live_web";
 export type LeadCompanyType = "all" | "no_website" | "has_website" | "startup" | "ecommerce" | "local_smb" | "agency";
 export type LeadAccuracyMode = "standard" | "deep";
 
+export type VerificationStatus =
+  | "Verified"
+  | "Partially Verified"
+  | "Needs Review"
+  | "Unverified"
+  | "Processing Failed";
+
+export interface EmailVerificationResult {
+  email: string;
+  format_valid: boolean;
+  domain_valid: boolean;
+  mx_valid: boolean;
+  smtp_checked: boolean;
+  deliverability_confirmed: boolean;
+  is_disposable?: boolean;
+  is_placeholder?: boolean;
+  mx_records?: string[];
+  highest_tier: string;
+  verification_status: VerificationStatus;
+  notes?: string[];
+  checked_at: string;
+}
+
+export interface QualityReport {
+  product: string;
+  verification_status: VerificationStatus;
+  checks_passed: number;
+  checks_warning: number;
+  checks_failed: number;
+  checks_unverified: number;
+  total_checks: number;
+  checks: Array<{ name: string; status: "passed" | "warning" | "failed" | "unverified"; detail: string }>;
+  notes?: string[];
+  retrieved_at: string;
+}
+
+export interface ProcessingStage {
+  key: string;
+  label: string;
+  status: "pending" | "active" | "completed" | "failed";
+  detail?: string;
+}
+
+export interface ProcessingJob {
+  id: string;
+  job_type: string;
+  title: string;
+  status: "queued" | "processing" | "completed" | "partially_completed" | "failed" | "cancelled";
+  current_stage: string;
+  stages: ProcessingStage[];
+  total_records: number;
+  processed_records: number;
+  succeeded_records: number;
+  failed_records: number;
+  result?: any;
+  quality_report?: QualityReport | null;
+  error_message?: string | null;
+  cancel_requested?: boolean;
+  created_at: string;
+  updated_at: string;
+  completed_at?: string | null;
+}
+
 export interface ScrapedLead {
   company_name: string;
   domain: string;
@@ -220,6 +283,14 @@ export interface ScrapedLead {
   website_status?: "has_website" | "no_website" | "broken_or_parked";
   company_type?: "startup" | "ecommerce" | "agency" | "local_smb" | "enterprise" | "company";
   verification_level?: "verified_live" | "snippet_verified" | "unverified";
+  overall_verification_status?: VerificationStatus;
+  field_statuses?: Record<string, VerificationStatus>;
+  email_verifications?: EmailVerificationResult[];
+  primary_email_verification?: EmailVerificationResult | null;
+  phone_validations?: Array<{ raw: string; normalized: string; valid: boolean; verification_status: VerificationStatus; note: string }>;
+  is_duplicate?: boolean;
+  duplicate_reasons?: string[];
+  retrieved_at?: string;
   verified_location?: string | null;
   description: string;
   emails: string[];

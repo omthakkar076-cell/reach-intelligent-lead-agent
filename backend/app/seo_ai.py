@@ -1418,6 +1418,23 @@ async def generate_seo_blog_draft(
 
     now = utc_now()
     blog_id = existing_blog_id or f"blog_{uuid.uuid4().hex[:8]}"
+    from .verification_engine import evaluate_quality
+
+    quality_report = evaluate_quality(
+        product="seo_blog_writer",
+        checks=[
+            {"name": "brand_context_loaded", "status": "passed" if brand_kb.get("brand_name") else "warning", "detail": f"Brand: {brand_kb.get('brand_name')}"},
+            {"name": "primary_keywords_mapped", "status": "passed" if len(primary_keywords) == 3 else "warning", "detail": f"{len(primary_keywords)} primary keywords mapped"},
+            {"name": "faqs_count", "status": "passed" if len(faqs) == 15 else "warning", "detail": f"{len(faqs)} distinct FAQs generated"},
+            {"name": "verified_internal_links", "status": "passed" if len(internal_links) >= 2 else "unverified", "detail": f"{len(internal_links)} verified internal links from crawled HTTP 200 pages"},
+            {"name": "research_sources", "status": "passed" if research_sources else "unverified", "detail": f"{len(research_sources)} live web research sources retrieved"},
+        ],
+        notes=[
+            "Search volumes, keyword difficulty, DA/PA, and ranking positions are NOT estimated or invented unless retrieved from a connected API."
+        ],
+        retrieved_at=now,
+    )
+
     blog_obj = {
         "id": blog_id,
         "title": title,
@@ -1437,6 +1454,16 @@ async def generate_seo_blog_draft(
         "saved_label": "Just now",
         "created_at": now,
         "updated_at": now,
+        "retrieved_at": now,
+        "metric_provenance": {
+            "internal_links": "verified" if internal_links else "not_measured",
+            "research_sources": "verified" if research_sources else "not_measured",
+            "keyword_density": "verified",
+            "search_volume": "not_measured",
+            "ranking_position": "verified" if site.get("gsc_connected") else "not_measured",
+        },
+        "verification_status": quality_report["verification_status"],
+        "quality_report": quality_report,
         "primary_keywords": primary_keywords,
         "faqs": faqs,
         "internal_links": internal_links,

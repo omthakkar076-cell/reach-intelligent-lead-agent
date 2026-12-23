@@ -16,6 +16,12 @@ import httpx
 
 from .ai_provider import _call_anthropic, _call_gemini, _call_openai_compatible, get_ai_config
 from .db import get_active_user_id, get_conn, json_dumps, utc_now
+from .verification_engine import (
+    detect_duplicates,
+    evaluate_quality,
+    validate_phone,
+    verify_email_5tier,
+)
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -1311,7 +1317,47 @@ async def enrich_lead_batch(
             comp_keys=comp_excl,
         )
     ]
-    leads.sort(key=lambda x: (1 if x["emails"] else 0, x["fit_score"]), reverse=True)
+
+    # Stage 4: Deterministic Cross-Verification (5-tier email DNS/MX, phone format, duplicate detection)
+    leads, _dup_count = detect_duplicates(leads)
+    email_sem = asyncio.Semaphore(10)
+
+    async def _verify_lead_contacts(lead: dict[str, Any]) -> dict[str, Any]:
+        verified_emails: list[dict[str, Any]] = []
+        async with httpx.AsyncClient(timeout=6.0) as dns_client:
+            for em in (lead.get("emails") or [])[:3]:
+                async with email_sem:
+                    verified_emails.append(await verify_email_5tier(em, client=dns_client))
+        phone_checks = [validate_phone(p) for p in (lead.get("phones") or [])[:3]]
+        primary_ev = verified_emails[0] if verified_emails else None
+
+        # Honest per-field verification status
+        field_statuses = {
+            "website": "Verified" if lead.get("scrape_status") == "scraped" else ("Needs Review" if lead.get("has_website") else "Unverified"),
+            "email": primary_ev["verification_status"] if primary_ev else "Unverified",
+            "phone": phone_checks[0]["verification_status"] if phone_checks else "Unverified",
+            "company_name": "Verified" if lead.get("scrape_status") == "scraped" and lead.get("company_name") else "Partially Verified",
+            "location": "Partially Verified" if lead.get("verified_location") else "Unverified",
+        }
+        lead["email_verifications"] = verified_emails
+        lead["primary_email_verification"] = primary_ev
+        lead["phone_validations"] = phone_checks
+        lead["field_statuses"] = field_statuses
+        lead["overall_verification_status"] = (
+            "Needs Review"
+            if lead.get("is_duplicate")
+            else (
+                "Partially Verified"
+                if lead.get("scrape_status") == "scraped"
+                else "Unverified"
+            )
+        )
+        lead["retrieved_at"] = lead.get("scraped_at") or utc_now()
+        return lead
+
+    leads = await asyncio.gather(*(_verify_lead_contacts(l) for l in leads))
+    leads = list(leads)
+    leads.sort(key=lambda x: (1 if x.get("primary_email_verification", {}) and (x.get("primary_email_verification") or {}).get("mx_valid") else 0, 1 if x["emails"] else 0, x["fit_score"]), reverse=True)
     return leads
 
 
@@ -1329,7 +1375,7 @@ async def run_realtime_lead_scrape(
     exclude_domains: list[str] | None = None,
     exclude_companies: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Single-call discovery + enrichment up to 100 leads, auto-saving to Saved Reports -> Leads Scraper."""
+    """Single-call discovery + enrichment + 5-tier verification up to 100 leads."""
     disc = await discover_lead_candidates(
         industry=industry,
         service_type=service_type,
@@ -1350,16 +1396,39 @@ async def run_realtime_lead_scrape(
         exclude_companies=exclude_companies,
     )
     leads.sort(key=lambda x: (1 if x["heat_tier"] == "hot" else 0, 1 if x["emails"] else 0, x["fit_score"]), reverse=True)
+
+    # Honest quality assessment report (no fabricated accuracy %)
+    mx_valid_count = sum(1 for l in leads if (l.get("primary_email_verification") or {}).get("mx_valid"))
+    with_email_count = sum(1 for l in leads if l.get("emails"))
+    scraped_ok_count = sum(1 for l in leads if l.get("scrape_status") == "scraped")
+    dup_count = sum(1 for l in leads if l.get("is_duplicate"))
+    quality_report = evaluate_quality(
+        product="lead_scraper",
+        checks=[
+            {"name": "discovery_sources", "status": "passed" if leads else "failed", "detail": f"{len(leads)} leads retrieved via {disc['engine_used']}"},
+            {"name": "website_reachability", "status": "passed" if scraped_ok_count else "warning", "detail": f"{scraped_ok_count}/{len(leads)} websites fetched live"},
+            {"name": "email_mx_verification", "status": "passed" if mx_valid_count else ("warning" if with_email_count else "unverified"), "detail": f"{mx_valid_count}/{with_email_count} primary emails passed DNS/MX check (deliverability not confirmed without SMTP/API)"},
+            {"name": "duplicate_detection", "status": "passed" if dup_count == 0 else "warning", "detail": f"{dup_count} duplicate(s) flagged"},
+        ],
+        has_errors=len(leads) == 0,
+        notes=["Email MX verification confirms mail server existence only, not individual mailbox deliverability."],
+        retrieved_at=utc_now(),
+    )
+
     res_payload = {
         "industry": industry,
         "service_type": service_type,
         "location": location,
         "company_type": company_type,
         "accuracy_mode": accuracy_mode,
-        "engine_used": f"{disc['engine_used']} + Live Scraper",
+        "engine_used": f"{disc['engine_used']} + Live Scraper + 5-Tier DNS/MX Verifier",
         "queries_executed": disc["queries_executed"],
         "notes": disc["notes"],
         "total_leads": len(leads),
+        "duplicate_count": dup_count,
+        "mx_verified_emails": mx_valid_count,
+        "verification_status": quality_report["verification_status"],
+        "quality_report": quality_report,
         "leads": leads,
         "scraped_at": utc_now(),
     }

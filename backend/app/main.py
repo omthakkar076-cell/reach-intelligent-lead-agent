@@ -38,15 +38,23 @@ from .client_auth import (
 )
 from .config import APP_HOST, APP_PORT, FRONTEND_DIST_DIR, resolve_agent_reach_bin
 from .db import (
+    create_processing_job,
     get_active_user_id,
+    get_ai_usage_summary,
     get_conn,
+    get_processing_job,
     get_setting,
     init_db,
+    is_job_cancel_requested,
     json_dumps,
+    list_processing_jobs,
     log_system_error,
+    recover_interrupted_jobs,
+    request_job_cancel,
     reset_active_user_id,
     set_active_user_id,
     set_setting,
+    update_processing_job,
     utc_now,
 )
 from .exporter import export_json, export_markdown, export_pdf
@@ -310,6 +318,7 @@ async def _social_ai_scheduler_loop() -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
+    recover_interrupted_jobs()
     scheduler = asyncio.create_task(_social_ai_scheduler_loop())
     try:
         yield
@@ -999,6 +1008,201 @@ async def scrape_leads_route(req: LeadScrapeRequest, request: Request) -> dict[s
         exclude_domains=req.exclude_domains,
         exclude_companies=req.exclude_companies,
     )
+
+
+# ==================== ACCURACY-FIRST JOBS, VERIFICATION & AI COST ROUTES ====================
+@app.post("/api/verify/email")
+async def verify_email_route(request: Request) -> dict[str, Any]:
+    from .verification_engine import verify_email_5tier
+
+    body = await request.json()
+    email = str(body.get("email") or "").strip()
+    if not email:
+        raise HTTPException(status_code=400, detail="email is required")
+    return await verify_email_5tier(email)
+
+
+@app.get("/api/usage/ai-cost")
+async def ai_cost_usage_route() -> dict[str, Any]:
+    return get_ai_usage_summary()
+
+
+@app.get("/api/jobs")
+async def list_jobs_route(limit: int = Query(default=25), job_type: str | None = Query(default=None)) -> dict[str, Any]:
+    return {"jobs": list_processing_jobs(limit=limit, job_type=job_type)}
+
+
+@app.get("/api/jobs/{job_id}")
+async def get_job_route(job_id: str) -> dict[str, Any]:
+    job = get_processing_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return {"job": job}
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+async def cancel_job_route(job_id: str) -> dict[str, Any]:
+    job = request_job_cancel(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return {"job": job}
+
+
+@app.post("/api/leads/jobs")
+async def start_lead_scrape_job_route(req: LeadScrapeRequest, request: Request) -> dict[str, Any]:
+    """Start an accuracy-first multi-stage background lead scrape job with real progress & cancellation."""
+    _enforce_member_task_limit(request, "lead_scrape")
+    user = getattr(request.state, "client_user", None)
+    active_uid = getattr(request.state, "client_user_id", None) or "legacy_local"
+    max_cap = req.max_results
+    if user and not user.get("is_owner"):
+        max_cap = min(req.max_results, max(1, get_owner_control_limits().get("max_leads_per_scrape", 50)))
+
+    stages = [
+        {"key": "input_validation", "label": "Validating search criteria", "status": "completed", "detail": f"{req.industry} · {req.service_type} · {req.location}"},
+        {"key": "discovery", "label": "Discovering candidate businesses", "status": "active", "detail": "Querying live search engines"},
+        {"key": "enrichment", "label": "Scraping websites & contact signals", "status": "pending", "detail": ""},
+        {"key": "verification", "label": "Cross-verifying emails (DNS/MX), phones & duplicates", "status": "pending", "detail": ""},
+        {"key": "quality_check", "label": "Running quality assurance & saving report", "status": "pending", "detail": ""},
+    ]
+    job = create_processing_job(
+        job_type="lead_scrape",
+        title=f"Lead Scrape: {req.industry} · {req.service_type}",
+        stages=stages,
+        total_records=max_cap,
+    )
+    job_id = job["id"]
+
+    async def _run_job() -> None:
+        tok = set_active_user_id(active_uid)
+        try:
+            update_processing_job(job_id, status="processing", current_stage="discovery", stages=stages)
+            disc = await discover_lead_candidates(
+                industry=req.industry.strip(),
+                service_type=req.service_type.strip(),
+                location=req.location.strip() or "Global",
+                client_profile=req.client_profile.strip(),
+                company_type=req.company_type,
+                sources=req.sources,
+                engine=req.engine,
+                max_results=max_cap,
+                exclude_domains=req.exclude_domains,
+                exclude_companies=req.exclude_companies,
+            )
+            candidates = disc.get("candidates") or []
+            if is_job_cancel_requested(job_id):
+                update_processing_job(job_id, status="cancelled", current_stage="cancelled", completed=True)
+                return
+
+            stages[1]["status"] = "completed"
+            stages[1]["detail"] = f"{len(candidates)} candidates found via {disc.get('engine_used')}"
+            stages[2]["status"] = "active"
+            stages[2]["detail"] = f"Processing {len(candidates)} candidate websites in batches"
+            update_processing_job(job_id, current_stage="enrichment", stages=stages, total_records=len(candidates))
+
+            batch_size = 10
+            all_leads: list[dict[str, Any]] = []
+            failed_count = 0
+            processed = 0
+            for start in range(0, len(candidates), batch_size):
+                if is_job_cancel_requested(job_id):
+                    update_processing_job(
+                        job_id,
+                        status="cancelled",
+                        current_stage="cancelled",
+                        processed_records=processed,
+                        succeeded_records=len(all_leads),
+                        failed_records=failed_count,
+                        result={"leads": all_leads, "partial": True},
+                        completed=True,
+                    )
+                    return
+                chunk = candidates[start : start + batch_size]
+                try:
+                    enriched = await enrich_lead_batch(
+                        chunk,
+                        req.service_type.strip(),
+                        accuracy_mode=req.accuracy_mode,
+                        exclude_domains=req.exclude_domains,
+                        exclude_companies=req.exclude_companies,
+                    )
+                    all_leads.extend(enriched)
+                    failed_count += max(0, len(chunk) - len(enriched))
+                except Exception:
+                    failed_count += len(chunk)
+                processed += len(chunk)
+                update_processing_job(
+                    job_id,
+                    processed_records=processed,
+                    succeeded_records=len(all_leads),
+                    failed_records=failed_count,
+                    stages=stages,
+                )
+
+            stages[2]["status"] = "completed"
+            stages[2]["detail"] = f"{len(all_leads)} enriched ({failed_count} skipped/unreachable)"
+            stages[3]["status"] = "completed"
+            mx_ok = sum(1 for l in all_leads if (l.get("primary_email_verification") or {}).get("mx_valid"))
+            dups = sum(1 for l in all_leads if l.get("is_duplicate"))
+            stages[3]["detail"] = f"{mx_ok} MX-verified emails · {dups} duplicate(s) flagged"
+            stages[4]["status"] = "active"
+            update_processing_job(job_id, current_stage="quality_check", stages=stages)
+
+            from .verification_engine import evaluate_quality
+
+            q_report = evaluate_quality(
+                product="lead_scraper",
+                checks=[
+                    {"name": "discovery_sources", "status": "passed" if candidates else "failed", "detail": f"{len(candidates)} discovered"},
+                    {"name": "enrichment_batch", "status": "passed" if all_leads else "failed", "detail": f"{len(all_leads)} succeeded / {failed_count} failed"},
+                    {"name": "email_mx_verification", "status": "passed" if mx_ok else "warning", "detail": f"{mx_ok} passed DNS/MX check"},
+                    {"name": "duplicate_detection", "status": "passed" if dups == 0 else "warning", "detail": f"{dups} flagged"},
+                ],
+                has_errors=len(all_leads) == 0,
+            )
+            payload = {
+                "industry": req.industry.strip(),
+                "service_type": req.service_type.strip(),
+                "location": req.location.strip() or "Global",
+                "company_type": req.company_type,
+                "accuracy_mode": req.accuracy_mode,
+                "engine_used": f"{disc['engine_used']} + Deep Job + 5-Tier DNS/MX Verifier",
+                "queries_executed": disc["queries_executed"],
+                "notes": disc["notes"],
+                "total_leads": len(all_leads),
+                "duplicate_count": dups,
+                "mx_verified_emails": mx_ok,
+                "verification_status": q_report["verification_status"],
+                "quality_report": q_report,
+                "leads": all_leads,
+                "scraped_at": utc_now(),
+            }
+            if all_leads:
+                saved = save_lead_scrape_report(payload)
+                payload["saved_report_id"] = saved["id"]
+
+            stages[4]["status"] = "completed"
+            stages[4]["detail"] = f"Status: {q_report['verification_status']}"
+            final_status = "partially_completed" if (all_leads and failed_count > 0) else ("completed" if all_leads else "failed")
+            update_processing_job(
+                job_id,
+                status=final_status,
+                current_stage="done",
+                stages=stages,
+                processed_records=processed,
+                succeeded_records=len(all_leads),
+                failed_records=failed_count,
+                result=payload,
+                quality_report=q_report,
+                completed=True,
+            )
+        except Exception as exc:
+            update_processing_job(job_id, status="failed", error_message=str(exc), completed=True)
+        finally:
+            reset_active_user_id(tok)
+
+    asyncio.create_task(_run_job())
+    return {"job": job}
 
 
 @app.get("/api/leads/excluded")

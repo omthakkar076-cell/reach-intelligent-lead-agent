@@ -28,6 +28,7 @@ import {
   Zap,
 } from "lucide-react";
 import { api, getOutreachConfig } from "../api";
+import { EmailTierBadge, VerificationStatusPill } from "./ProcessingPipelineCard";
 import type {
   LeadAccuracyMode,
   LeadCompanyType,
@@ -1284,23 +1285,36 @@ export function LeadScraperPage({
                   {/* Contacts & Gaps */}
                   <div className="mt-3 grid gap-3 border-t border-zinc-200 dark:border-zinc-800 pt-3 md:grid-cols-2">
                     <div className="space-y-1.5 text-xs">
-                      <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
-                        Verified Direct Contacts
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                        <span>Direct Contacts</span>
+                        {lead.overall_verification_status && (
+                          <VerificationStatusPill status={lead.overall_verification_status} />
+                        )}
+                        {lead.is_duplicate && (
+                          <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[9.5px] font-semibold text-amber-400">
+                            Duplicate Flagged
+                          </span>
+                        )}
                       </div>
                       {lead.emails?.length > 0 ? (
                         <div className="flex flex-wrap gap-1.5">
-                          {lead.emails.map((em) => (
-                            <button
-                              key={em}
-                              type="button"
-                              onClick={() => copyValue(em, em)}
-                              className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-mono text-[11px] text-emerald-300 hover:bg-emerald-500/20"
-                            >
-                              <Mail className="h-3 w-3" />
-                              {em}
-                              {copiedKey === em ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3 opacity-60" />}
-                            </button>
-                          ))}
+                          {lead.emails.map((em) => {
+                            const ev = lead.email_verifications?.find((x) => x.email.toLowerCase() === em.toLowerCase());
+                            return (
+                              <div key={em} className="inline-flex flex-wrap items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => copyValue(em, em)}
+                                  className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-mono text-[11px] text-emerald-300 hover:bg-emerald-500/20"
+                                >
+                                  <Mail className="h-3 w-3" />
+                                  {em}
+                                  {copiedKey === em ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3 opacity-60" />}
+                                </button>
+                                {ev && <EmailTierBadge tier={ev.highest_tier} />}
+                              </div>
+                            );
+                          })}
                         </div>
                       ) : (
                         <div className="text-[11px] text-zinc-500">No public email exposed on homepage /contact /about.</div>
