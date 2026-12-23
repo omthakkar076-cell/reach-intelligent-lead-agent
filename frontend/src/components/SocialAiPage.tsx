@@ -1027,6 +1027,36 @@ export function SocialAiPage({ onNavigateSettings }: { onNavigateSettings?: () =
     }
   };
 
+  const handleRunSocialPipeline = async (
+    platform: SocialCreative["platform"] = "linkedin",
+    formatType: "carousel" | "post" | "reel_script" | "infographic" = "carousel",
+    topicOverride?: string
+  ) => {
+    setBusyMsg("Running 14-Stage Social Intelligence & Creative Workflow using your Settings brand context...");
+    setError(null);
+    try {
+      const res = await api.runSocialPipeline({
+        platform,
+        format_type: formatType,
+        topic_override: topicOverride,
+      });
+      await loadState();
+      if (res.creative) {
+        setSelectedDraftId(res.creative.id);
+        setStudioTabMap((p) => ({
+          ...p,
+          [res.creative.id]: formatType === "reel_script" ? "video" : formatType === "infographic" ? "image" : "preview",
+        }));
+        setDraftShowFilter("waiting");
+        setTab("drafts");
+      }
+    } catch (e: any) {
+      setError(e?.message || "14-stage workflow failed.");
+    } finally {
+      setBusyMsg(null);
+    }
+  };
+
   const handleGenerateFromTopic = async (topic: string, platform: SocialCreative["platform"] = "linkedin", formatType: "carousel" | "post" | "reel_script" = "carousel") => {
     setBusyMsg(`Creating ${platform.toUpperCase()} draft inspired by '${topic.slice(0, 45)}'...`);
     setError(null);
@@ -1269,6 +1299,15 @@ export function SocialAiPage({ onNavigateSettings }: { onNavigateSettings?: () =
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={Boolean(busyMsg)}
+            onClick={() => handleRunSocialPipeline("linkedin", "carousel")}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-500/40 bg-indigo-500/10 px-3.5 py-2 text-xs font-semibold text-indigo-300 hover:bg-indigo-500/20 disabled:opacity-50 transition"
+          >
+            <Rocket className="h-3.5 w-3.5" />
+            Run 14-Agent Workflow
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -2461,13 +2500,23 @@ export function SocialAiPage({ onNavigateSettings }: { onNavigateSettings?: () =
                 </button>
               ))}
             </div>
-            <button
-              type="button"
-              onClick={() => handleGenerateFromTopic(goals?.niche || "Growth Strategy", "linkedin", "carousel")}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
-            >
-              <Sparkles className="h-3.5 w-3.5" /> + New Draft
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={Boolean(busyMsg)}
+                onClick={() => handleRunSocialPipeline("linkedin", "carousel")}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-500/40 bg-indigo-500/10 px-3 py-1.5 text-xs font-semibold text-indigo-300 hover:bg-indigo-500/20 disabled:opacity-50"
+              >
+                <Rocket className="h-3.5 w-3.5" /> 14-Agent Run
+              </button>
+              <button
+                type="button"
+                onClick={() => handleGenerateFromTopic(goals?.niche || "Growth Strategy", "linkedin", "carousel")}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
+              >
+                <Sparkles className="h-3.5 w-3.5" /> + New Draft
+              </button>
+            </div>
           </div>
 
           {!activeDraft ? (
@@ -2918,6 +2967,89 @@ export function SocialAiPage({ onNavigateSettings }: { onNavigateSettings?: () =
                           "Verify any dates, cited statistics, or benchmark claims against your real brand proof before approving."}
                       </p>
                     </div>
+
+                    {/* 14-Agent Pipeline Trace & 8-Dimension QA Report */}
+                    {(cr.qa_report || cr.pipeline_trace?.length || cr.content_hash) && (
+                      <div className="rounded-xl border border-indigo-500/30 bg-indigo-500/5 p-3 space-y-2.5 text-[11px]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-indigo-300 flex items-center gap-1.5">
+                            <Rocket className="h-3.5 w-3.5" /> 14-Agent QA Report
+                          </span>
+                          {cr.qa_report && (
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                cr.qa_report.total_score >= (cr.qa_report.threshold || 85)
+                                  ? "bg-emerald-500/15 text-emerald-400"
+                                  : "bg-amber-500/15 text-amber-400"
+                              }`}
+                            >
+                              {cr.qa_report.total_score}/100 (min {cr.qa_report.threshold || 85})
+                            </span>
+                          )}
+                        </div>
+
+                        {cr.qa_report?.breakdown && (
+                          <div className="grid grid-cols-2 gap-1 text-[10px] text-zinc-300">
+                            <div>Relevance: <strong>{cr.qa_report.breakdown.strategic_relevance}/15</strong></div>
+                            <div>Originality: <strong>{cr.qa_report.breakdown.originality}/15</strong></div>
+                            <div>Usefulness: <strong>{cr.qa_report.breakdown.usefulness}/15</strong></div>
+                            <div>Factual: <strong>{cr.qa_report.breakdown.factual_reliability}/15</strong></div>
+                            <div>Brand voice: <strong>{cr.qa_report.breakdown.brand_voice}/10</strong></div>
+                            <div>Creative: <strong>{cr.qa_report.breakdown.creative_quality}/15</strong></div>
+                            <div>Platform fit: <strong>{cr.qa_report.breakdown.platform_fit}/10</strong></div>
+                            <div>Accessibility: <strong>{cr.qa_report.breakdown.accessibility}/5</strong></div>
+                          </div>
+                        )}
+
+                        {cr.qa_report?.gates && cr.qa_report.gates.length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {cr.qa_report.gates.map((g, idx) => (
+                              <span
+                                key={idx}
+                                title={g.note}
+                                className={`rounded px-1.5 py-0.5 text-[9.5px] ${
+                                  g.passed ? "bg-emerald-500/15 text-emerald-400" : "bg-rose-500/15 text-rose-400"
+                                }`}
+                              >
+                                {g.passed ? "✓" : "×"} {g.gate}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        {cr.search_keywords && cr.search_keywords.length > 0 && (
+                          <div className="text-[10px] text-zinc-400">
+                            <span className="font-semibold text-zinc-300">Keywords:</span> {cr.search_keywords.join(", ")}
+                          </div>
+                        )}
+                        {cr.alt_text && (
+                          <div className="text-[10px] text-zinc-400">
+                            <span className="font-semibold text-zinc-300">Alt text:</span> {cr.alt_text}
+                          </div>
+                        )}
+                        {cr.content_hash && (
+                          <div className="font-mono text-[9.5px] text-zinc-500">
+                            Hash: {cr.content_hash.slice(0, 16)}
+                          </div>
+                        )}
+
+                        {cr.pipeline_trace && cr.pipeline_trace.length > 0 && (
+                          <details className="pt-1 border-t border-indigo-500/20">
+                            <summary className="cursor-pointer font-semibold text-indigo-300">
+                              Pipeline trace ({cr.pipeline_trace.length} stages)
+                            </summary>
+                            <div className="mt-1.5 max-h-40 space-y-1 overflow-y-auto pr-1 text-[10px]">
+                              {cr.pipeline_trace.map((st, idx) => (
+                                <div key={idx} className="flex items-start justify-between gap-2 text-zinc-400">
+                                  <span className="truncate font-mono text-zinc-200">{st.stage}</span>
+                                  <span className="shrink-0 text-emerald-400">{st.status}</span>
+                                </div>
+                              ))}
+                            </div>
+                          </details>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
               );

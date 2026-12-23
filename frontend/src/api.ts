@@ -1082,6 +1082,32 @@ export const api = {
     return res;
   },
 
+  runSocialPipeline: async (payload: {
+    platform: SocialCreative["platform"];
+    format_type: "carousel" | "post" | "reel_script" | "infographic";
+    topic_override?: string;
+  }): Promise<{ creative: SocialCreative; qa_report?: SocialCreative["qa_report"]; pipeline_trace?: SocialCreative["pipeline_trace"] }> => {
+    const cur = runtimeMode === "vercel-cloud" ? readCloudSocial() : null;
+    const res = await request<{
+      creative: SocialCreative;
+      qa_report?: SocialCreative["qa_report"];
+      pipeline_trace?: SocialCreative["pipeline_trace"];
+    }>("/api/social-ai/pipeline/run", {
+      method: "POST",
+      body: JSON.stringify({
+        ...payload,
+        goals: cur?.goals,
+        profiles: cur?.profiles || [],
+        references: cur?.references || [],
+        trends: cur?.trends || [],
+      }),
+    });
+    if (runtimeMode === "vercel-cloud" && cur && res.creative) {
+      writeCloudSocial({ ...cur, creatives: [res.creative, ...(cur.creatives || [])] });
+    }
+    return res;
+  },
+
   generateSocialCreatives: async (payload: {
     platform: SocialCreative["platform"];
     format_type: "carousel" | "post" | "reel_script" | "thread" | "infographic";
@@ -1622,11 +1648,16 @@ export const api = {
     product?: string;
     revision_notes?: string;
     existing_blog_id?: string;
-  }) =>
-    request<{ blog: SeoBlogDraft; state: SeoAiState }>("/api/seo-ai/blogs/generate", {
+  }) => {
+    const cloudBrandGoals = runtimeMode === "vercel-cloud" ? readCloudSocial()?.goals : undefined;
+    return request<{ blog: SeoBlogDraft; state: SeoAiState }>("/api/seo-ai/blogs/generate", {
       method: "POST",
-      body: JSON.stringify(payload),
-    }),
+      body: JSON.stringify({
+        ...payload,
+        brand_goals: cloudBrandGoals,
+      }),
+    });
+  },
 
   actOnSeoBlog: (payload: {
     site_id?: string;

@@ -613,6 +613,31 @@ export interface SocialCreative {
   trend_source_url?: string;
   trend_topic?: string;
   best_post_time_label?: string;
+  content_hash?: string;
+  alt_text?: string;
+  search_keywords?: string[];
+  qa_report?: {
+    total_score: number;
+    threshold: number;
+    hard_gates_passed: boolean;
+    gates: Array<{ gate: string; passed: boolean; note: string }>;
+    breakdown: {
+      strategic_relevance: number;
+      originality: number;
+      usefulness: number;
+      factual_reliability: number;
+      brand_voice: number;
+      creative_quality: number;
+      platform_fit: number;
+      accessibility: number;
+    };
+  };
+  pipeline_trace?: Array<{
+    stage: string;
+    label: string;
+    status: "completed" | "warning" | "skipped";
+    summary: string;
+  }>;
   scheduled_for?: string | null;
   published_at?: string | null;
   publish_result?: string | null;
@@ -955,6 +980,23 @@ export interface SeoBlogDraft {
   saved_label: string;
   created_at: string;
   updated_at: string;
+  primary_keywords?: string[];
+  faqs?: Array<{ question: string; answer: string }>;
+  internal_links?: Array<{ anchor_text: string; destination_url: string; relevance_reason?: string; status?: string }>;
+  ai_search_summary?: string;
+  image_brief?: { brief: string; alt_text: string };
+  research_sources?: Array<{ title: string; url: string; note?: string }>;
+  keyword_report?: Array<{ keyword: string; body_count: number; faq_count: number; body_density_pct: number }>;
+  qa_score?: number;
+  hard_gates_passed?: boolean;
+  qa_gates?: Array<{ gate: string; passed: boolean; note: string }>;
+  content_hash?: string;
+  pipeline_trace?: Array<{
+    stage: string;
+    label: string;
+    status: "completed" | "warning" | "skipped";
+    summary: string;
+  }>;
 }
 
 export interface SeoContentPlanTask {

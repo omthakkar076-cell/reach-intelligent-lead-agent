@@ -1862,6 +1862,149 @@ export function SeoAiPage({ onOpenMainSettings }: { onOpenMainSettings?: () => v
               <label className="text-[10.5px] text-zinc-400">Article Content (Markdown)</label>
               <textarea rows={14} value={blogEditMd} onChange={(e) => setBlogEditMd(e.target.value)} className="mt-1 w-full rounded-xl border border-zinc-800 bg-zinc-900 p-3 font-mono text-[11.5px] leading-relaxed outline-none focus:border-indigo-500" />
             </div>
+            {(openBlog.pipeline_trace?.length || openBlog.qa_score !== undefined || openBlog.primary_keywords?.length || openBlog.faqs?.length) && (
+              <div className="space-y-3 rounded-xl border border-indigo-500/25 bg-zinc-900/60 p-3.5 text-[11px]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-semibold text-indigo-300 flex items-center gap-1.5">
+                    <Sparkles className="h-3.5 w-3.5" /> 8-Stage SEO Blog Writer QA &amp; Verification
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {openBlog.qa_score !== undefined && (
+                      <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${openBlog.qa_score >= 85 ? "bg-emerald-500/15 text-emerald-400" : "bg-amber-500/15 text-amber-400"}`}>
+                        QA {openBlog.qa_score}/100
+                      </span>
+                    )}
+                    {openBlog.hard_gates_passed !== undefined && (
+                      <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${openBlog.hard_gates_passed ? "bg-emerald-500/15 text-emerald-400" : "bg-rose-500/15 text-rose-400"}`}>
+                        {openBlog.hard_gates_passed ? "Hard Gates Passed" : "Review Gates"}
+                      </span>
+                    )}
+                    {openBlog.content_hash && (
+                      <span className="font-mono text-[10px] text-zinc-500" title="Approval content hash">
+                        #{openBlog.content_hash.slice(0, 10)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {openBlog.pipeline_trace && openBlog.pipeline_trace.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {openBlog.pipeline_trace.map((st, idx) => (
+                      <span
+                        key={idx}
+                        title={st.summary}
+                        className={`rounded-md border px-2 py-0.5 text-[10px] ${
+                          st.status === "completed"
+                            ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                            : "border-zinc-700 bg-zinc-950 text-zinc-400"
+                        }`}
+                      >
+                        {st.stage}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {openBlog.qa_gates && openBlog.qa_gates.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {openBlog.qa_gates.map((g, idx) => (
+                      <span
+                        key={idx}
+                        className={`rounded px-2 py-0.5 text-[10px] ${
+                          g.passed ? "bg-emerald-500/10 text-emerald-400" : "bg-amber-500/10 text-amber-300"
+                        }`}
+                        title={g.note}
+                      >
+                        {g.passed ? "✓" : "!"} {g.gate}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {(openBlog.primary_keywords?.length || openBlog.keyword_report?.length) && (
+                  <div className="space-y-1">
+                    <div className="font-semibold text-zinc-300">Primary Keywords (Body vs FAQ Density)</div>
+                    <div className="grid gap-1.5 sm:grid-cols-3">
+                      {(openBlog.keyword_report?.length
+                        ? openBlog.keyword_report
+                        : (openBlog.primary_keywords || []).map((k) => ({ keyword: k, role: "primary", body_count: 0, faq_count: 0, body_density_pct: 0 }))
+                      ).map((kr, idx) => (
+                        <div key={idx} className="rounded-lg border border-zinc-800 bg-zinc-950 p-2">
+                          <div className="font-medium text-zinc-100 truncate">{kr.keyword}</div>
+                          <div className="text-[10px] text-zinc-400 mt-0.5">
+                            Body: {kr.body_count} ({kr.body_density_pct}%) · FAQ: {kr.faq_count}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {(openBlog.internal_links?.length || openBlog.research_sources?.length) && (
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {openBlog.internal_links && openBlog.internal_links.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="font-semibold text-zinc-300">Verified Internal Links ({openBlog.internal_links.length})</div>
+                        {openBlog.internal_links.map((lk, idx) => (
+                          <div key={idx} className="truncate text-[10.5px] text-indigo-400">
+                            <a href={lk.destination_url} target="_blank" rel="noreferrer" className="hover:underline">
+                              {lk.anchor_text} → {lk.destination_url}
+                            </a>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {openBlog.research_sources && openBlog.research_sources.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="font-semibold text-zinc-300">Research Sources ({openBlog.research_sources.length})</div>
+                        {openBlog.research_sources.slice(0, 4).map((src, idx) => (
+                          <div key={idx} className="truncate text-[10.5px] text-emerald-400">
+                            <a href={src.url} target="_blank" rel="noreferrer" className="hover:underline">
+                              {src.title || src.url}
+                            </a>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {(openBlog.ai_search_summary || openBlog.image_brief) && (
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {openBlog.ai_search_summary && (
+                      <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-2">
+                        <div className="font-semibold text-zinc-300">AI Search / GEO Summary</div>
+                        <p className="mt-0.5 text-[10.5px] text-zinc-400">{openBlog.ai_search_summary}</p>
+                      </div>
+                    )}
+                    {openBlog.image_brief && (
+                      <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-2">
+                        <div className="font-semibold text-zinc-300">Image Brief &amp; Alt Text</div>
+                        <p className="mt-0.5 text-[10.5px] text-zinc-400">
+                          {openBlog.image_brief.alt_text || openBlog.image_brief.brief}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {openBlog.faqs && openBlog.faqs.length > 0 && (
+                  <details className="rounded-lg border border-zinc-800 bg-zinc-950 p-2.5">
+                    <summary className="cursor-pointer font-semibold text-zinc-200">
+                      FAQs ({openBlog.faqs.length})
+                    </summary>
+                    <div className="mt-2 max-h-48 space-y-2 overflow-y-auto pr-1">
+                      {openBlog.faqs.map((f, idx) => (
+                        <div key={idx} className="border-b border-zinc-800/70 pb-1.5 last:border-b-0">
+                          <div className="font-medium text-zinc-200">{idx + 1}. {f.question}</div>
+                          <div className="text-[10.5px] text-zinc-400 mt-0.5">{f.answer}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </details>
+                )}
+              </div>
+            )}
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-zinc-800">
               <div className="flex gap-2">
                 <button type="button" onClick={() => copyTxt(`md_${openBlog.id}`, blogEditMd)} className="rounded-xl border border-zinc-700 px-3 py-2 hover:bg-zinc-800">

@@ -120,6 +120,7 @@ from .social_ai import (
     run_autopilot_cycle,
     run_daily_8am_brief,
     run_due_daily_8am_briefs,
+    run_social_pipeline,
     save_brand_logo,
     save_reference_asset,
     scan_competitor_intelligence,
@@ -1786,6 +1787,15 @@ async def instagram_data_deletion_post_route(request: Request) -> dict[str, str]
 @app.get("/api/seo-ai/state")
 async def get_seo_ai_state_route(site_id: str | None = Query(default=None)) -> dict[str, Any]:
     return get_seo_ai_state(site_id)
+
+
+@app.post("/api/social-ai/pipeline/run")
+async def run_social_pipeline_route(payload: dict[str, Any]) -> dict[str, Any]:
+    return await run_social_pipeline(
+        platform=str(payload.get("platform") or "linkedin"),
+        format_type=str(payload.get("format_type") or "carousel"),
+        topic_override=str(payload.get("topic_override") or ""),
+    )
 
 
 @app.put("/api/seo-ai/settings")
