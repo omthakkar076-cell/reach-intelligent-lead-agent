@@ -9,6 +9,132 @@
   html.light {
     color-scheme: light;
   }
+  body {
+    font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+}
+
+/* ==================== 2027 MOTION GRAPHICS & GLASS SYSTEM ==================== */
+@keyframes aurora-drift {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.45;
+  }
+  50% {
+    transform: translate3d(3%, -2%, 0) scale(1.08);
+    opacity: 0.72;
+  }
+}
+
+@keyframes card-rise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes pulse-glow {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(99, 102, 241, 0.35);
+  }
+  50% {
+    box-shadow: 0 0 22px 2px rgba(139, 92, 246, 0.35);
+  }
+}
+
+@keyframes shimmer-sweep {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+@keyframes icon-float {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-2px);
+  }
+}
+
+@layer components {
+  .ambient-mesh {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 0;
+    overflow: hidden;
+  }
+  .ambient-orb-1 {
+    position: absolute;
+    top: -140px;
+    left: 18%;
+    width: 520px;
+    height: 520px;
+    border-radius: 9999px;
+    background: radial-gradient(circle, rgba(99, 102, 241, 0.22) 0%, rgba(139, 92, 246, 0.08) 45%, transparent 72%);
+    filter: blur(42px);
+    animation: aurora-drift 16s ease-in-out infinite;
+  }
+  .ambient-orb-2 {
+    position: absolute;
+    bottom: -160px;
+    right: 8%;
+    width: 560px;
+    height: 560px;
+    border-radius: 9999px;
+    background: radial-gradient(circle, rgba(6, 182, 212, 0.16) 0%, rgba(99, 102, 241, 0.08) 48%, transparent 74%);
+    filter: blur(48px);
+    animation: aurora-drift 20s ease-in-out infinite reverse;
+  }
+  html.light .ambient-orb-1 {
+    background: radial-gradient(circle, rgba(99, 102, 241, 0.12) 0%, transparent 70%);
+  }
+  html.light .ambient-orb-2 {
+    background: radial-gradient(circle, rgba(6, 182, 212, 0.1) 0%, transparent 70%);
+  }
+
+  .glass-panel {
+    @apply rounded-2xl border border-zinc-200/80 bg-white/80 backdrop-blur-xl shadow-sm dark:border-white/[0.08] dark:bg-zinc-900/55 dark:shadow-[0_12px_40px_-16px_rgba(0,0,0,0.65)];
+    animation: card-rise 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .glass-card-hover {
+    @apply transition-all duration-300 ease-out hover:-translate-y-0.5 hover:border-indigo-500/40 hover:shadow-[0_16px_42px_-16px_rgba(99,102,241,0.32)];
+  }
+
+  .motion-icon-wrap {
+    @apply relative flex items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500/20 via-violet-500/15 to-cyan-500/15 text-indigo-500 ring-1 ring-inset ring-indigo-400/30 transition-transform duration-300 dark:text-indigo-300;
+  }
+  .group:hover .motion-icon-wrap {
+    animation: icon-float 1.8s ease-in-out infinite;
+    @apply ring-indigo-400/60 shadow-[0_0_20px_-4px_rgba(99,102,241,0.6)];
+  }
+
+  .btn-2027 {
+    @apply relative inline-flex items-center justify-center gap-2 overflow-hidden rounded-xl bg-gradient-to-r from-indigo-600 via-violet-600 to-indigo-500 px-4 py-2.5 text-xs font-semibold text-white shadow-[0_8px_24px_-8px_rgba(99,102,241,0.75)] transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_12px_30px_-8px_rgba(139,92,246,0.9)] active:translate-y-0;
+    background-size: 200% 100%;
+  }
+  .btn-2027:hover {
+    animation: shimmer-sweep 2.2s linear infinite;
+  }
+
+  .live-halo {
+    animation: pulse-glow 2.8s ease-in-out infinite;
+  }
+
+  .page-enter {
+    animation: card-rise 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
 }
 
 ::-webkit-scrollbar {
@@ -19,9 +145,9 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(113, 113, 122, 0.35);
+  background: rgba(113, 113, 122, 0.32);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(113, 113, 122, 0.55);
+  background: rgba(99, 102, 241, 0.55);
 }

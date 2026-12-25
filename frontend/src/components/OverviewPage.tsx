@@ -130,44 +130,45 @@ export function OverviewPage({
   const aiStatus = data?.ai_status;
 
   return (
-    <div className="space-y-6">
-      {/* Executive Command Center Hero */}
-      <div className="relative overflow-hidden rounded-2xl border border-zinc-200/90 dark:border-zinc-800/90 bg-white dark:bg-zinc-900/75 p-7 shadow-sm">
-        <div className="pointer-events-none absolute -top-32 left-1/2 h-72 w-[540px] -translate-x-1/2 rounded-full bg-indigo-500/12 blur-3xl" />
+    <div className="page-enter space-y-6">
+      {/* 2027 Executive Command Center Hero */}
+      <div className="glass-panel relative overflow-hidden p-8 sm:p-10">
+        <div className="pointer-events-none absolute -top-28 left-1/4 h-72 w-72 rounded-full bg-indigo-500/20 blur-3xl" />
+        <div className="pointer-events-none absolute -bottom-28 right-1/4 h-72 w-72 rounded-full bg-cyan-500/15 blur-3xl" />
         <div className="relative mx-auto max-w-3xl text-center">
           <div className="inline-flex flex-wrap items-center justify-center gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-3 py-1 text-[11px] font-medium text-indigo-400">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-400/35 bg-gradient-to-r from-indigo-500/15 via-violet-500/15 to-cyan-500/15 px-3.5 py-1 text-[11px] font-semibold text-indigo-400 dark:text-indigo-200">
               <Sparkles className="h-3 w-3" />
-              Reach Intelligence Workspace
+              Reach Intelligence · AI Growth OS
             </span>
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 px-3 py-1 text-[11px] text-zinc-500">
-              <span className={`h-1.5 w-1.5 rounded-full ${aiStatus?.configured ? "bg-emerald-400" : "bg-amber-400"}`} />
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200/80 dark:border-white/10 bg-zinc-50/80 dark:bg-zinc-950/60 px-3 py-1 text-[11px] text-zinc-500 dark:text-zinc-300">
+              <span className={`h-1.5 w-1.5 rounded-full ${aiStatus?.configured ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]" : "bg-amber-400"}`} />
               {aiStatus?.configured ? `AI Ready · ${aiStatus.provider}` : "Configure AI Key in Settings"}
             </span>
           </div>
 
-          <h1 className="mt-4 text-2xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-50 sm:text-3xl">
+          <h1 className="mt-5 text-3xl font-bold tracking-tight text-zinc-950 dark:bg-gradient-to-r dark:from-white dark:via-indigo-100 dark:to-cyan-200 dark:bg-clip-text dark:text-transparent sm:text-4xl">
             What are we discovering today?
           </h1>
-          <p className="mt-1.5 text-sm text-zinc-500">
+          <p className="mt-2 text-sm text-zinc-500 dark:text-zinc-400">
             Scrape unique high-intent leads, benchmark up to 10 competitors, and ship Content DNA campaigns from one command center.
           </p>
 
-          <form onSubmit={handleHeroSubmit} className="mt-6 flex flex-col gap-2.5 sm:flex-row">
+          <form onSubmit={handleHeroSubmit} className="mt-7 flex flex-col gap-2.5 sm:flex-row">
             <div className="relative flex-1">
-              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
+              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-indigo-400" />
               <input
                 value={heroQuery}
                 onChange={(e) => setHeroQuery(e.target.value)}
                 placeholder="Enter a market question or competitor angle (e.g. Compare HubSpot, Pipedrive & Zoho pricing + gaps)..."
-                className="w-full rounded-xl border border-zinc-300 dark:border-zinc-700/90 bg-zinc-50 dark:bg-zinc-950/90 py-3 pl-10 pr-4 text-sm text-zinc-900 dark:text-zinc-100 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
+                className="w-full rounded-xl border border-zinc-300/90 dark:border-white/10 bg-white/90 dark:bg-zinc-950/75 py-3.5 pl-10 pr-4 text-sm text-zinc-900 dark:text-zinc-100 outline-none backdrop-blur-md transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/25"
               />
             </div>
             <button
               type="submit"
-              className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-5 py-3 text-sm font-medium text-white shadow-sm shadow-indigo-500/25 hover:opacity-95"
+              className="btn-2027 px-6 py-3.5 text-sm"
             >
-              Competitor Research
+              Launch Research
               <ArrowRight className="h-4 w-4" />
             </button>
           </form>
@@ -220,13 +221,15 @@ export function OverviewPage({
           return (
             <div
               key={card.label}
-              className="rounded-2xl border border-zinc-200/90 dark:border-zinc-800/90 bg-white dark:bg-zinc-900/65 p-4 shadow-sm transition hover:border-zinc-300 dark:hover:border-zinc-700"
+              className="group glass-panel glass-card-hover p-4"
             >
               <div className="flex items-center justify-between">
-                <span className="text-[11px] font-medium text-zinc-500">{card.label}</span>
-                <Icon className={`h-3.5 w-3.5 ${card.tone}`} />
+                <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">{card.label}</span>
+                <span className="motion-icon-wrap h-7 w-7">
+                  <Icon className={`h-3.5 w-3.5 ${card.tone}`} />
+                </span>
               </div>
-              <div className="mt-2 text-2xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
+              <div className="mt-2.5 text-2xl font-bold tracking-tight text-zinc-950 dark:text-white">
                 {card.value}
               </div>
             </div>

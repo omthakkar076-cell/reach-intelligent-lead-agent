@@ -227,10 +227,10 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
           </div>
 
           {/* Right Interactive Auth Card */}
-          <div className="lg:col-span-7 rounded-3xl border border-zinc-800 bg-zinc-900/90 backdrop-blur-xl p-7 sm:p-9 shadow-2xl flex flex-col justify-between">
+          <div className="lg:col-span-7 glass-panel rounded-3xl p-7 sm:p-9 shadow-2xl flex flex-col justify-between">
             <div>
               {/* Segmented Tab Switcher */}
-              <div className="grid grid-cols-2 p-1 rounded-2xl bg-zinc-950 border border-zinc-800 mb-7">
+              <div className="grid grid-cols-2 p-1 rounded-2xl bg-zinc-950/90 border border-white/[0.08] mb-7">
                 <button
                   type="button"
                   onClick={() => {
@@ -238,9 +238,9 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
                     setLoginError(null);
                     setNoProfilePrompt(false);
                   }}
-                  className={`py-2.5 px-4 rounded-xl text-sm font-medium transition flex items-center justify-center gap-2 ${
+                  className={`py-2.5 px-4 rounded-xl text-sm font-medium transition-all duration-200 flex items-center justify-center gap-2 ${
                     mode === "login"
-                      ? "bg-indigo-600 text-white shadow-sm"
+                      ? "bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-lg shadow-indigo-500/30"
                       : "text-zinc-400 hover:text-zinc-200"
                   }`}
                 >
@@ -253,9 +253,9 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
                     setMode("signup");
                     setSignupError(null);
                   }}
-                  className={`py-2.5 px-4 rounded-xl text-sm font-medium transition flex items-center justify-center gap-2 ${
+                  className={`py-2.5 px-4 rounded-xl text-sm font-medium transition-all duration-200 flex items-center justify-center gap-2 ${
                     mode === "signup"
-                      ? "bg-indigo-600 text-white shadow-sm"
+                      ? "bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-lg shadow-indigo-500/30"
                       : "text-zinc-400 hover:text-zinc-200"
                   }`}
                 >
