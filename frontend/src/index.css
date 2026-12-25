@@ -66,7 +66,117 @@
   }
 }
 
+@keyframes grid-scroll {
+  0% {
+    background-position: 0 0, 0 0;
+  }
+  100% {
+    background-position: 48px 48px, 48px 48px;
+  }
+}
+
+@keyframes text-flow {
+  0%, 100% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+}
+
+@keyframes orbit-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes float-y {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-7px);
+  }
+}
+
+@property --beam-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes beam-rotate {
+  to {
+    --beam-angle: 360deg;
+  }
+}
+
 @layer components {
+  .cyber-grid-bg {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 0;
+    background-image:
+      linear-gradient(to right, rgba(99, 102, 241, 0.08) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(6, 182, 212, 0.07) 1px, transparent 1px);
+    background-size: 48px 48px;
+    mask-image: radial-gradient(ellipse 85% 75% at 50% 25%, #000 35%, transparent 100%);
+    animation: grid-scroll 14s linear infinite;
+  }
+  html.light .cyber-grid-bg {
+    opacity: 0.45;
+  }
+
+  .beam-card {
+    position: relative;
+    border-radius: 1.5rem;
+    padding: 1.5px;
+    background: conic-gradient(
+      from var(--beam-angle),
+      rgba(99, 102, 241, 0.15) 0deg,
+      rgba(6, 182, 212, 0.9) 65deg,
+      rgba(168, 85, 247, 0.95) 130deg,
+      rgba(236, 72, 153, 0.75) 175deg,
+      rgba(99, 102, 241, 0.12) 240deg,
+      rgba(99, 102, 241, 0.15) 360deg
+    );
+    animation: beam-rotate 7s linear infinite;
+    box-shadow: 0 20px 60px -24px rgba(99, 102, 241, 0.45);
+  }
+  .beam-card-inner {
+    border-radius: calc(1.5rem - 1.5px);
+    @apply bg-white/95 dark:bg-[#090b13]/95 backdrop-blur-2xl;
+  }
+
+  .text-kinetic {
+    background: linear-gradient(120deg, #818cf8, #22d3ee, #c084fc, #f472b6, #818cf8);
+    background-size: 260% 260%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: text-flow 6s ease-in-out infinite;
+  }
+
+  .orbit-ring {
+    animation: orbit-spin 12s linear infinite;
+  }
+  .orbit-ring-reverse {
+    animation: orbit-spin 18s linear infinite reverse;
+  }
+  .float-slow {
+    animation: float-y 5.5s ease-in-out infinite;
+  }
+  .float-med {
+    animation: float-y 4.2s ease-in-out infinite 0.7s;
+  }
+  .float-fast {
+    animation: float-y 3.6s ease-in-out infinite 1.3s;
+  }
+
   .ambient-mesh {
     position: fixed;
     inset: 0;
@@ -76,25 +186,25 @@
   }
   .ambient-orb-1 {
     position: absolute;
-    top: -140px;
-    left: 18%;
-    width: 520px;
-    height: 520px;
+    top: -160px;
+    left: 12%;
+    width: 600px;
+    height: 600px;
     border-radius: 9999px;
-    background: radial-gradient(circle, rgba(99, 102, 241, 0.22) 0%, rgba(139, 92, 246, 0.08) 45%, transparent 72%);
-    filter: blur(42px);
-    animation: aurora-drift 16s ease-in-out infinite;
+    background: radial-gradient(circle, rgba(99, 102, 241, 0.34) 0%, rgba(168, 85, 247, 0.16) 45%, transparent 72%);
+    filter: blur(52px);
+    animation: aurora-drift 13s ease-in-out infinite;
   }
   .ambient-orb-2 {
     position: absolute;
-    bottom: -160px;
-    right: 8%;
-    width: 560px;
-    height: 560px;
+    bottom: -180px;
+    right: 6%;
+    width: 620px;
+    height: 620px;
     border-radius: 9999px;
-    background: radial-gradient(circle, rgba(6, 182, 212, 0.16) 0%, rgba(99, 102, 241, 0.08) 48%, transparent 74%);
-    filter: blur(48px);
-    animation: aurora-drift 20s ease-in-out infinite reverse;
+    background: radial-gradient(circle, rgba(6, 182, 212, 0.28) 0%, rgba(236, 72, 153, 0.12) 48%, transparent 74%);
+    filter: blur(56px);
+    animation: aurora-drift 17s ease-in-out infinite reverse;
   }
   html.light .ambient-orb-1 {
     background: radial-gradient(circle, rgba(99, 102, 241, 0.12) 0%, transparent 70%);

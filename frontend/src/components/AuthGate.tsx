@@ -162,72 +162,81 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
   };
 
   return (
-    <div className="min-h-screen bg-[#07080d] text-zinc-100 flex flex-col justify-between relative overflow-hidden">
-      {/* Subtle architectural grid & ambient glow */}
-      <div
-        className="pointer-events-none absolute inset-0 opacity-20"
-        style={{
-          backgroundImage:
-            "radial-gradient(circle at 18% 15%, rgba(99,102,241,0.22), transparent 42%), radial-gradient(circle at 85% 80%, rgba(16,185,129,0.14), transparent 40%), linear-gradient(to right, rgba(255,255,255,0.03) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.03) 1px, transparent 1px)",
-          backgroundSize: "100% 100%, 100% 100%, 48px 48px, 48px 48px",
-        }}
-      />
+    <div className="min-h-screen bg-[#04050a] text-zinc-100 flex flex-col justify-between relative overflow-hidden">
+      {/* 2027 Animated Cyber-Grid & Aurora Mesh */}
+      <div className="cyber-grid-bg" />
+      <div className="ambient-mesh">
+        <div className="ambient-orb-1" />
+        <div className="ambient-orb-2" />
+      </div>
 
       <main className="relative z-10 flex-1 flex items-center justify-center p-4 sm:p-8">
-        <div className="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-          {/* Left Brand & Security Pillar Panel */}
-          <div className="lg:col-span-5 rounded-3xl border border-zinc-800/80 bg-zinc-900/60 backdrop-blur-xl p-7 sm:p-8 flex flex-col justify-between">
-            <div>
-              <div className="flex items-center gap-3 mb-7">
-                <div className="w-11 h-11 rounded-2xl bg-indigo-600/20 border border-indigo-500/40 flex items-center justify-center text-indigo-300 shadow-lg shadow-indigo-500/10">
-                  <Sparkles className="w-5 h-5" />
-                </div>
-                <div>
-                  <h1 className="text-lg font-semibold tracking-tight text-white">Reach Intelligence</h1>
-                  <p className="text-xs text-zinc-400">Client Workspace Gateway</p>
+        <div className="w-full max-w-6xl grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
+          {/* Left 2027 Motion Graphics Hero */}
+          <div className="lg:col-span-6 space-y-7 px-2 py-4">
+            <div className="inline-flex items-center gap-2.5 rounded-full border border-indigo-400/35 bg-indigo-500/10 px-4 py-1.5 text-xs font-semibold text-indigo-200 backdrop-blur-xl">
+              <span className="h-2 w-2 rounded-full bg-cyan-400 shadow-[0_0_12px_rgba(34,211,238,1)] animate-pulse" />
+              Reach Intelligence · AI Growth OS 2027
+            </div>
+
+            {/* Orbiting AI Core Motion Graphic */}
+            <div className="relative flex items-center gap-6">
+              <div className="relative h-24 w-24 shrink-0 flex items-center justify-center">
+                <div className="orbit-ring absolute inset-0 rounded-full border border-dashed border-cyan-400/45" />
+                <div className="orbit-ring-reverse absolute inset-2 rounded-full border border-violet-400/50" />
+                <div className="live-halo flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500 via-violet-500 to-cyan-400 text-white shadow-[0_0_32px_rgba(99,102,241,0.8)]">
+                  <Sparkles className="h-7 w-7" />
                 </div>
               </div>
-
-              <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-white leading-tight mb-3">
-                Research Anything.
-                <br />
-                <span className="text-indigo-400">Verified Client Access.</span>
-              </h2>
-              <p className="text-sm text-zinc-400 leading-relaxed mb-7">
-                Sign in with your verified corporate credentials, or register a new client profile protected by Email OTP verification.
-              </p>
-
-              <div className="space-y-3.5 text-xs">
-                <div className="flex items-start gap-3 p-3 rounded-xl bg-zinc-950/60 border border-zinc-800/70">
-                  <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                  <div>
-                    <p className="font-medium text-zinc-200">Verified Email OTP Security</p>
-                    <p className="text-zinc-400 mt-0.5">
-                      Every new account verifies its Email ID with a 6-digit single-use code before permanent activation.
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-start gap-3 p-3 rounded-xl bg-zinc-950/60 border border-zinc-800/70">
-                  <Database className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5" />
-                  <div>
-                    <p className="font-medium text-zinc-200">Private Encrypted Profile</p>
-                    <p className="text-zinc-400 mt-0.5">
-                      Your profile, login credentials, and workspace history are encrypted and stored securely.
-                    </p>
-                  </div>
-                </div>
+              <div>
+                <h1 className="text-4xl sm:text-5xl font-extrabold tracking-tight leading-[1.05]">
+                  <span className="text-white">Research</span>
+                  <br />
+                  <span className="text-kinetic">Everything.</span>
+                </h1>
               </div>
             </div>
 
-            <div className="mt-7 pt-5 border-t border-zinc-800/80 text-xs text-zinc-500">
-              <p>
-                Each member workspace is strictly isolated so your research, leads, and brand creatives remain private to your profile.
-              </p>
+            <p className="text-sm sm:text-base text-zinc-400 leading-relaxed max-w-lg">
+              One autonomous workspace to scrape verified B2B leads, outrank rivals with AI SEO, launch Content DNA campaigns, and dissect competitors in real time.
+            </p>
+
+            {/* Floating Animated Capability Cards */}
+            <div className="grid grid-cols-2 gap-3 max-w-lg">
+              <div className="float-slow rounded-2xl border border-cyan-400/25 bg-zinc-900/65 p-3.5 backdrop-blur-xl">
+                <div className="flex items-center gap-2 text-xs font-semibold text-cyan-300">
+                  <span className="h-1.5 w-1.5 rounded-full bg-cyan-400" />
+                  5-Tier Lead Engine
+                </div>
+                <p className="mt-1 text-[11px] text-zinc-400">DNS/MX verified B2B leads & 1-click outreach.</p>
+              </div>
+              <div className="float-med rounded-2xl border border-fuchsia-400/25 bg-zinc-900/65 p-3.5 backdrop-blur-xl">
+                <div className="flex items-center gap-2 text-xs font-semibold text-fuchsia-300">
+                  <span className="h-1.5 w-1.5 rounded-full bg-fuchsia-400" />
+                  14-Agent Social AI
+                </div>
+                <p className="mt-1 text-[11px] text-zinc-400">Motion reels, carousels & Content DNA copy.</p>
+              </div>
+              <div className="float-fast rounded-2xl border border-emerald-400/25 bg-zinc-900/65 p-3.5 backdrop-blur-xl">
+                <div className="flex items-center gap-2 text-xs font-semibold text-emerald-300">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                  8-Stage SEO Writer
+                </div>
+                <p className="mt-1 text-[11px] text-zinc-400">GEO/AEO audits, GSC sync & 15-FAQ blogs.</p>
+              </div>
+              <div className="float-slow rounded-2xl border border-indigo-400/25 bg-zinc-900/65 p-3.5 backdrop-blur-xl">
+                <div className="flex items-center gap-2 text-xs font-semibold text-indigo-300">
+                  <span className="h-1.5 w-1.5 rounded-full bg-indigo-400" />
+                  Isolated & Encrypted
+                </div>
+                <p className="mt-1 text-[11px] text-zinc-400">Email OTP gated, private per-brand vault.</p>
+              </div>
             </div>
           </div>
 
-          {/* Right Interactive Auth Card */}
-          <div className="lg:col-span-7 glass-panel rounded-3xl p-7 sm:p-9 shadow-2xl flex flex-col justify-between">
+          {/* Right Rotating Border-Beam Login Card */}
+          <div className="lg:col-span-6 beam-card">
+            <div className="beam-card-inner p-7 sm:p-9 flex flex-col justify-between">
             <div>
               {/* Segmented Tab Switcher */}
               <div className="grid grid-cols-2 p-1 rounded-2xl bg-zinc-950/90 border border-white/[0.08] mb-7">
@@ -587,6 +596,7 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
             {/* Clean Non-Technical Footer */}
             <div className="mt-6 pt-4 border-t border-zinc-800/80 flex items-center justify-between text-[11px] text-zinc-500">
               <span>Verified Email OTP Access · Private Workspace Isolation</span>
+            </div>
             </div>
           </div>
         </div>

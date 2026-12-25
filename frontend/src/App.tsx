@@ -256,7 +256,8 @@ export default function App() {
   }
 
   return (
-    <div className="relative flex min-h-screen bg-slate-50 text-zinc-900 dark:bg-[#06070c] dark:text-zinc-100">
+    <div className="relative flex min-h-screen bg-slate-50 text-zinc-900 dark:bg-[#04050a] dark:text-zinc-100">
+      <div className="cyber-grid-bg" />
       <div className="ambient-mesh">
         <div className="ambient-orb-1" />
         <div className="ambient-orb-2" />

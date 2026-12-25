@@ -131,15 +131,16 @@ export function OverviewPage({
 
   return (
     <div className="page-enter space-y-6">
-      {/* 2027 Executive Command Center Hero */}
-      <div className="glass-panel relative overflow-hidden p-8 sm:p-10">
-        <div className="pointer-events-none absolute -top-28 left-1/4 h-72 w-72 rounded-full bg-indigo-500/20 blur-3xl" />
-        <div className="pointer-events-none absolute -bottom-28 right-1/4 h-72 w-72 rounded-full bg-cyan-500/15 blur-3xl" />
+      {/* 2027 Rotating Border-Beam Command Center Hero */}
+      <div className="beam-card">
+      <div className="beam-card-inner relative overflow-hidden p-8 sm:p-11">
+        <div className="pointer-events-none absolute -top-28 left-1/4 h-72 w-72 rounded-full bg-indigo-500/25 blur-3xl float-slow" />
+        <div className="pointer-events-none absolute -bottom-28 right-1/4 h-72 w-72 rounded-full bg-cyan-500/20 blur-3xl float-med" />
         <div className="relative mx-auto max-w-3xl text-center">
           <div className="inline-flex flex-wrap items-center justify-center gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-400/35 bg-gradient-to-r from-indigo-500/15 via-violet-500/15 to-cyan-500/15 px-3.5 py-1 text-[11px] font-semibold text-indigo-400 dark:text-indigo-200">
-              <Sparkles className="h-3 w-3" />
-              Reach Intelligence · AI Growth OS
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-400/40 bg-indigo-500/15 px-3.5 py-1 text-[11px] font-semibold text-indigo-400 dark:text-indigo-200">
+              <Sparkles className="h-3 w-3 animate-pulse" />
+              Reach Intelligence · AI Growth OS 2027
             </span>
             <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200/80 dark:border-white/10 bg-zinc-50/80 dark:bg-zinc-950/60 px-3 py-1 text-[11px] text-zinc-500 dark:text-zinc-300">
               <span className={`h-1.5 w-1.5 rounded-full ${aiStatus?.configured ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]" : "bg-amber-400"}`} />
@@ -147,8 +148,9 @@ export function OverviewPage({
             </span>
           </div>
 
-          <h1 className="mt-5 text-3xl font-bold tracking-tight text-zinc-950 dark:bg-gradient-to-r dark:from-white dark:via-indigo-100 dark:to-cyan-200 dark:bg-clip-text dark:text-transparent sm:text-4xl">
-            What are we discovering today?
+          <h1 className="mt-5 text-3xl font-extrabold tracking-tight sm:text-5xl">
+            <span className="text-zinc-950 dark:text-white">Discover Faster. </span>
+            <span className="text-kinetic">Scale Smarter.</span>
           </h1>
           <p className="mt-2 text-sm text-zinc-500 dark:text-zinc-400">
             Scrape unique high-intent leads, benchmark up to 10 competitors, and ship Content DNA campaigns from one command center.
@@ -200,6 +202,7 @@ export function OverviewPage({
             </button>
           </div>
         </div>
+      </div>
       </div>
 
       {/* Real KPI Strip */}
