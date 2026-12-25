@@ -90,7 +90,7 @@ export function Sidebar({
 
   return (
     <aside
-      className={`relative z-20 flex shrink-0 flex-col border-r border-zinc-200/70 bg-white/75 backdrop-blur-2xl transition-all duration-300 dark:border-white/[0.06] dark:bg-zinc-950/75 ${
+      className={`sticky top-0 z-20 flex h-screen shrink-0 flex-col border-r border-zinc-200/70 bg-white/80 backdrop-blur-2xl transition-all duration-300 dark:border-white/[0.06] dark:bg-zinc-950/80 ${
         collapsed ? "w-[70px]" : "w-64"
       }`}
     >
