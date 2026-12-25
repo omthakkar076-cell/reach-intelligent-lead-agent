@@ -245,13 +245,29 @@ export function ChannelsPage({
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-5">
+    <div className="page-enter space-y-6">
+      <div className="glass-panel flex flex-wrap items-center justify-between gap-4 p-5">
         <div>
-          <h1 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">Channel Connections</h1>
-          <p className="mt-0.5 text-xs text-zinc-500">
-            Manage Email & WhatsApp campaign connections plus live Agent Reach v{version || "1.6.2"} research channels.
+          <h1 className="text-lg font-bold text-zinc-900 dark:text-white">Your Brand&apos;s Channel Connections</h1>
+          <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+            Connect your own brand&apos;s Social Media accounts, Email Marketing provider, and WhatsApp Cloud API — isolated strictly to your workspace.
           </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setConfigModal("email_outreach")}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-500/40 bg-indigo-500/15 px-3.5 py-2 text-xs font-semibold text-indigo-300 hover:bg-indigo-500/25"
+          >
+            <Mail className="h-3.5 w-3.5" /> Connect Email Marketing
+          </button>
+          <button
+            type="button"
+            onClick={() => setConfigModal("whatsapp_outreach")}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25"
+          >
+            <MessageCircle className="h-3.5 w-3.5" /> Connect WhatsApp API
+          </button>
         </div>
         <button
           onClick={handleFullDiagnostics}

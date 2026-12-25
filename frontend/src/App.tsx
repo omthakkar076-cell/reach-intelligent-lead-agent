@@ -273,8 +273,8 @@ export default function App() {
         hasFullAccountAccess={hasFullAccountAccess}
       />
 
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex h-15 items-center justify-between border-b border-zinc-200/80 dark:border-zinc-800/80 bg-white/80 dark:bg-zinc-950/85 px-6 py-2.5 backdrop-blur-md">
+      <div className="relative z-10 flex min-w-0 flex-1 flex-col">
+        <header className="sticky top-0 z-30 flex h-15 items-center justify-between border-b border-zinc-200/70 bg-white/75 px-6 py-2.5 backdrop-blur-2xl dark:border-white/[0.06] dark:bg-zinc-950/75">
           <div className="flex items-center gap-2 text-xs">
             <span className="font-semibold text-zinc-900 dark:text-zinc-100">Reach Intelligence</span>
             <span className="text-zinc-400">/</span>
@@ -507,7 +507,7 @@ export default function App() {
           {nav === "lead-scraper" && (
             <LeadScraperPage
               onOpenSettings={() => setNav("settings")}
-              onOpenChannels={hasFullAccountAccess ? () => setNav("channels") : undefined}
+              onOpenChannels={() => setNav("channels")}
               onOpenSavedLeads={() => setNav("reports")}
               onSavedLeadReport={refreshData}
             />
@@ -547,24 +547,15 @@ export default function App() {
             />
           )}
 
-          {nav === "channels" &&
-            (hasFullAccountAccess ? (
-              <ChannelsPage
-                channels={channels}
-                browser={browser}
-                version={version}
-                tools={tools}
-                onUpdated={refreshData}
-              />
-            ) : (
-              <div className="rounded-2xl border border-amber-500/30 bg-amber-500/5 p-6 text-sm text-zinc-300">
-                <div className="font-semibold text-amber-300">Owner / Full Account Access Required</div>
-                <p className="mt-1 text-xs text-zinc-400">
-                  Channel integrations and Meta OAuth server settings require full account-level access granted by{" "}
-                  <span className="font-mono text-zinc-200">omthakkar076@gmail.com</span>.
-                </p>
-              </div>
-            ))}
+          {nav === "channels" && (
+            <ChannelsPage
+              channels={channels}
+              browser={browser}
+              version={version}
+              tools={tools}
+              onUpdated={refreshData}
+            />
+          )}
 
           {nav === "settings" && (
             <SettingsPage

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+﻿import React, { useEffect, useState } from "react";
 import { AlertTriangle, CheckCircle2, Code2, Copy, Crown, ExternalLink, Film, Gauge, Globe, Image as ImageIcon, KeyRound, Loader2, Mail, MessageCircle, Moon, Palette, Plus, RefreshCw, Save, ShieldCheck, Sparkles, Sun, Trash2, TrendingUp, Upload, Users, Video, Zap } from "lucide-react";
 import { api, getApiBaseUrl, getLocalAiConfig, getOutreachConfig, saveLocalAiConfig, saveOutreachConfig, setApiBaseUrl } from "../api";
 import type { AdminControlsResponse, AppSettings, BrandStrategy, ClientUser, OutreachConfig, SeoAiState, SocialBrand, SocialProfile, SocialReferenceAsset, TaskControlLimits, UserUsageSummary } from "../types";
@@ -371,7 +371,7 @@ export function SettingsPage({
         activate: true,
       });
       syncBrandEditorFromGoals(created.goals, created.brands);
-      setBrandNotice("New brand profile created — enter its <=200-word Brand Overview below and click Analyze.");
+      setBrandNotice("New brand profile created â€” enter its <=200-word Brand Overview below and click Analyze.");
     } finally {
       setBrandBusy(false);
     }
@@ -938,7 +938,7 @@ export function SettingsPage({
           <div>
             <div className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
               <TrendingUp className="h-4 w-4 text-indigo-400" />
-              Social AI — Brand Profiles & Brand Overview (Max 200 Words)
+              Social AI â€” Brand Profiles & Brand Overview (Max 200 Words)
             </div>
             <p className="mt-0.5 text-xs text-zinc-500">
               Add 1 or more brands per account. Paste a crisp &le;200-word Brand Overview so the 15-Year Strategist builds out-of-the-box trends &amp; creatives tailored to each brand.
@@ -1076,7 +1076,7 @@ export function SettingsPage({
               onChange={(e) => setBrandStage(e.target.value)}
               className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3 py-2"
             >
-              <option value="Early-Stage Startup">Early-Stage Startup (0–1 Phase)</option>
+              <option value="Early-Stage Startup">Early-Stage Startup (0â€“1 Phase)</option>
               <option value="Bootstrapped SaaS / Agency">Bootstrapped SaaS / Agency</option>
               <option value="D2C Brand (Pre-Scale)">D2C Consumer Brand</option>
               <option value="Growth-Stage Startup">Growth-Stage Startup</option>
@@ -1105,7 +1105,7 @@ export function SettingsPage({
         <div>
           <div className="mb-1 flex items-center justify-between">
             <label className="font-medium text-indigo-400">
-              Brand Overview (Max 200 Words — What you build, who buys it, differentiation &amp; founder truth)
+              Brand Overview (Max 200 Words â€” What you build, who buys it, differentiation &amp; founder truth)
             </label>
             <span className={`font-mono text-[11px] ${wordCount(brandOverview) > 200 ? "text-rose-400" : "text-zinc-400"}`}>
               {wordCount(brandOverview)} / 200 words
@@ -1119,7 +1119,7 @@ export function SettingsPage({
               const w = txt.trim().split(/\s+/).filter(Boolean);
               setBrandOverview(w.length > 200 ? w.slice(0, 200).join(" ") : txt);
             }}
-            placeholder="Describe this brand in <=200 words: exact problem solved, ideal customer, pricing/offer edge, why buyers switch to you, and what clichés in your market drive you crazy..."
+            placeholder="Describe this brand in <=200 words: exact problem solved, ideal customer, pricing/offer edge, why buyers switch to you, and what clichÃ©s in your market drive you crazy..."
             className="w-full rounded-lg border border-indigo-500/40 bg-zinc-50 dark:bg-zinc-950 p-3 leading-relaxed outline-none focus:border-indigo-500"
           />
         </div>
@@ -1153,13 +1153,13 @@ export function SettingsPage({
         </div>
       </form>
 
-      {/* Social AI — Unlimited Competitors (Names / IDs / Handles) */}
+      {/* Social AI â€” Unlimited Competitors (Names / IDs / Handles) */}
       <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-6 space-y-4 text-xs">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
               <Users className="h-4 w-4 text-indigo-400" />
-              Social AI — Tracked Competitors ({competitorsList.length} added · No Limit)
+              Social AI â€” Tracked Competitors ({competitorsList.length} added Â· No Limit)
             </div>
             <p className="mt-0.5 text-xs text-zinc-500">
               Add unlimited competitor names, page IDs, handles, or profile URLs. Social AI tracks their ads, posts &amp; winning angles continuously.
@@ -1277,7 +1277,7 @@ export function SettingsPage({
                 <div className="min-w-0">
                   <div className="truncate font-semibold text-zinc-900 dark:text-zinc-100">{c.name}</div>
                   <div className="truncate text-[10px] text-zinc-500">
-                    {c.platform.toUpperCase()} · @{c.handle}
+                    {c.platform.toUpperCase()} Â· @{c.handle}
                   </div>
                 </div>
                 <button
@@ -1294,13 +1294,13 @@ export function SettingsPage({
         )}
       </div>
 
-      {/* Social AI — Unlimited Reference Creatives & Videos Uploader */}
+      {/* Social AI â€” Unlimited Reference Creatives & Videos Uploader */}
       <div className="rounded-xl border border-indigo-500/30 bg-white dark:bg-zinc-900/60 p-6 space-y-4 text-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
               <Film className="h-4 w-4 text-indigo-400" />
-              Social AI — Reference Creatives &amp; Videos ({referencesList.length} uploaded · No Limit)
+              Social AI â€” Reference Creatives &amp; Videos ({referencesList.length} uploaded Â· No Limit)
             </div>
             <p className="mt-0.5 text-xs text-zinc-500">
               Upload unlimited winning images, carousels, and reference videos. Social AI extracts hook patterns, design layout, pacing &amp; virality DNA to power your ideas, drafts, and carousels.
@@ -1314,7 +1314,7 @@ export function SettingsPage({
             <input
               value={refTitle}
               onChange={(e) => setRefTitle(e.target.value)}
-              placeholder="e.g. Competitor Reel — Fast Hook Breakdown"
+              placeholder="e.g. Competitor Reel â€” Fast Hook Breakdown"
               className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2 outline-none focus:border-indigo-500"
             />
           </div>
@@ -1393,7 +1393,7 @@ export function SettingsPage({
                 Drop or Select Unlimited Reference Creatives &amp; Videos
               </div>
               <div className="mt-1 text-[11px] text-zinc-500">
-                Supports multi-file upload: PNG, JPG, WEBP, GIF, MP4, MOV, WEBM — zero count cap
+                Supports multi-file upload: PNG, JPG, WEBP, GIF, MP4, MOV, WEBM â€” zero count cap
               </div>
             </>
           )}
@@ -1523,7 +1523,7 @@ export function SettingsPage({
             <div>
               <div className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
                 <Globe className="h-4 w-4 text-indigo-400" />
-                SEO AI — Per-Account Integrations, Lightspeed &amp; Unique Website Code
+                SEO AI â€” Per-Account Integrations, Lightspeed &amp; Unique Website Code
               </div>
               <p className="mt-0.5 text-xs text-zinc-500">
                 Isolated per user account: add your website domain, unique page-head tracking/verification code, Lightspeed API key, PageSpeed key, and connect Google Search Console &amp; GA4.
@@ -1534,7 +1534,7 @@ export function SettingsPage({
                 seoState.site.verification.verified ? "bg-emerald-500/15 text-emerald-400" : "bg-amber-500/15 text-amber-400"
               }`}
             >
-              {seoState.site.verification.verified ? "Site Code Verified ✓" : "Code Verification Pending"}
+              {seoState.site.verification.verified ? "Site Code Verified âœ“" : "Code Verification Pending"}
             </span>
           </div>
 
@@ -1583,7 +1583,7 @@ export function SettingsPage({
                   }}
                   className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 px-2.5 py-1 text-[11px] hover:bg-zinc-800"
                 >
-                  <Copy className="h-3 w-3" /> {seoCodeCopied ? "Copied ✓" : "Copy Code"}
+                  <Copy className="h-3 w-3" /> {seoCodeCopied ? "Copied âœ“" : "Copy Code"}
                 </button>
                 <button
                   type="button"
@@ -1638,7 +1638,7 @@ export function SettingsPage({
             </div>
             <div>
               <label className="mb-1 block text-zinc-400">
-                Google OAuth Token (GSC + GA4) {seoState.site.google_oauth_connected ? "(Connected ✓)" : ""}
+                Google OAuth Token (GSC + GA4) {seoState.site.google_oauth_connected ? "(Connected âœ“)" : ""}
               </label>
               <input
                 type="password"
@@ -1675,193 +1675,6 @@ export function SettingsPage({
       )}
 
       {/* Internal Super Admin Controls, Error Logs & Roster live exclusively in the standalone Admin Portal */}
-
-      {/* Per-User SEO AI Connections: Unique Site Code, Lightspeed API Key, PageSpeed, GSC & GA4 */}
-      {seoState && (
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault();
-            setSeoBusy(true);
-            setSeoNotice(null);
-            try {
-              const s = await api.updateSeoSettings({
-                site_id: seoState.site.id,
-                domain: seoDomain.trim(),
-                site_url: seoDomain.trim(),
-                gsc_property: seoGscProp.trim(),
-                ga4_property_id: seoGa4Prop.trim(),
-                google_access_token: seoGoogleTok.trim() || undefined,
-                pagespeed_api_key: seoPsiKey.trim() || undefined,
-                lightspeed_api_key: seoLightspeedKey.trim() || undefined,
-                lightspeed_endpoint: seoLightspeedUrl.trim(),
-              });
-              setSeoState(s);
-              setSeoPsiKey("");
-              setSeoLightspeedKey("");
-              setSeoGoogleTok("");
-              setSeoNotice({ ok: true, text: `Saved SEO connections for ${s.site.domain}. Unique verification code stays private to your account.` });
-            } catch (err: any) {
-              setSeoNotice({ ok: false, text: err?.message || "Failed to save SEO settings." });
-            } finally {
-              setSeoBusy(false);
-            }
-          }}
-          className="rounded-xl border border-indigo-500/30 bg-white dark:bg-zinc-900/60 p-6 space-y-4 text-xs"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <div className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                <Globe className="h-4 w-4 text-indigo-400" />
-                SEO AI — Per-Account Integrations, Lightspeed &amp; Unique Website Code
-              </div>
-              <p className="mt-0.5 text-xs text-zinc-500">
-                Isolated per user account: add your website domain, unique page-head tracking/verification code, Lightspeed API key, PageSpeed key, and connect Google Search Console &amp; GA4.
-              </p>
-            </div>
-            <span
-              className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
-                seoState.site.verification.verified ? "bg-emerald-500/15 text-emerald-400" : "bg-amber-500/15 text-amber-400"
-              }`}
-            >
-              {seoState.site.verification.verified ? "Site Code Verified ✓" : "Code Verification Pending"}
-            </span>
-          </div>
-
-          <div className="grid gap-3 md:grid-cols-3">
-            <div>
-              <label className="mb-1 block text-zinc-400">Your Website Domain</label>
-              <input
-                value={seoDomain}
-                onChange={(e) => setSeoDomain(e.target.value)}
-                placeholder="e.g. yoursite.com"
-                className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-zinc-400">Google Search Console Property</label>
-              <input
-                value={seoGscProp}
-                onChange={(e) => setSeoGscProp(e.target.value)}
-                placeholder={`sc-domain:${seoDomain || "example.com"}`}
-                className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-zinc-400">Google Analytics 4 (GA4) Property ID</label>
-              <input
-                value={seoGa4Prop}
-                onChange={(e) => setSeoGa4Prop(e.target.value)}
-                placeholder="properties/123456789"
-                className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2"
-              />
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-indigo-500/30 bg-indigo-500/5 p-3.5 space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 font-semibold text-indigo-300">
-                <Code2 className="h-3.5 w-3.5" /> Unique Website Header Code (Paste inside &lt;head&gt; of all pages)
-              </span>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    navigator.clipboard.writeText(seoState.site.verification.script_snippet).catch(() => {});
-                    setSeoCodeCopied(true);
-                    setTimeout(() => setSeoCodeCopied(false), 1800);
-                  }}
-                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 px-2.5 py-1 text-[11px] hover:bg-zinc-800"
-                >
-                  <Copy className="h-3 w-3" /> {seoCodeCopied ? "Copied ✓" : "Copy Code"}
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    setSeoBusy(true);
-                    setSeoNotice(null);
-                    try {
-                      const r = await api.verifySeoSiteCode(seoState.site.id);
-                      setSeoState(r.state);
-                      setSeoNotice({ ok: r.verified, text: r.detail });
-                    } catch (err: any) {
-                      setSeoNotice({ ok: false, text: err?.message || "Verification failed." });
-                    } finally {
-                      setSeoBusy(false);
-                    }
-                  }}
-                  className="rounded-lg bg-indigo-600 px-3 py-1 text-[11px] font-medium text-white hover:bg-indigo-500"
-                >
-                  Verify Tag on {seoState.site.domain}
-                </button>
-              </div>
-            </div>
-            <pre className="overflow-x-auto rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 font-mono text-[10.5px] text-zinc-300">
-              {seoState.site.verification.script_snippet}
-            </pre>
-          </div>
-
-          <div className="grid gap-3 md:grid-cols-3">
-            <div>
-              <label className="mb-1 block text-zinc-400">
-                Lightspeed API Key {seoState.site.lightspeed_configured ? `(${seoState.site.lightspeed_key_masked})` : ""}
-              </label>
-              <input
-                type="password"
-                value={seoLightspeedKey}
-                onChange={(e) => setSeoLightspeedKey(e.target.value)}
-                placeholder="Your per-account Lightspeed API key"
-                className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-zinc-400">
-                Google PageSpeed API Key {seoState.site.pagespeed_configured ? `(${seoState.site.pagespeed_key_masked})` : ""}
-              </label>
-              <input
-                type="password"
-                value={seoPsiKey}
-                onChange={(e) => setSeoPsiKey(e.target.value)}
-                placeholder="AIza... (Core Web Vitals & Lighthouse)"
-                className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-zinc-400">
-                Google OAuth Token (GSC + GA4) {seoState.site.google_oauth_connected ? "(Connected ✓)" : ""}
-              </label>
-              <input
-                type="password"
-                value={seoGoogleTok}
-                onChange={(e) => setSeoGoogleTok(e.target.value)}
-                placeholder="ya29.... or connect via OAuth"
-                className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2"
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-[11px]">{seoNotice && <span className={seoNotice.ok ? "text-emerald-400" : "text-amber-400"}>{seoNotice.text}</span>}</div>
-            <div className="flex flex-wrap gap-2">
-              {seoState.site.google_oauth_available && (
-                <a
-                  href={api.getGoogleSeoOAuthStartUrl(seoState.site.id)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-500"
-                >
-                  <Zap className="h-3.5 w-3.5" /> Connect Google Search Console &amp; GA4
-                </a>
-              )}
-              <button
-                type="submit"
-                disabled={seoBusy}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
-              >
-                {seoBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
-                Save My SEO Connections
-              </button>
-            </div>
-          </div>
-        </form>
-      )}
 
     </div>
   );
