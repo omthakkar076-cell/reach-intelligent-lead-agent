@@ -214,12 +214,32 @@ export function LeadScraperPage({
   const [industry, setIndustry] = useState("E-commerce & D2C");
   const [productCategory, setProductCategory] = useState("Digital Marketing Services");
   const [serviceType, setServiceType] = useState("Website Development");
-  const [location, setLocation] = useState("India");
+  const [country, setCountry] = useState("India");
+  const [cityRegion, setCityRegion] = useState("");
   const [clientProfile, setClientProfile] = useState("");
   const [businessType, setBusinessType] = useState<LeadCompanyType>("all");
   const [websiteRequirement, setWebsiteRequirement] = useState<"any" | LeadCompanyType>("any");
   const [companyType, setCompanyType] = useState<LeadCompanyType>("all");
   const subProductOptions = PRODUCT_SUBPRODUCT_MAP[productCategory] || [];
+
+  const resolvedLocation = (() => {
+    const c = country === "Global / Worldwide" ? "" : country.trim();
+    const city = cityRegion.trim();
+    if (city && c) return `${city}, ${c}`;
+    if (city) return city;
+    if (c) return c;
+    return "Global";
+  })();
+
+  const matchesDropdownFilters = (l: ScrapedLead): boolean => {
+    const hasWeb = l.has_website !== false && l.website_status !== "no_website" && l.website_status !== "broken_or_parked";
+    if (websiteRequirement === "has_website" && !hasWeb) return false;
+    if (websiteRequirement === "no_website" && hasWeb) return false;
+    if (businessType !== "all" && businessType !== "has_website" && businessType !== "no_website") {
+      if (l.company_type !== businessType) return false;
+    }
+    return true;
+  };
   const [accuracyMode, setAccuracyMode] = useState<LeadAccuracyMode>("deep");
   const [sources, setSources] = useState<string[]>(["web", "linkedin", "instagram"]);
   const [engine, setEngine] = useState<LeadSearchEngine>("auto");
@@ -317,15 +337,25 @@ export function LeadScraperPage({
     setCampaignReport(null);
     setAutoSavedNotice(null);
     setFilterMode("all");
-    setProgressMsg(`Searching Google & internet sources for up to ${maxResults} high-intent leads...`);
+    setProgressMsg(`Searching Google & internet sources for up to ${maxResults} high-intent leads (${resolvedLocation})...`);
+
+    const normalizedIndustry = industry === "All Industries" ? "B2B businesses" : industry.trim();
+    const effectiveProfile = [
+      clientProfile.trim(),
+      productCategory && !clientProfile.toLowerCase().includes(productCategory.toLowerCase()) ? productCategory : "",
+    ]
+      .filter(Boolean)
+      .join(", ");
+    const effectiveCompanyType: LeadCompanyType =
+      websiteRequirement !== "any" ? websiteRequirement : businessType;
 
     try {
       const disc = await api.discoverLeads({
-        industry: industry.trim(),
+        industry: normalizedIndustry,
         service_type: serviceType.trim(),
-        location: location.trim() || "Global",
-        client_profile: clientProfile.trim(),
-        company_type: companyType,
+        location: resolvedLocation,
+        client_profile: effectiveProfile,
+        company_type: effectiveCompanyType,
         accuracy_mode: accuracyMode,
         sources,
         engine,
@@ -361,7 +391,8 @@ export function LeadScraperPage({
         );
         const batch = candidates.slice(i, i + chunkSize);
         const res = await api.enrichLeadBatch(batch, serviceType.trim(), accuracyMode);
-        accumulated.push(...(res.leads || []));
+        const strictlyMatched = (res.leads || []).filter(matchesDropdownFilters);
+        accumulated.push(...strictlyMatched);
         const sorted = [...accumulated].sort((a, b) => {
           const ah = a.heat_tier === "hot" ? 1 : 0;
           const bh = b.heat_tier === "hot" ? 1 : 0;
@@ -430,6 +461,7 @@ export function LeadScraperPage({
   const hasWebCheck = (l: ScrapedLead) => l.has_website !== false && l.website_status !== "no_website" && l.website_status !== "broken_or_parked";
 
   const filteredLeads = leads.filter((l) => {
+    if (!matchesDropdownFilters(l)) return false;
     if (filterMode === "hot" && l.heat_tier !== "hot") return false;
     if (filterMode === "qualified" && l.fit_score < 58 && l.heat_tier === "cold") return false;
     if (filterMode === "has_website" && !hasWebCheck(l)) return false;
@@ -655,10 +687,8 @@ export function LeadScraperPage({
               Country
             </label>
             <select
-              value={ALL_COUNTRIES.includes(location) ? location : "__custom__"}
-              onChange={(e) => {
-                if (e.target.value !== "__custom__") setLocation(e.target.value);
-              }}
+              value={ALL_COUNTRIES.includes(country) ? country : "Global / Worldwide"}
+              onChange={(e) => setCountry(e.target.value)}
               className="w-full rounded-xl border border-zinc-300/90 dark:border-white/10 bg-zinc-50 dark:bg-zinc-950/90 px-3 py-2.5 text-xs text-zinc-900 dark:text-zinc-100 outline-none transition focus:border-cyan-500 focus:ring-2 focus:ring-cyan-500/20"
             >
               {ALL_COUNTRIES.map((c) => (
@@ -666,9 +696,6 @@ export function LeadScraperPage({
                   {c}
                 </option>
               ))}
-              {!ALL_COUNTRIES.includes(location) && (
-                <option value="__custom__">Custom: {location}</option>
-              )}
             </select>
           </div>
 
@@ -771,12 +798,12 @@ export function LeadScraperPage({
         <div className="grid gap-3 md:grid-cols-5">
           <div>
             <label className="mb-1 flex items-center gap-1 text-[11px] font-medium text-zinc-500">
-              <MapPin className="h-3 w-3" /> City / Custom Region (Optional)
+              <MapPin className="h-3 w-3" /> City / State (Optional)
             </label>
             <input
-              value={location}
-              onChange={(e) => setLocation(e.target.value)}
-              placeholder="Mumbai, London, Dubai..."
+              value={cityRegion}
+              onChange={(e) => setCityRegion(e.target.value)}
+              placeholder="e.g. Mumbai, London, Texas..."
               className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2 text-xs outline-none focus:border-indigo-500"
             />
           </div>
