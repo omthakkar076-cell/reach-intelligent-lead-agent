@@ -28,6 +28,14 @@ import {
   Zap,
 } from "lucide-react";
 import { api, getOutreachConfig } from "../api";
+import {
+  ALL_COUNTRIES,
+  ALL_INDUSTRIES,
+  ALL_PRODUCTS,
+  BUSINESS_TYPE_DROPDOWN,
+  PRODUCT_SUBPRODUCT_MAP,
+  WEBSITE_REQUIREMENT_DROPDOWN,
+} from "../data/leadTaxonomy";
 import { EmailTierBadge, VerificationStatusPill } from "./ProcessingPipelineCard";
 import type {
   LeadAccuracyMode,
@@ -204,10 +212,14 @@ export function LeadScraperPage({
   onSavedLeadReport?: () => void;
 }) {
   const [industry, setIndustry] = useState("E-commerce & D2C");
+  const [productCategory, setProductCategory] = useState("Digital Marketing Services");
   const [serviceType, setServiceType] = useState("Website Development");
-  const [location, setLocation] = useState("Global");
+  const [location, setLocation] = useState("India");
   const [clientProfile, setClientProfile] = useState("");
+  const [businessType, setBusinessType] = useState<LeadCompanyType>("all");
+  const [websiteRequirement, setWebsiteRequirement] = useState<"any" | LeadCompanyType>("any");
   const [companyType, setCompanyType] = useState<LeadCompanyType>("all");
+  const subProductOptions = PRODUCT_SUBPRODUCT_MAP[productCategory] || [];
   const [accuracyMode, setAccuracyMode] = useState<LeadAccuracyMode>("deep");
   const [sources, setSources] = useState<string[]>(["web", "linkedin", "instagram"]);
   const [engine, setEngine] = useState<LeadSearchEngine>("auto");
@@ -610,87 +622,148 @@ export function LeadScraperPage({
           </button>
         </div>
 
-        {/* Industry Picker */}
-        <div className="space-y-2">
-          <label className="flex items-center gap-1.5 text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-            <Building2 className="h-3.5 w-3.5 text-indigo-400" />
-            1. Select Target Industry
-          </label>
-          <div className="flex flex-wrap gap-1.5">
-            {INDUSTRIES.map((ind) => (
-              <button
-                key={ind}
-                type="button"
-                onClick={() => setIndustry(ind)}
-                className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                  industry === ind
-                    ? "bg-indigo-600 text-white"
-                    : "border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/70 text-zinc-700 hover:border-indigo-500/50 dark:text-zinc-300"
-                }`}
-              >
-                {ind}
-              </button>
-            ))}
+        {/* Clean 6-Dropdown Targeting Matrix (Industry, Country, Product, Sub-Product, Business Type, Website Requirement) */}
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {/* 1. Industry */}
+          <div className="space-y-1">
+            <label className="flex items-center gap-1.5 text-[11.5px] font-semibold text-zinc-700 dark:text-zinc-200">
+              <Building2 className="h-3.5 w-3.5 text-indigo-400" />
+              Industry
+            </label>
+            <select
+              value={ALL_INDUSTRIES.includes(industry) ? industry : "__custom__"}
+              onChange={(e) => {
+                if (e.target.value !== "__custom__") setIndustry(e.target.value);
+              }}
+              className="w-full rounded-xl border border-zinc-300/90 dark:border-white/10 bg-zinc-50 dark:bg-zinc-950/90 px-3 py-2.5 text-xs text-zinc-900 dark:text-zinc-100 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
+            >
+              {ALL_INDUSTRIES.map((ind) => (
+                <option key={ind} value={ind}>
+                  {ind}
+                </option>
+              ))}
+              {!ALL_INDUSTRIES.includes(industry) && (
+                <option value="__custom__">Custom: {industry}</option>
+              )}
+            </select>
           </div>
-          <input
-            value={industry}
-            onChange={(e) => setIndustry(e.target.value)}
-            placeholder="Or type any custom industry (e.g. Dental Clinics, Solar Installers, Luxury Watches)..."
-            className="w-full rounded-xl border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-3.5 py-2 text-xs text-zinc-900 dark:text-zinc-100 outline-none focus:border-indigo-500"
-          />
-        </div>
 
-        {/* Service / Client Type Picker */}
-        <div className="space-y-2">
-          <label className="flex items-center gap-1.5 text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-            <Zap className="h-3.5 w-3.5 text-indigo-400" />
-            2. Type of Clients You Want (Service You Are Pitching)
-          </label>
-          <div className="flex flex-wrap gap-1.5">
-            {SERVICE_TYPES.map((svc) => (
-              <button
-                key={svc}
-                type="button"
-                onClick={() => setServiceType(svc)}
-                className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                  serviceType === svc
-                    ? "bg-emerald-600 text-white"
-                    : "border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/70 text-zinc-700 hover:border-emerald-500/50 dark:text-zinc-300"
-                }`}
-              >
-                {svc}
-              </button>
-            ))}
+          {/* 2. Country */}
+          <div className="space-y-1">
+            <label className="flex items-center gap-1.5 text-[11.5px] font-semibold text-zinc-700 dark:text-zinc-200">
+              <MapPin className="h-3.5 w-3.5 text-cyan-400" />
+              Country
+            </label>
+            <select
+              value={ALL_COUNTRIES.includes(location) ? location : "__custom__"}
+              onChange={(e) => {
+                if (e.target.value !== "__custom__") setLocation(e.target.value);
+              }}
+              className="w-full rounded-xl border border-zinc-300/90 dark:border-white/10 bg-zinc-50 dark:bg-zinc-950/90 px-3 py-2.5 text-xs text-zinc-900 dark:text-zinc-100 outline-none transition focus:border-cyan-500 focus:ring-2 focus:ring-cyan-500/20"
+            >
+              {ALL_COUNTRIES.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+              {!ALL_COUNTRIES.includes(location) && (
+                <option value="__custom__">Custom: {location}</option>
+              )}
+            </select>
           </div>
-          <input
-            value={serviceType}
-            onChange={(e) => setServiceType(e.target.value)}
-            placeholder="Or enter a custom client need (e.g. Shopify Speed Optimization, Local Google Ads)..."
-            className="w-full rounded-xl border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-3.5 py-2 text-xs text-zinc-900 dark:text-zinc-100 outline-none focus:border-indigo-500"
-          />
-        </div>
 
-        {/* Target Company Stage / Website Filter */}
-        <div className="space-y-2">
-          <label className="flex items-center gap-1.5 text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-            <Rocket className="h-3.5 w-3.5 text-indigo-400" />
-            3. Business Type & Website Requirement Filter
-          </label>
-          <div className="flex flex-wrap gap-1.5">
-            {COMPANY_TYPE_OPTIONS.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setCompanyType(opt.id)}
-                className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                  companyType === opt.id
-                    ? "bg-amber-600 text-white"
-                    : "border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/70 text-zinc-700 hover:border-amber-500/50 dark:text-zinc-300"
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
+          {/* 3. Product Category */}
+          <div className="space-y-1">
+            <label className="flex items-center gap-1.5 text-[11.5px] font-semibold text-zinc-700 dark:text-zinc-200">
+              <Zap className="h-3.5 w-3.5 text-violet-400" />
+              Product / Service Category
+            </label>
+            <select
+              value={productCategory}
+              onChange={(e) => {
+                const nextProd = e.target.value;
+                setProductCategory(nextProd);
+                const subs = PRODUCT_SUBPRODUCT_MAP[nextProd] || [];
+                setServiceType(subs[0] || nextProd);
+              }}
+              className="w-full rounded-xl border border-zinc-300/90 dark:border-white/10 bg-zinc-50 dark:bg-zinc-950/90 px-3 py-2.5 text-xs text-zinc-900 dark:text-zinc-100 outline-none transition focus:border-violet-500 focus:ring-2 focus:ring-violet-500/20"
+            >
+              {ALL_PRODUCTS.map((prod) => (
+                <option key={prod} value={prod}>
+                  {prod}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* 4. Sub-Product (Cascading based on Product) */}
+          <div className="space-y-1">
+            <label className="flex items-center gap-1.5 text-[11.5px] font-semibold text-zinc-700 dark:text-zinc-200">
+              <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
+              Sub-Product / Specific Service
+            </label>
+            <select
+              value={subProductOptions.includes(serviceType) ? serviceType : "__custom__"}
+              onChange={(e) => {
+                if (e.target.value !== "__custom__") setServiceType(e.target.value);
+              }}
+              className="w-full rounded-xl border border-zinc-300/90 dark:border-white/10 bg-zinc-50 dark:bg-zinc-950/90 px-3 py-2.5 text-xs text-zinc-900 dark:text-zinc-100 outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20"
+            >
+              {subProductOptions.map((sub) => (
+                <option key={sub} value={sub}>
+                  {sub}
+                </option>
+              ))}
+              {!subProductOptions.includes(serviceType) && (
+                <option value="__custom__">Custom: {serviceType}</option>
+              )}
+            </select>
+          </div>
+
+          {/* 5. Business Type */}
+          <div className="space-y-1">
+            <label className="flex items-center gap-1.5 text-[11.5px] font-semibold text-zinc-700 dark:text-zinc-200">
+              <Rocket className="h-3.5 w-3.5 text-amber-400" />
+              Business Type
+            </label>
+            <select
+              value={businessType}
+              onChange={(e) => {
+                const next = e.target.value as LeadCompanyType;
+                setBusinessType(next);
+                setCompanyType(websiteRequirement !== "any" ? websiteRequirement : next);
+              }}
+              className="w-full rounded-xl border border-zinc-300/90 dark:border-white/10 bg-zinc-50 dark:bg-zinc-950/90 px-3 py-2.5 text-xs text-zinc-900 dark:text-zinc-100 outline-none transition focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20"
+            >
+              {BUSINESS_TYPE_DROPDOWN.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* 6. Website Requirement */}
+          <div className="space-y-1">
+            <label className="flex items-center gap-1.5 text-[11.5px] font-semibold text-zinc-700 dark:text-zinc-200">
+              <Globe className="h-3.5 w-3.5 text-fuchsia-400" />
+              Website Requirement
+            </label>
+            <select
+              value={websiteRequirement}
+              onChange={(e) => {
+                const next = e.target.value as "any" | LeadCompanyType;
+                setWebsiteRequirement(next);
+                setCompanyType(next !== "any" ? next : businessType);
+              }}
+              className="w-full rounded-xl border border-zinc-300/90 dark:border-white/10 bg-zinc-50 dark:bg-zinc-950/90 px-3 py-2.5 text-xs text-zinc-900 dark:text-zinc-100 outline-none transition focus:border-fuchsia-500 focus:ring-2 focus:ring-fuchsia-500/20"
+            >
+              {WEBSITE_REQUIREMENT_DROPDOWN.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
           </div>
         </div>
 
@@ -698,12 +771,12 @@ export function LeadScraperPage({
         <div className="grid gap-3 md:grid-cols-5">
           <div>
             <label className="mb-1 flex items-center gap-1 text-[11px] font-medium text-zinc-500">
-              <MapPin className="h-3 w-3" /> Target Location
+              <MapPin className="h-3 w-3" /> City / Custom Region (Optional)
             </label>
             <input
               value={location}
               onChange={(e) => setLocation(e.target.value)}
-              placeholder="Global, India, Mumbai..."
+              placeholder="Mumbai, London, Dubai..."
               className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2 text-xs outline-none focus:border-indigo-500"
             />
           </div>
