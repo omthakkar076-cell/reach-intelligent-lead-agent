@@ -23,7 +23,11 @@
   },
   "rewrites": [
     {
-      "source": "/api/((?!daily-social$).*)",
+      "source": "/api/admin/(.*)",
+      "destination": "/api/admin?__path=admin/$1"
+    },
+    {
+      "source": "/api/((?!daily-social$|admin/).*)",
       "destination": "/api/index?__path=$1"
     },
     {

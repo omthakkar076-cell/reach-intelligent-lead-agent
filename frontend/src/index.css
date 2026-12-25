@@ -9,6 +9,242 @@
   html.light {
     color-scheme: light;
   }
+  body {
+    font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+}
+
+/* ==================== 2027 MOTION GRAPHICS & GLASS SYSTEM ==================== */
+@keyframes aurora-drift {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.45;
+  }
+  50% {
+    transform: translate3d(3%, -2%, 0) scale(1.08);
+    opacity: 0.72;
+  }
+}
+
+@keyframes card-rise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes pulse-glow {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(99, 102, 241, 0.35);
+  }
+  50% {
+    box-shadow: 0 0 22px 2px rgba(139, 92, 246, 0.35);
+  }
+}
+
+@keyframes shimmer-sweep {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+@keyframes icon-float {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-2px);
+  }
+}
+
+@keyframes grid-scroll {
+  0% {
+    background-position: 0 0, 0 0;
+  }
+  100% {
+    background-position: 48px 48px, 48px 48px;
+  }
+}
+
+@keyframes text-flow {
+  0%, 100% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+}
+
+@keyframes orbit-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes float-y {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-7px);
+  }
+}
+
+@property --beam-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes beam-rotate {
+  to {
+    --beam-angle: 360deg;
+  }
+}
+
+@layer components {
+  .cyber-grid-bg {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 0;
+    background-image:
+      linear-gradient(to right, rgba(99, 102, 241, 0.08) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(6, 182, 212, 0.07) 1px, transparent 1px);
+    background-size: 48px 48px;
+    mask-image: radial-gradient(ellipse 85% 75% at 50% 25%, #000 35%, transparent 100%);
+    animation: grid-scroll 14s linear infinite;
+  }
+  html.light .cyber-grid-bg {
+    opacity: 0.45;
+  }
+
+  .beam-card {
+    position: relative;
+    border-radius: 1.5rem;
+    padding: 1.5px;
+    background: conic-gradient(
+      from var(--beam-angle),
+      rgba(99, 102, 241, 0.15) 0deg,
+      rgba(6, 182, 212, 0.9) 65deg,
+      rgba(168, 85, 247, 0.95) 130deg,
+      rgba(236, 72, 153, 0.75) 175deg,
+      rgba(99, 102, 241, 0.12) 240deg,
+      rgba(99, 102, 241, 0.15) 360deg
+    );
+    animation: beam-rotate 7s linear infinite;
+    box-shadow: 0 20px 60px -24px rgba(99, 102, 241, 0.45);
+  }
+  .beam-card-inner {
+    border-radius: calc(1.5rem - 1.5px);
+    @apply bg-white/95 dark:bg-[#090b13]/95 backdrop-blur-2xl;
+  }
+
+  .text-kinetic {
+    background: linear-gradient(120deg, #818cf8, #22d3ee, #c084fc, #f472b6, #818cf8);
+    background-size: 260% 260%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: text-flow 6s ease-in-out infinite;
+  }
+
+  .orbit-ring {
+    animation: orbit-spin 12s linear infinite;
+  }
+  .orbit-ring-reverse {
+    animation: orbit-spin 18s linear infinite reverse;
+  }
+  .float-slow {
+    animation: float-y 5.5s ease-in-out infinite;
+  }
+  .float-med {
+    animation: float-y 4.2s ease-in-out infinite 0.7s;
+  }
+  .float-fast {
+    animation: float-y 3.6s ease-in-out infinite 1.3s;
+  }
+
+  .ambient-mesh {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 0;
+    overflow: hidden;
+  }
+  .ambient-orb-1 {
+    position: absolute;
+    top: -160px;
+    left: 12%;
+    width: 600px;
+    height: 600px;
+    border-radius: 9999px;
+    background: radial-gradient(circle, rgba(99, 102, 241, 0.34) 0%, rgba(168, 85, 247, 0.16) 45%, transparent 72%);
+    filter: blur(52px);
+    animation: aurora-drift 13s ease-in-out infinite;
+  }
+  .ambient-orb-2 {
+    position: absolute;
+    bottom: -180px;
+    right: 6%;
+    width: 620px;
+    height: 620px;
+    border-radius: 9999px;
+    background: radial-gradient(circle, rgba(6, 182, 212, 0.28) 0%, rgba(236, 72, 153, 0.12) 48%, transparent 74%);
+    filter: blur(56px);
+    animation: aurora-drift 17s ease-in-out infinite reverse;
+  }
+  html.light .ambient-orb-1 {
+    background: radial-gradient(circle, rgba(99, 102, 241, 0.12) 0%, transparent 70%);
+  }
+  html.light .ambient-orb-2 {
+    background: radial-gradient(circle, rgba(6, 182, 212, 0.1) 0%, transparent 70%);
+  }
+
+  .glass-panel {
+    @apply rounded-2xl border border-zinc-200/80 bg-white/80 backdrop-blur-xl shadow-sm dark:border-white/[0.08] dark:bg-zinc-900/55 dark:shadow-[0_12px_40px_-16px_rgba(0,0,0,0.65)];
+    animation: card-rise 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .glass-card-hover {
+    @apply transition-all duration-300 ease-out hover:-translate-y-0.5 hover:border-indigo-500/40 hover:shadow-[0_16px_42px_-16px_rgba(99,102,241,0.32)];
+  }
+
+  .motion-icon-wrap {
+    @apply relative flex items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500/20 via-violet-500/15 to-cyan-500/15 text-indigo-500 ring-1 ring-inset ring-indigo-400/30 transition-transform duration-300 dark:text-indigo-300;
+  }
+  .group:hover .motion-icon-wrap {
+    animation: icon-float 1.8s ease-in-out infinite;
+    @apply ring-indigo-400/60 shadow-[0_0_20px_-4px_rgba(99,102,241,0.6)];
+  }
+
+  .btn-2027 {
+    @apply relative inline-flex items-center justify-center gap-2 overflow-hidden rounded-xl bg-gradient-to-r from-indigo-600 via-violet-600 to-indigo-500 px-4 py-2.5 text-xs font-semibold text-white shadow-[0_8px_24px_-8px_rgba(99,102,241,0.75)] transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_12px_30px_-8px_rgba(139,92,246,0.9)] active:translate-y-0;
+    background-size: 200% 100%;
+  }
+  .btn-2027:hover {
+    animation: shimmer-sweep 2.2s linear infinite;
+  }
+
+  .live-halo {
+    animation: pulse-glow 2.8s ease-in-out infinite;
+  }
+
+  .page-enter {
+    animation: card-rise 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
 }
 
 ::-webkit-scrollbar {
@@ -19,9 +255,9 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(113, 113, 122, 0.35);
+  background: rgba(113, 113, 122, 0.32);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(113, 113, 122, 0.55);
+  background: rgba(99, 102, 241, 0.55);
 }

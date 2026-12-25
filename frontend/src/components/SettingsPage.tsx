@@ -16,7 +16,10 @@ export function SettingsPage({
   onToggleTheme: (next: "dark" | "light") => void;
   currentUser?: ClientUser | null;
 }) {
-  const hasFullAccountAccess = Boolean(currentUser?.is_owner);
+  // Internal Super Admin UI is strictly separated into the standalone admin/ portal.
+  // Legacy inline admin view stays disabled unless explicitly opted in during local migration testing.
+  const hasFullAccountAccess =
+    Boolean(currentUser?.is_owner) && import.meta.env.VITE_ENABLE_LEGACY_ADMIN === "true";
 
   const [clients, setClients] = useState<ClientUser[]>([]);
   const [clientsLoading, setClientsLoading] = useState(false);
@@ -1671,52 +1674,7 @@ export function SettingsPage({
         </form>
       )}
 
-      {hasFullAccountAccess && currentUser && (
-        <form onSubmit={handleSaveLimits} className="rounded-2xl border border-indigo-500/30 bg-white dark:bg-zinc-900/70 p-5 text-xs space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <div className="flex items-center gap-2 font-semibold text-sm text-zinc-900 dark:text-zinc-100">
-                <Gauge className="h-4 w-4 text-indigo-400" />
-                API Key &amp; Per-Task Control Limits (Member Workspaces)
-              </div>
-              <p className="text-[11px] text-zinc-500 mt-0.5">
-                Controls daily task quotas and lead caps applied to all member accounts. Owner (<span className="font-mono">omthakkar076@gmail.com</span>) is exempt.
-              </p>
-            </div>
-            <button
-              type="submit"
-              disabled={limitsSaving}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-60"
-            >
-              {limitsSaving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
-              Save Control Limits
-            </button>
-          </div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-            {[
-              { k: "lead_scrape_per_day", label: "Lead Scrapes / Day" },
-              { k: "max_leads_per_scrape", label: "Max Leads / Scrape" },
-              { k: "research_per_day", label: "Research Runs / Day" },
-              { k: "social_ai_per_day", label: "Social AI Calls / Day" },
-              { k: "outreach_per_day", label: "Outreach Triggers / Day" },
-              { k: "ai_calls_per_day", label: "AI Chat & Pitch / Day" },
-            ].map((item) => (
-              <div key={item.k}>
-                <label className="block text-[11px] text-zinc-400 mb-1">{item.label}</label>
-                <input
-                  type="number"
-                  min={0}
-                  max={10000}
-                  value={limits[item.k as keyof TaskControlLimits]}
-                  onChange={(e) => setLimits((prev) => ({ ...prev, [item.k]: Math.max(0, Number(e.target.value) || 0) }))}
-                  className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-2.5 py-1.5 font-mono text-xs"
-                />
-              </div>
-            ))}
-          </div>
-          {limitsNotice && <div className="text-[11px] text-emerald-400">{limitsNotice}</div>}
-        </form>
-      )}
+      {/* Internal Super Admin Controls, Error Logs & Roster live exclusively in the standalone Admin Portal */}
 
       {/* Per-User SEO AI Connections: Unique Site Code, Lightspeed API Key, PageSpeed, GSC & GA4 */}
       {seoState && (
@@ -1905,167 +1863,6 @@ export function SettingsPage({
         </form>
       )}
 
-      {hasFullAccountAccess && currentUser && (
-        <div className="rounded-2xl border border-amber-500/30 bg-white dark:bg-zinc-900/70 p-5 text-xs space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400">
-                <Crown className="h-4 w-4" />
-              </div>
-              <div>
-                <div className="font-semibold text-sm text-zinc-900 dark:text-zinc-100">
-                  Owner Admin &amp; Member Directory
-                </div>
-                <div className="text-[11px] text-zinc-500">
-                  Exclusive Admin: <span className="font-mono text-amber-400">omthakkar076@gmail.com</span> · All other signups receive isolated Member access
-                </div>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={loadClients}
-              disabled={clientsLoading}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-300 dark:border-zinc-700 px-3 py-1.5 font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${clientsLoading ? "animate-spin" : ""}`} />
-              Refresh Roster ({clients.length})
-            </button>
-          </div>
-
-          {clientsError && (
-            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-rose-300">
-              {clientsError}
-            </div>
-          )}
-
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-zinc-200 dark:border-zinc-800 text-[11px] text-zinc-500 uppercase">
-                  <th className="py-2 pr-3">Profile / Company</th>
-                  <th className="py-2 pr-3">Contact</th>
-                  <th className="py-2 pr-3">Role</th>
-                  <th className="py-2 pr-3">Status</th>
-                  <th className="py-2 text-right">Owner Controls</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-zinc-200/70 dark:divide-zinc-800/70">
-                {clients.map((c) => (
-                  <tr key={c.id} className="align-middle">
-                    <td className="py-2.5 pr-3">
-                      <div className="font-semibold text-zinc-900 dark:text-zinc-100">{c.name}</div>
-                      <div className="text-[11px] text-zinc-500">{c.company_name}</div>
-                    </td>
-                    <td className="py-2.5 pr-3">
-                      <div className="font-mono text-[11px] text-zinc-700 dark:text-zinc-300">{c.email}</div>
-                      <div className="font-mono text-[11px] text-zinc-500">{c.mobile}</div>
-                    </td>
-                    <td className="py-2.5 pr-3">
-                      {c.is_owner ? (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 border border-amber-500/40 px-2.5 py-0.5 text-[10px] font-semibold text-amber-300">
-                          <Crown className="h-3 w-3" /> Owner · Admin
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-zinc-800 border border-zinc-700 px-2.5 py-0.5 text-[10px] text-zinc-300">
-                          <Users className="h-3 w-3" /> Member
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-2.5 pr-3">
-                      <span
-                        className={`text-[11px] font-medium ${
-                          c.is_active !== false ? "text-emerald-400" : "text-rose-400"
-                        }`}
-                      >
-                        {c.is_active !== false ? "Active" : "Paused"}
-                      </span>
-                    </td>
-                    <td className="py-2.5 text-right space-x-2 whitespace-nowrap">
-                      {c.is_owner ? (
-                        <span className="text-[11px] text-zinc-500">Protected Owner</span>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={clientBusyId === c.id}
-                          onClick={() => toggleClientActive(c)}
-                          className="rounded-lg border border-zinc-700 px-2.5 py-1 text-[11px] hover:bg-zinc-800"
-                        >
-                          {c.is_active !== false ? "Pause Access" : "Activate"}
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-                {!clients.length && !clientsLoading && (
-                  <tr>
-                    <td colSpan={5} className="py-4 text-center text-zinc-500">
-                      No registered member profiles found yet.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {hasFullAccountAccess && (
-        <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-5 text-xs space-y-4">
-          <div className="font-semibold text-sm text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
-            <ShieldCheck className="h-4 w-4 text-emerald-400" />
-            Backend Security Services, Runtime &amp; System Error Log (Owner Only)
-          </div>
-          {adminControls?.auth_status && (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
-                <div className="text-[11px] text-zinc-500">Profile Database</div>
-                <div className="mt-1 font-mono font-medium text-emerald-400">
-                  {adminControls.auth_status.storage_configured
-                    ? adminControls.auth_status.storage_backend
-                    : "Not Configured"}
-                </div>
-              </div>
-              <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
-                <div className="text-[11px] text-zinc-500">Email OTP Provider</div>
-                <div className="mt-1 font-mono font-medium text-emerald-400">
-                  {adminControls.auth_status.email_otp_configured
-                    ? adminControls.auth_status.email_otp_provider
-                    : "Not Configured"}
-                </div>
-              </div>
-              <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
-                <div className="text-[11px] text-zinc-500">Runtime Engine</div>
-                <div className="mt-1 font-mono text-zinc-200">
-                  {settings?.runtime || "local"} · {settings?.agent_reach_bin || "Ready"}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {adminControls?.error_logs?.length ? (
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-semibold text-amber-300 flex items-center gap-1.5">
-                <AlertTriangle className="h-3.5 w-3.5" />
-                Recent Backend Errors ({adminControls.error_logs.length})
-              </div>
-              <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
-                {adminControls.error_logs.map((er) => (
-                  <div key={er.id} className="rounded-lg border border-rose-500/20 bg-rose-500/5 px-3 py-2 text-[11px]">
-                    <div className="flex items-center justify-between text-rose-300 font-mono">
-                      <span>[{er.source}] {er.code}</span>
-                      <span className="text-zinc-500">{er.created_at}</span>
-                    </div>
-                    <div className="text-zinc-300 mt-0.5">{er.message}</div>
-                    {er.user_email && <div className="text-zinc-500 text-[10px]">User: {er.user_email}</div>}
-                  </div>
-                ))}
-              </div>
-            </div>
-          ) : (
-            <div className="text-zinc-500">No backend technical errors recorded.</div>
-          )}
-        </div>
-      )}
     </div>
   );
 }
