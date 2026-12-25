@@ -16,7 +16,10 @@ export function SettingsPage({
   onToggleTheme: (next: "dark" | "light") => void;
   currentUser?: ClientUser | null;
 }) {
-  const hasFullAccountAccess = Boolean(currentUser?.is_owner);
+  // Internal Super Admin UI is strictly separated into the standalone admin/ portal.
+  // Legacy inline admin view stays disabled unless explicitly opted in during local migration testing.
+  const hasFullAccountAccess =
+    Boolean(currentUser?.is_owner) && import.meta.env.VITE_ENABLE_LEGACY_ADMIN === "true";
 
   const [clients, setClients] = useState<ClientUser[]>([]);
   const [clientsLoading, setClientsLoading] = useState(false);
