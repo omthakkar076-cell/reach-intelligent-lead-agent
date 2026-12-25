@@ -237,14 +237,15 @@ export default function App() {
   };
 
   const brandInitial = (clientUser?.name || brandProfile?.brand_name || "R").trim().charAt(0).toUpperCase();
-  const hasFullAccountAccess = Boolean(clientUser?.is_owner);
+  const hasFullAccountAccess = false;
 
   if (sessionChecking) {
     return (
-      <div className="min-h-screen bg-[#07080d] text-zinc-200 flex items-center justify-center">
-        <div className="flex items-center gap-3 px-5 py-3 rounded-2xl border border-zinc-800 bg-zinc-900/80 text-sm">
+      <div className="relative min-h-screen bg-[#06070c] text-zinc-200 flex items-center justify-center overflow-hidden">
+        <div className="ambient-mesh"><div className="ambient-orb-1" /><div className="ambient-orb-2" /></div>
+        <div className="relative z-10 glass-panel flex items-center gap-3 px-6 py-3.5 text-sm">
           <Loader2 className="h-4 w-4 animate-spin text-indigo-400" />
-          <span>Checking client session...</span>
+          <span>Launching workspace...</span>
         </div>
       </div>
     );
@@ -255,7 +256,12 @@ export default function App() {
   }
 
   return (
-    <div className="flex min-h-screen bg-slate-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
+    <div className="relative flex min-h-screen bg-slate-50 text-zinc-900 dark:bg-[#04050a] dark:text-zinc-100">
+      <div className="cyber-grid-bg" />
+      <div className="ambient-mesh">
+        <div className="ambient-orb-1" />
+        <div className="ambient-orb-2" />
+      </div>
       <Sidebar
         active={nav}
         onSelect={(id) => {
@@ -347,15 +353,9 @@ export default function App() {
                       </div>
                     </div>
                     <div className="mt-2 flex flex-wrap gap-1.5 text-[10px]">
-                      {hasFullAccountAccess ? (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 border border-amber-500/40 px-2 py-0.5 font-semibold text-amber-300">
-                          Account Owner · Admin Access
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/10 border border-indigo-500/30 px-2 py-0.5 text-indigo-300">
-                          Member Workspace
-                        </span>
-                      )}
+                      <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/15 border border-indigo-500/30 px-2.5 py-0.5 font-medium text-indigo-300">
+                        Workspace Member
+                      </span>
                       <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 text-emerald-400">
                         Email Verified
                       </span>

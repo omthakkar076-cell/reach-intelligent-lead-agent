@@ -1,0 +1,374 @@
+/**
+ * Dedicated Super Admin API Router (/api/admin/*).
+ * Completely isolated from Customer Portal routes & sessions:
+ * - Requires dedicated `reach_admin_session` cookie (HttpOnly; SameSite=Strict; 12h TTL).
+ * - Requires `users.is_super_admin = true` verified directly against Neon PostgreSQL on every request.
+ * - Zero public signup endpoint.
+ * - Records every admin action to `audit_logs` and every security event to `security_logs`.
+ */
+import crypto from "node:crypto";
+import { dbHealthCheck, getSql, isDatabaseConfigured } from "./_db.mjs";
+import {
+  ADMIN_SESSION_COOKIE,
+  ADMIN_SESSION_TTL_S,
+  buildSessionCookie,
+  checkRateLimit,
+  getAdminSessionSecret,
+  signSessionToken,
+  validateCsrfOrigin,
+  verifySessionToken,
+} from "./_auth.mjs";
+import { logAuditEvent, logSecurityEvent } from "./_audit.mjs";
+
+function parseCookies(request) {
+  const raw = request.headers.get("cookie") || "";
+  const out = {};
+  for (const part of raw.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    try {
+      out[k] = decodeURIComponent(v);
+    } catch {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function json(data, status = 200, extraHeaders = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      ...extraHeaders,
+    },
+  });
+}
+
+function verifyScryptPassword(password, storedHash) {
+  try {
+    const [scheme, saltHex, dkHex] = String(storedHash || "").split("$");
+    if (scheme !== "scrypt" || !saltHex || !dkHex) return false;
+    const salt = Buffer.from(saltHex, "hex");
+    const expected = Buffer.from(dkHex, "hex");
+    const actual = crypto.scryptSync(String(password || ""), salt, 32, { N: 16384, r: 8, p: 1 });
+    return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+  } catch {
+    return false;
+  }
+}
+
+async function writeAuditDb({ actorUserId = null, action, resourceType = "", resourceId = "", metadata = {}, ip = "" }) {
+  logAuditEvent({ actorUserId, actorType: "super_admin", action, resourceType, resourceId, metadata, ipAddress: ip });
+  if (!isDatabaseConfigured()) return;
+  try {
+    const sql = getSql();
+    await sql`
+      INSERT INTO audit_logs (actor_user_id, actor_type, action, resource_type, resource_id, metadata_json, ip_address)
+      VALUES (${actorUserId}, 'super_admin', ${action}, ${resourceType}, ${resourceId}, ${JSON.stringify(metadata)}::jsonb, ${ip})
+    `;
+  } catch {}
+}
+
+async function writeSecurityDb({ eventType, severity = "info", emailOrIp = "", detail = "" }) {
+  logSecurityEvent({ eventType, severity, emailOrIp, detail });
+  if (!isDatabaseConfigured()) return;
+  try {
+    const sql = getSql();
+    await sql`
+      INSERT INTO security_logs (event_type, severity, email_or_ip, detail)
+      VALUES (${eventType}, ${severity}, ${emailOrIp}, ${detail})
+    `;
+  } catch {}
+}
+
+async function getAuthenticatedAdmin(request) {
+  const secret = getAdminSessionSecret(process.env.AUTH_SESSION_SECRET || "");
+  if (!secret) return null;
+  const cookies = parseCookies(request);
+  const claims = verifySessionToken(cookies[ADMIN_SESSION_COOKIE], secret);
+  if (!claims?.uid || claims?.scope !== "super_admin") return null;
+  if (!isDatabaseConfigured()) return null;
+  try {
+    const sql = getSql();
+    const rows = await sql`
+      SELECT id, email, name, is_active, is_super_admin, last_login_at
+      FROM users
+      WHERE id = ${claims.uid} AND is_active = TRUE AND is_super_admin = TRUE
+      LIMIT 1
+    `;
+    return rows?.[0] || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function handleAdminRequest(request) {
+  const url = new URL(request.url);
+  const rewritten = url.searchParams.get("__path");
+  const path = rewritten ? `/api/${rewritten.replace(/^\/+/, "")}` : url.pathname;
+  const method = String(request.method || "GET").toUpperCase();
+  const ip = String(request.headers.get("x-forwarded-for") || "unknown").split(",")[0].trim();
+
+  // CSRF check on all state-changing routes
+  const csrf = validateCsrfOrigin(request);
+  if (!csrf.ok) {
+    await writeSecurityDb({ eventType: "admin_csrf_blocked", severity: "warning", emailOrIp: ip, detail: csrf.reason });
+    return json({ detail: "Cross-origin request denied.", code: "CSRF_BLOCKED" }, 403);
+  }
+
+  let body = {};
+  if (["POST", "PUT", "PATCH"].includes(method)) {
+    try {
+      body = await request.json();
+    } catch {
+      body = {};
+    }
+  }
+
+  // ---- PUBLIC ADMIN AUTH ENDPOINTS ----
+  if (path === "/api/admin/auth/session" && method === "GET") {
+    const admin = await getAuthenticatedAdmin(request);
+    return json({
+      authenticated: Boolean(admin),
+      admin: admin ? { id: admin.id, email: admin.email, name: admin.name, last_login_at: admin.last_login_at } : null,
+      database_configured: isDatabaseConfigured(),
+    });
+  }
+
+  if (path === "/api/admin/auth/login" && method === "POST") {
+    const rl = checkRateLimit(`admin_login:${ip}`, 10, 60_000);
+    if (!rl.allowed) {
+      await writeSecurityDb({ eventType: "admin_login_rate_limited", severity: "warning", emailOrIp: ip, detail: "Too many login attempts" });
+      return json({ detail: `Too many login attempts. Retry in ${rl.retryAfterSec}s.` }, 429);
+    }
+    if (!isDatabaseConfigured()) {
+      return json({ detail: "DATABASE_URL is not configured for Super Admin auth." }, 503);
+    }
+    const email = String(body.email || "").trim().toLowerCase();
+    const password = String(body.password || "");
+    if (!email || !password) return json({ detail: "Email and password are required." }, 400);
+
+    const sql = getSql();
+    const rows = await sql`
+      SELECT id, email, name, password_hash, is_active, is_super_admin
+      FROM users
+      WHERE LOWER(email) = ${email}
+      LIMIT 1
+    `;
+    const user = rows?.[0];
+    if (!user || !user.is_active || !user.is_super_admin || !verifyScryptPassword(password, user.password_hash)) {
+      await writeSecurityDb({
+        eventType: "admin_login_failed",
+        severity: "warning",
+        emailOrIp: `${email} (${ip})`,
+        detail: "Invalid credentials or insufficient Super Admin privileges",
+      });
+      return json({ detail: "Invalid administrator credentials." }, 401);
+    }
+
+    const secret = getAdminSessionSecret(process.env.AUTH_SESSION_SECRET || "");
+    if (!secret) return json({ detail: "ADMIN_SESSION_SECRET is not configured on server." }, 503);
+
+    const token = signSessionToken(
+      { uid: user.id, email: user.email, scope: "super_admin", exp: Math.floor(Date.now() / 1000) + ADMIN_SESSION_TTL_S },
+      secret
+    );
+    await sql`UPDATE users SET last_login_at = NOW(), updated_at = NOW() WHERE id = ${user.id}`;
+    await writeAuditDb({ actorUserId: user.id, action: "admin.login", resourceType: "session", ip });
+
+    return json(
+      { ok: true, admin: { id: user.id, email: user.email, name: user.name } },
+      200,
+      { "Set-Cookie": buildSessionCookie(ADMIN_SESSION_COOKIE, token, ADMIN_SESSION_TTL_S, "Strict") }
+    );
+  }
+
+  if (path === "/api/admin/auth/logout" && method === "POST") {
+    const admin = await getAuthenticatedAdmin(request);
+    if (admin) await writeAuditDb({ actorUserId: admin.id, action: "admin.logout", resourceType: "session", ip });
+    return json({ ok: true }, 200, { "Set-Cookie": buildSessionCookie(ADMIN_SESSION_COOKIE, "", 0, "Strict") });
+  }
+
+  // ---- PROTECTED SUPER ADMIN ROUTES ----
+  const admin = await getAuthenticatedAdmin(request);
+  if (!admin) {
+    await writeSecurityDb({ eventType: "admin_unauthorized_access", severity: "warning", emailOrIp: ip, detail: `${method} ${path}` });
+    return json({ detail: "Super Admin authentication required.", code: "ADMIN_AUTH_REQUIRED" }, 401);
+  }
+
+  const sql = getSql();
+
+  if (path === "/api/admin/health" && method === "GET") {
+    const db = await dbHealthCheck();
+    return json({
+      ok: db.ok,
+      database: db,
+      env_flags: {
+        DATABASE_URL: isDatabaseConfigured(),
+        ADMIN_SESSION_SECRET: Boolean(String(process.env.ADMIN_SESSION_SECRET || "").trim()),
+        AUTH_SESSION_SECRET: Boolean(String(process.env.AUTH_SESSION_SECRET || "").trim()),
+        OWNER_EMAILS: Boolean(String(process.env.OWNER_EMAILS || "").trim()),
+        BLOB_READ_WRITE_TOKEN: Boolean(String(process.env.BLOB_READ_WRITE_TOKEN || "").trim()),
+        SMTP_HOST: Boolean(String(process.env.SMTP_HOST || "").trim()),
+        GEMINI_API_KEY: Boolean(String(process.env.GEMINI_API_KEY || "").trim()),
+        RESEND_API_KEY: Boolean(String(process.env.RESEND_API_KEY || "").trim()),
+      },
+      checked_at: new Date().toISOString(),
+    });
+  }
+
+  if (path === "/api/admin/overview" && method === "GET") {
+    const [orgs, users, workspaces, contacts, jobs, usage, sec] = await Promise.all([
+      sql`SELECT COUNT(*)::int AS c FROM organizations`,
+      sql`SELECT COUNT(*)::int AS c FROM users`,
+      sql`SELECT COUNT(*)::int AS c FROM workspaces`,
+      sql`SELECT COUNT(*)::int AS c FROM contacts`,
+      sql`SELECT COUNT(*)::int AS c FROM processing_jobs`,
+      sql`SELECT COUNT(*)::int AS calls, COALESCE(SUM(estimated_cost_usd), 0)::float AS cost FROM usage_records`,
+      sql`SELECT COUNT(*)::int AS c FROM security_logs WHERE severity IN ('warning','critical')`,
+    ]);
+    return json({
+      organizations: orgs[0]?.c || 0,
+      users: users[0]?.c || 0,
+      workspaces: workspaces[0]?.c || 0,
+      contacts: contacts[0]?.c || 0,
+      processing_jobs: jobs[0]?.c || 0,
+      ai_calls: usage[0]?.calls || 0,
+      estimated_ai_cost_usd: Number((usage[0]?.cost || 0).toFixed(6)),
+      security_alerts: sec[0]?.c || 0,
+    });
+  }
+
+  if (path === "/api/admin/organizations" && method === "GET") {
+    const rows = await sql`
+      SELECT o.id, o.name, o.slug, o.status, o.plan_tier, o.created_at,
+             COUNT(DISTINCT m.user_id)::int AS member_count,
+             COUNT(DISTINCT w.id)::int AS workspace_count
+      FROM organizations o
+      LEFT JOIN organization_memberships m ON m.organization_id = o.id
+      LEFT JOIN workspaces w ON w.organization_id = o.id
+      GROUP BY o.id
+      ORDER BY o.created_at DESC
+      LIMIT 200
+    `;
+    return json({ organizations: rows });
+  }
+
+  const orgPatchMatch = path.match(/^\/api\/admin\/organizations\/([^/]+)$/);
+  if (orgPatchMatch && method === "PATCH") {
+    const orgId = orgPatchMatch[1];
+    const allowedStatus = ["active", "suspended", "trial", "archived"];
+    const allowedPlans = ["free", "starter", "pro", "enterprise"];
+    const status = body.status && allowedStatus.includes(body.status) ? body.status : null;
+    const planTier = body.plan_tier && allowedPlans.includes(body.plan_tier) ? body.plan_tier : null;
+    if (!status && !planTier) return json({ detail: "Provide valid status or plan_tier." }, 400);
+    const updated = await sql`
+      UPDATE organizations
+      SET status = COALESCE(${status}, status),
+          plan_tier = COALESCE(${planTier}, plan_tier),
+          updated_at = NOW()
+      WHERE id = ${orgId}
+      RETURNING id, name, slug, status, plan_tier, updated_at
+    `;
+    if (!updated.length) return json({ detail: "Organization not found." }, 404);
+    await writeAuditDb({
+      actorUserId: admin.id,
+      action: "organization.update",
+      resourceType: "organization",
+      resourceId: orgId,
+      metadata: { status, plan_tier: planTier },
+      ip,
+    });
+    return json({ organization: updated[0] });
+  }
+
+  if (path === "/api/admin/users" && method === "GET") {
+    const rows = await sql`
+      SELECT id, email, name, mobile, email_verified, is_active, is_super_admin, last_login_at, created_at
+      FROM users
+      ORDER BY created_at DESC
+      LIMIT 250
+    `;
+    return json({ users: rows });
+  }
+
+  const userPatchMatch = path.match(/^\/api\/admin\/users\/([^/]+)$/);
+  if (userPatchMatch && method === "PATCH") {
+    const userId = userPatchMatch[1];
+    if (typeof body.is_active !== "boolean") return json({ detail: "is_active boolean is required." }, 400);
+    if (userId === admin.id && !body.is_active) {
+      return json({ detail: "You cannot deactivate your own active Super Admin account." }, 400);
+    }
+    const updated = await sql`
+      UPDATE users
+      SET is_active = ${body.is_active}, updated_at = NOW()
+      WHERE id = ${userId}
+      RETURNING id, email, name, is_active, is_super_admin, updated_at
+    `;
+    if (!updated.length) return json({ detail: "User not found." }, 404);
+    await writeAuditDb({
+      actorUserId: admin.id,
+      action: body.is_active ? "user.activate" : "user.suspend",
+      resourceType: "user",
+      resourceId: userId,
+      metadata: { email: updated[0].email },
+      ip,
+    });
+    return json({ user: updated[0] });
+  }
+
+  if (path === "/api/admin/audit-logs" && method === "GET") {
+    const rows = await sql`
+      SELECT id, organization_id, actor_user_id, actor_type, action, resource_type, resource_id, metadata_json, ip_address, created_at
+      FROM audit_logs
+      ORDER BY created_at DESC
+      LIMIT 150
+    `;
+    return json({ logs: rows });
+  }
+
+  if (path === "/api/admin/security-logs" && method === "GET") {
+    const rows = await sql`
+      SELECT id, event_type, severity, email_or_ip, detail, created_at
+      FROM security_logs
+      ORDER BY created_at DESC
+      LIMIT 150
+    `;
+    return json({ logs: rows });
+  }
+
+  if (path === "/api/admin/usage" && method === "GET") {
+    const rows = await sql`
+      SELECT operation, provider, model,
+             COUNT(*)::int AS calls,
+             COALESCE(SUM(prompt_tokens), 0)::int AS prompt_tokens,
+             COALESCE(SUM(completion_tokens), 0)::int AS completion_tokens,
+             COALESCE(SUM(estimated_cost_usd), 0)::float AS estimated_cost_usd
+      FROM usage_records
+      GROUP BY operation, provider, model
+      ORDER BY estimated_cost_usd DESC
+      LIMIT 100
+    `;
+    return json({ usage: rows });
+  }
+
+  return json({ detail: `Admin endpoint not found: ${path}` }, 404);
+}
+
+export async function GET(request) {
+  return handleAdminRequest(request);
+}
+export async function POST(request) {
+  return handleAdminRequest(request);
+}
+export async function PUT(request) {
+  return handleAdminRequest(request);
+}
+export async function PATCH(request) {
+  return handleAdminRequest(request);
+}

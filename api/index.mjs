@@ -23,6 +23,8 @@ import {
   validateSocialContent,
   verifyEmail5Tier,
 } from "./_verify.mjs";
+import { checkRateLimit, validateCsrfOrigin } from "./_auth.mjs";
+import { logSecurityEvent } from "./_audit.mjs";
 
 const EXA_MCP_URL = "https://mcp.exa.ai/mcp";
 const UA = "ReachIntelligence/1.0 (+https://vercel.com)";
@@ -2792,8 +2794,26 @@ export async function GET(request) {
   const actingUser = await verifyClientSessionFromCookies(authEnv, cookies);
   const ownerControls = await loadCloudOwnerControls(authEnv);
   const isOwner = Boolean(actingUser?.is_owner);
-  const cfg = resolveAiConfig(request, {}, ownerControls.global_ai, !actingUser || isOwner);
-  const oCfg = !actingUser || isOwner ? resolveOutreachConfig(request, ownerControls.global_outreach) : { email_mode: "none", whatsapp_mode: "none" };
+  // Strict least-privilege: NEVER expose global owner AI/outreach keys to unauthenticated requests
+  const cfg = resolveAiConfig(request, {}, ownerControls.global_ai, isOwner);
+  const oCfg = isOwner ? resolveOutreachConfig(request, ownerControls.global_outreach) : { email_mode: "none", whatsapp_mode: "none" };
+
+  // CSRF origin validation on state-changing requests
+  const csrfCheck = validateCsrfOrigin(request);
+  if (!csrfCheck.ok) {
+    logSecurityEvent({ eventType: "csrf_blocked", severity: "warning", detail: csrfCheck.reason });
+    return json({ detail: "Cross-origin request denied.", code: "CSRF_BLOCKED" }, 403);
+  }
+
+  // Lightweight per-IP rate limiting on auth & OTP endpoints
+  if (path === "/api/auth/login" || path === "/api/auth/signup/request-otp" || path === "/api/auth/signup/verify-otp") {
+    const clientIp = String(request.headers.get("x-forwarded-for") || "unknown").split(",")[0].trim();
+    const rl = checkRateLimit(`${path}:${clientIp}`, path === "/api/auth/login" ? 20 : 10, 60_000);
+    if (!rl.allowed) {
+      logSecurityEvent({ eventType: "rate_limit_exceeded", severity: "warning", emailOrIp: clientIp, detail: path });
+      return json({ detail: `Too many requests. Retry in ${rl.retryAfterSec}s.`, code: "RATE_LIMITED" }, 429);
+    }
+  }
 
   if (path === "/api/auth/client/status") {
     return json(buildPublicClientAuthStatus(authEnv, isOwner));
@@ -3952,6 +3972,7 @@ export async function POST(request) {
   }
 
   if (path === "/api/research") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
     const limErr = await checkAndConsumeCloudTaskLimit(authEnv, actingUser, "research", ownerControls.limits);
     if (limErr) return json({ detail: limErr.detail, code: limErr.code }, limErr.status);
     const query = String(body.query || "").trim();
@@ -4101,6 +4122,7 @@ export async function POST(request) {
   }
 
   if (path === "/api/assistant/chat") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
     const limErr = await checkAndConsumeCloudTaskLimit(authEnv, actingUser, "ai_calls", ownerControls.limits);
     if (limErr) return json({ detail: limErr.detail, code: limErr.code }, limErr.status);
     const question = String(body.question || "").trim();
@@ -4127,6 +4149,7 @@ export async function POST(request) {
   }
 
   if (path === "/api/leads/discover" || path === "/api/leads/scrape") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
     const limErr = await checkAndConsumeCloudTaskLimit(authEnv, actingUser, "lead_scrape", ownerControls.limits);
     if (limErr) return json({ detail: limErr.detail, code: limErr.code }, limErr.status);
     const isDiscoverOnly = path === "/api/leads/discover";
@@ -4309,12 +4332,14 @@ export async function POST(request) {
   }
 
   if (path === "/api/verify/email") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
     const email = String(body.email || "").trim();
     if (!email) return json({ detail: "email is required" }, 400);
     return json(await verifyEmail5Tier(email));
   }
 
   if (path === "/api/leads/enrich-batch") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
     const candidates = Array.isArray(body.candidates) ? body.candidates.slice(0, 20) : [];
     const serviceType = String(body.service_type || "Digital Marketing").trim();
     const accuracyMode = String(body.accuracy_mode || "deep").trim() || "deep";
@@ -4563,6 +4588,7 @@ export async function POST(request) {
   }
 
   if (path === "/api/leads/pitch") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
     const limErr = await checkAndConsumeCloudTaskLimit(authEnv, actingUser, "ai_calls", ownerControls.limits);
     if (limErr) return json({ detail: limErr.detail, code: limErr.code }, limErr.status);
     const lead = body.lead || {};

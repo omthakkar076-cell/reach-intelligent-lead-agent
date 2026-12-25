@@ -17,6 +17,10 @@ frontend/node_modules/
 frontend/dist/
 frontend/.vite/
 frontend/tsconfig.tsbuildinfo
+admin/node_modules/
+admin/dist/
+admin/.vite/
+admin/tsconfig.tsbuildinfo
 
 # Environment / Secrets
 .env
@@ -26,3 +30,4 @@ frontend/tsconfig.tsbuildinfo
 # OS / Editor
 .DS_Store
 Thumbs.db
+.neon

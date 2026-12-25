@@ -343,11 +343,11 @@ app.add_middleware(
     allow_origins=[
         "http://127.0.0.1:5173",
         "http://localhost:5173",
+        "https://reach-intelligent-lead-agent-two.vercel.app",
         f"http://{APP_HOST}:{APP_PORT}",
         f"http://localhost:{APP_PORT}",
         *_extra_cors,
     ],
-    allow_origin_regex=r"^https://([a-z0-9-]+\.)?vercel\.app$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -373,6 +373,9 @@ async def client_context_and_pna_middleware(request: Request, call_next):
 
 def _require_owner_if_member(request: Request) -> None:
     user = getattr(request.state, "client_user", None)
+    require_auth = os.environ.get("REQUIRE_AUTH", "").strip().lower() in ("1", "true", "yes")
+    if require_auth and not user:
+        raise HTTPException(status_code=401, detail="Authentication required.")
     if user and not user.get("is_owner"):
         raise HTTPException(status_code=403, detail="Admin settings are restricted to the account owner.")
 
