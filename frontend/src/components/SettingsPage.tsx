@@ -37,6 +37,26 @@ export function SettingsPage({
   const [limitsSaving, setLimitsSaving] = useState(false);
   const [limitsNotice, setLimitsNotice] = useState<string | null>(null);
   const [myUsage, setMyUsage] = useState<UserUsageSummary | null>(null);
+  const [rgStatus, setRgStatus] = useState<{
+    mode: "trial_active" | "managed" | "byok_required";
+    trial_active: boolean;
+    managed_plan: boolean;
+    days_left: number;
+    trial_ends_at: string | null;
+    daily_research_limit: number;
+    neon_linked: boolean;
+    user_providers: {
+      crawl4ai: { configured: boolean; base_url: string; key_masked: string };
+      jina: { configured: boolean; base_url: string; key_masked: string };
+      firecrawl: { configured: boolean; base_url: string; key_masked: string };
+    };
+  } | null>(null);
+  const [rgCrawlUrl, setRgCrawlUrl] = useState("");
+  const [rgCrawlKey, setRgCrawlKey] = useState("");
+  const [rgJinaKey, setRgJinaKey] = useState("");
+  const [rgFirecrawlKey, setRgFirecrawlKey] = useState("");
+  const [rgSaving, setRgSaving] = useState(false);
+  const [rgNotice, setRgNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
   const loadClients = async () => {
     if (!hasFullAccountAccess || !currentUser) return;
@@ -62,11 +82,43 @@ export function SettingsPage({
   useEffect(() => {
     if (currentUser) {
       api.getMyUsage().then(setMyUsage).catch(() => {});
+      api
+        .getResearchGatewayStatus()
+        .then((st) => {
+          setRgStatus(st);
+          if (st.user_providers?.crawl4ai?.base_url) {
+            setRgCrawlUrl(st.user_providers.crawl4ai.base_url);
+          }
+        })
+        .catch(() => {});
     }
     if (hasFullAccountAccess && currentUser) {
       loadClients();
     }
   }, [hasFullAccountAccess, currentUser?.id]);
+
+  const handleSaveResearchKeys = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRgSaving(true);
+    setRgNotice(null);
+    try {
+      const updated = await api.saveResearchGatewayKeys({
+        crawl4ai_base_url: rgCrawlUrl.trim() || undefined,
+        crawl4ai_api_key: rgCrawlKey.trim() || undefined,
+        jina_api_key: rgJinaKey.trim() || undefined,
+        firecrawl_api_key: rgFirecrawlKey.trim() || undefined,
+      });
+      setRgStatus({ ...updated, neon_linked: true });
+      setRgCrawlKey("");
+      setRgJinaKey("");
+      setRgFirecrawlKey("");
+      setRgNotice({ ok: true, text: "Your research API keys are encrypted and saved securely." });
+    } catch (err: any) {
+      setRgNotice({ ok: false, text: err?.message || "Failed to save API keys." });
+    } finally {
+      setRgSaving(false);
+    }
+  };
 
   const handleSaveLimits = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -927,6 +979,124 @@ export function SettingsPage({
             </div>
           </div>
         )
+      )}
+
+      {/* Centralized Research Gateway — 7-Day Free Trial -> BYOK */}
+      {rgStatus && (
+        <div className="glass-panel rounded-2xl border border-zinc-200 dark:border-zinc-800/80 p-6 text-xs space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                <Globe className="h-4 w-4 text-emerald-400" />
+                Research Gateway (Live Web Extraction)
+              </div>
+              <p className="mt-0.5 text-xs text-zinc-500">
+                Powers real-time crawling sequentially (Crawl4AI → Jina Reader → Firecrawl).
+              </p>
+            </div>
+            {rgStatus.mode === "managed" ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-[11px] font-medium text-emerald-300">
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                Managed Research Plan Active
+              </span>
+            ) : rgStatus.mode === "trial_active" ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-[11px] font-medium text-emerald-300">
+                <Sparkles className="h-3.5 w-3.5" />
+                7-Day Free Trial Active · {rgStatus.days_left} day{rgStatus.days_left === 1 ? "" : "s"} left
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1 text-[11px] font-medium text-amber-300">
+                <KeyRound className="h-3.5 w-3.5" />
+                Trial Ended · Connect Your Own Keys
+              </span>
+            )}
+          </div>
+
+          {rgStatus.mode === "trial_active" || rgStatus.mode === "managed" ? (
+            <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-3.5 text-zinc-300 space-y-1">
+              <div className="font-medium text-emerald-300">
+                No API keys needed during your {rgStatus.mode === "managed" ? "managed plan" : "7-day free trial"}.
+              </div>
+              <div className="text-[11px] text-zinc-400">
+                Daily trial limit: <span className="font-mono text-zinc-200">{rgStatus.daily_research_limit}</span> live extractions/day.
+                {rgStatus.trial_ends_at && rgStatus.mode === "trial_active" && (
+                  <> Trial ends on <span className="font-mono text-zinc-200">{new Date(rgStatus.trial_ends_at).toLocaleDateString()}</span>, after which you can add your own API keys here.</>
+                )}
+              </div>
+            </div>
+          ) : (
+            <form onSubmit={handleSaveResearchKeys} className="space-y-3">
+              <div className="rounded-xl border border-amber-500/20 bg-amber-500/5 p-3 text-[11px] text-amber-200/90">
+                Your 7-day free trial has ended. Add your own API keys below to continue live web extraction. Keys are encrypted at rest and isolated to your workspace.
+              </div>
+              <div className="grid gap-3 md:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-zinc-400">
+                    1. Crawl4AI Base URL {rgStatus.user_providers.crawl4ai.configured ? "(Configured)" : ""}
+                  </label>
+                  <input
+                    type="url"
+                    value={rgCrawlUrl}
+                    onChange={(e) => setRgCrawlUrl(e.target.value)}
+                    placeholder="https://your-crawl4ai-host.example.com"
+                    className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-zinc-400">
+                    1. Crawl4AI API Key (optional) {rgStatus.user_providers.crawl4ai.key_masked ? `(${rgStatus.user_providers.crawl4ai.key_masked})` : ""}
+                  </label>
+                  <input
+                    type="password"
+                    value={rgCrawlKey}
+                    onChange={(e) => setRgCrawlKey(e.target.value)}
+                    placeholder="Optional bearer token"
+                    className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-zinc-400">
+                    2. Jina Reader API Key {rgStatus.user_providers.jina.configured ? `(${rgStatus.user_providers.jina.key_masked})` : ""}
+                  </label>
+                  <input
+                    type="password"
+                    value={rgJinaKey}
+                    onChange={(e) => setRgJinaKey(e.target.value)}
+                    placeholder="jina_..."
+                    className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-zinc-400">
+                    3. Firecrawl API Key {rgStatus.user_providers.firecrawl.configured ? `(${rgStatus.user_providers.firecrawl.key_masked})` : ""}
+                  </label>
+                  <input
+                    type="password"
+                    value={rgFirecrawlKey}
+                    onChange={(e) => setRgFirecrawlKey(e.target.value)}
+                    placeholder="fc-..."
+                    className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2"
+                  />
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-[11px]">
+                  {rgNotice && (
+                    <span className={rgNotice.ok ? "text-emerald-400" : "text-amber-400"}>{rgNotice.text}</span>
+                  )}
+                </div>
+                <button
+                  type="submit"
+                  disabled={rgSaving}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+                >
+                  {rgSaving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+                  Save My Research API Keys
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
       )}
 
       {/* Social AI Multi-Brand Profiles & <=200-Word Brand Overview */}

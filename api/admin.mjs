@@ -19,6 +19,13 @@ import {
   verifySessionToken,
 } from "./_auth.mjs";
 import { logAuditEvent, logSecurityEvent } from "./_audit.mjs";
+import {
+  currentMonthStr,
+  decryptSecret,
+  encryptSecret,
+  maskSecret,
+  testProviderHealth,
+} from "./_research-gateway.mjs";
 
 function parseCookies(request) {
   const raw = request.headers.get("cookie") || "";
@@ -355,6 +362,152 @@ export async function handleAdminRequest(request) {
       LIMIT 100
     `;
     return json({ usage: rows });
+  }
+
+  // ---- CENTRALIZED RESEARCH GATEWAY (ADMIN MASTER KEYS, QUOTAS, HEALTH & LOGS) ----
+  if (path === "/api/admin/research-providers" && method === "GET") {
+    const month = currentMonthStr();
+    await sql`
+      UPDATE platform_provider_configs
+      SET monthly_credits_used = 0, usage_month = ${month}, updated_at = NOW()
+      WHERE usage_month <> ${month}
+    `;
+    const rows = await sql`
+      SELECT provider, label, priority_order, enabled, base_url, encrypted_api_key,
+             monthly_credit_limit, monthly_credits_used, usage_month, health_status, last_error, last_checked_at, updated_at
+      FROM platform_provider_configs
+      ORDER BY priority_order ASC
+    `;
+    const providers = rows.map((r) => {
+      const dec = decryptSecret(r.encrypted_api_key);
+      return {
+        provider: r.provider,
+        label: r.label,
+        priority_order: r.priority_order,
+        enabled: r.enabled,
+        base_url: r.base_url,
+        api_key_configured: Boolean(dec),
+        api_key_masked: maskSecret(dec),
+        monthly_credit_limit: r.monthly_credit_limit,
+        monthly_credits_used: r.monthly_credits_used,
+        usage_month: r.usage_month,
+        health_status: r.health_status,
+        last_error: r.last_error,
+        last_checked_at: r.last_checked_at,
+      };
+    });
+    return json({ providers });
+  }
+
+  if (path === "/api/admin/research-providers" && method === "PUT") {
+    const provider = String(body.provider || "").trim().toLowerCase();
+    if (!["crawl4ai", "jina", "firecrawl"].includes(provider)) {
+      return json({ detail: "Invalid provider. Must be crawl4ai, jina, or firecrawl." }, 400);
+    }
+    const existing = await sql`SELECT * FROM platform_provider_configs WHERE provider = ${provider} LIMIT 1`;
+    if (!existing.length) return json({ detail: "Provider config row not found." }, 404);
+    const cur = existing[0];
+
+    const nextBase = body.base_url !== undefined ? String(body.base_url || "").trim() : cur.base_url;
+    const nextEnabled = typeof body.enabled === "boolean" ? body.enabled : cur.enabled;
+    const nextPriority = body.priority_order !== undefined ? Math.max(1, Math.min(10, Number(body.priority_order) || cur.priority_order)) : cur.priority_order;
+    const nextLimit = body.monthly_credit_limit !== undefined ? Math.max(0, Number(body.monthly_credit_limit) || 0) : cur.monthly_credit_limit;
+    const nextUsed = body.reset_monthly_usage ? 0 : cur.monthly_credits_used;
+    const nextEncKey =
+      body.clear_api_key
+        ? ""
+        : body.api_key && String(body.api_key).trim()
+          ? encryptSecret(String(body.api_key).trim())
+          : cur.encrypted_api_key;
+
+    await sql`
+      UPDATE platform_provider_configs
+      SET base_url = ${nextBase},
+          enabled = ${nextEnabled},
+          priority_order = ${nextPriority},
+          monthly_credit_limit = ${nextLimit},
+          monthly_credits_used = ${nextUsed},
+          encrypted_api_key = ${nextEncKey},
+          updated_at = NOW()
+      WHERE provider = ${provider}
+    `;
+    await writeAuditDb({
+      actorUserId: admin.id,
+      action: "research_provider.update",
+      resourceType: "provider",
+      resourceId: provider,
+      metadata: { enabled: nextEnabled, priority_order: nextPriority, monthly_credit_limit: nextLimit, key_updated: Boolean(body.api_key), reset_monthly_usage: Boolean(body.reset_monthly_usage) },
+      ip,
+    });
+    return json({ ok: true, provider });
+  }
+
+  if (path === "/api/admin/research-providers/test" && method === "POST") {
+    const provider = String(body.provider || "").trim().toLowerCase();
+    if (!["crawl4ai", "jina", "firecrawl"].includes(provider)) {
+      return json({ detail: "Invalid provider." }, 400);
+    }
+    const result = await testProviderHealth(provider);
+    await writeAuditDb({
+      actorUserId: admin.id,
+      action: "research_provider.test",
+      resourceType: "provider",
+      resourceId: provider,
+      metadata: { ok: result.ok, status: result.status, latency_ms: result.latency_ms },
+      ip,
+    });
+    return json({ provider, ...result });
+  }
+
+  if (path === "/api/admin/research-logs" && method === "GET") {
+    const [logs, summary] = await Promise.all([
+      sql`
+        SELECT id, organization_id, key_source, provider, task_type, target_url, status, latency_ms, credits_used, estimated_cost_usd, error_message, created_at
+        FROM research_gateway_logs
+        ORDER BY created_at DESC
+        LIMIT 120
+      `,
+      sql`
+        SELECT provider,
+               COUNT(*)::int AS total_calls,
+               COUNT(*) FILTER (WHERE status = 'ok')::int AS successes,
+               COUNT(*) FILTER (WHERE status = 'cache_hit')::int AS cache_hits,
+               COUNT(*) FILTER (WHERE status IN ('failed','rate_limited','quota_exhausted'))::int AS failures,
+               COALESCE(AVG(latency_ms) FILTER (WHERE latency_ms > 0), 0)::int AS avg_latency_ms,
+               COALESCE(SUM(credits_used), 0)::int AS credits_used,
+               COALESCE(SUM(estimated_cost_usd), 0)::float AS estimated_cost_usd
+        FROM research_gateway_logs
+        GROUP BY provider
+      `,
+    ]);
+    return json({ logs, summary });
+  }
+
+  const orgTrialMatch = path.match(/^\/api\/admin\/organizations\/([^/]+)\/trial$/);
+  if (orgTrialMatch && method === "PATCH") {
+    const orgId = orgTrialMatch[1];
+    const extendDays = Number(body.extend_days || 0);
+    const managedPlan = typeof body.managed_plan === "boolean" ? body.managed_plan : null;
+    const dailyLimit = body.daily_research_limit !== undefined ? Math.max(0, Number(body.daily_research_limit) || 0) : null;
+    const updated = await sql`
+      UPDATE organizations
+      SET trial_ends_at = CASE WHEN ${extendDays} > 0 THEN GREATEST(trial_ends_at, NOW()) + (${extendDays} || ' days')::interval ELSE trial_ends_at END,
+          managed_plan = COALESCE(${managedPlan}, managed_plan),
+          daily_research_limit = COALESCE(${dailyLimit}, daily_research_limit),
+          updated_at = NOW()
+      WHERE id = ${orgId}
+      RETURNING id, name, trial_ends_at, managed_plan, daily_research_limit
+    `;
+    if (!updated.length) return json({ detail: "Organization not found." }, 404);
+    await writeAuditDb({
+      actorUserId: admin.id,
+      action: "organization.trial_update",
+      resourceType: "organization",
+      resourceId: orgId,
+      metadata: { extend_days: extendDays, managed_plan: managedPlan, daily_research_limit: dailyLimit },
+      ip,
+    });
+    return json({ organization: updated[0] });
   }
 
   return json({ detail: `Admin endpoint not found: ${path}` }, 404);

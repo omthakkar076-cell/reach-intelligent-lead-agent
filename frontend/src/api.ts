@@ -1721,4 +1721,63 @@ export const api = {
       cost_basis: string;
       recent: any[];
     }>("/api/usage/ai-cost"),
+
+  // ==================== RESEARCH GATEWAY (7-DAY TRIAL -> BYOK) ====================
+  getResearchGatewayStatus: () =>
+    request<{
+      mode: "trial_active" | "managed" | "byok_required";
+      trial_active: boolean;
+      managed_plan: boolean;
+      days_left: number;
+      trial_ends_at: string | null;
+      daily_research_limit: number;
+      neon_linked: boolean;
+      user_providers: {
+        crawl4ai: { configured: boolean; base_url: string; key_masked: string };
+        jina: { configured: boolean; base_url: string; key_masked: string };
+        firecrawl: { configured: boolean; base_url: string; key_masked: string };
+      };
+    }>("/api/research-gateway/status"),
+
+  saveResearchGatewayKeys: (payload: {
+    crawl4ai_base_url?: string;
+    crawl4ai_api_key?: string;
+    jina_api_key?: string;
+    firecrawl_api_key?: string;
+  }) =>
+    request<{
+      ok: boolean;
+      mode: "trial_active" | "managed" | "byok_required";
+      trial_active: boolean;
+      managed_plan: boolean;
+      days_left: number;
+      trial_ends_at: string | null;
+      daily_research_limit: number;
+      user_providers: {
+        crawl4ai: { configured: boolean; base_url: string; key_masked: string };
+        jina: { configured: boolean; base_url: string; key_masked: string };
+        firecrawl: { configured: boolean; base_url: string; key_masked: string };
+      };
+    }>("/api/research-gateway/keys", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+
+  extractUrlViaGateway: (url: string, taskType = "extract", bypassCache = false) =>
+    request<{
+      ok: boolean;
+      cached?: boolean;
+      provider_used?: string;
+      key_source?: string;
+      content_markdown?: string;
+      metadata?: Record<string, any>;
+      latency_ms?: number;
+      retrieved_at?: string;
+      code?: string;
+      error?: string;
+      attempted_providers: Array<{ provider: string; status: string; error: string | null; latency_ms: number }>;
+    }>("/api/research-gateway/extract", {
+      method: "POST",
+      body: JSON.stringify({ url, task_type: taskType, bypass_cache: bypassCache }),
+    }),
 };

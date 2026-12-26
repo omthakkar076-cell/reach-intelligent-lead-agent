@@ -4,6 +4,7 @@ import {
   Building2,
   Cpu,
   FileText,
+  Globe,
   Lock,
   LogOut,
   RefreshCw,
@@ -14,7 +15,7 @@ import {
 } from "lucide-react";
 import { adminApi, type AdminUser } from "./api";
 
-type Tab = "overview" | "organizations" | "users" | "usage" | "audit" | "security" | "health";
+type Tab = "overview" | "organizations" | "users" | "gateway" | "usage" | "audit" | "security" | "health";
 
 export default function App() {
   const [checking, setChecking] = useState(true);
@@ -33,6 +34,11 @@ export default function App() {
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [secLogs, setSecLogs] = useState<any[]>([]);
   const [health, setHealth] = useState<any>(null);
+  const [providers, setProviders] = useState<any[]>([]);
+  const [gwLogs, setGwLogs] = useState<any[]>([]);
+  const [gwSummary, setGwSummary] = useState<any[]>([]);
+  const [gwEdits, setGwEdits] = useState<Record<string, { base_url?: string; api_key?: string; monthly_credit_limit?: number }>>({});
+  const [gwNotice, setGwNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -65,6 +71,12 @@ export default function App() {
       if (target === "audit") setAuditLogs((await adminApi.auditLogs()).logs);
       if (target === "security") setSecLogs((await adminApi.securityLogs()).logs);
       if (target === "health") setHealth(await adminApi.health());
+      if (target === "gateway") {
+        const [pRes, lRes] = await Promise.all([adminApi.researchProviders(), adminApi.researchLogs()]);
+        setProviders(pRes.providers || []);
+        setGwLogs(lRes.logs || []);
+        setGwSummary(lRes.summary || []);
+      }
     } catch (e: any) {
       setErr(e?.message || "Failed to load data.");
     } finally {
@@ -177,6 +189,7 @@ export default function App() {
     { id: "overview", label: "Overview", icon: Activity },
     { id: "organizations", label: "Organizations", icon: Building2 },
     { id: "users", label: "Users", icon: Users },
+    { id: "gateway", label: "Research Gateway", icon: Globe },
     { id: "usage", label: "Usage & AI Cost", icon: Cpu },
     { id: "audit", label: "Audit Logs", icon: FileText },
     { id: "security", label: "Security Logs", icon: ShieldAlert },
@@ -416,6 +429,209 @@ export default function App() {
                 {!secLogs.length && <tr><td colSpan={5} className="p-6 text-center text-zinc-500">No security events recorded yet.</td></tr>}
               </tbody>
             </table>
+          </div>
+        )}
+
+        {tab === "gateway" && (
+          <div className="space-y-5 text-xs">
+            <div className="rounded-2xl border border-indigo-500/30 bg-indigo-500/10 p-4 text-indigo-200">
+              <div className="font-semibold text-sm text-white">
+                Strict Sequential Monthly-Credit Waterfall (7-Day Free Trial Master Keys)
+              </div>
+              <p className="mt-1 text-xs text-indigo-200/85">
+                Runs <strong>#1 Crawl4AI</strong> exclusively until its monthly credits exhaust or it fails → then <strong>#2 Jina Reader</strong> → then <strong>#3 Firecrawl</strong>. Never calls all 3 together. After a customer&apos;s 7-day trial ends, their account stops using these keys and switches to BYOK (their own API keys).
+              </p>
+            </div>
+
+            {gwNotice && (
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-emerald-300">
+                {gwNotice}
+              </div>
+            )}
+
+            <div className="grid gap-4 lg:grid-cols-3">
+              {providers.map((p) => {
+                const edit = gwEdits[p.provider] || {};
+                const pct = p.monthly_credit_limit > 0 ? Math.min(100, Math.round((p.monthly_credits_used / p.monthly_credit_limit) * 100)) : 0;
+                return (
+                  <div key={p.provider} className="rounded-2xl border border-zinc-800 bg-zinc-900/75 p-4 space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase text-indigo-300">
+                          Priority #{p.priority_order}
+                        </div>
+                        <div className="text-sm font-semibold text-white">{p.label}</div>
+                      </div>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          p.health_status === "healthy"
+                            ? "bg-emerald-500/15 text-emerald-400"
+                            : p.health_status === "quota_exhausted" || p.health_status === "rate_limited"
+                              ? "bg-amber-500/15 text-amber-300"
+                              : "bg-zinc-800 text-zinc-400"
+                        }`}
+                      >
+                        {p.health_status}
+                      </span>
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-[11px] text-zinc-400">
+                        <span>Monthly Credits ({p.usage_month})</span>
+                        <span>{p.monthly_credits_used} / {p.monthly_credit_limit}</span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-zinc-800 overflow-hidden">
+                        <div className={`h-full rounded-full ${pct >= 90 ? "bg-rose-500" : pct >= 70 ? "bg-amber-400" : "bg-indigo-500"}`} style={{ width: `${pct}%` }} />
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <div>
+                        <label className="text-[10.5px] text-zinc-400">Server / Base URL</label>
+                        <input
+                          value={edit.base_url ?? p.base_url ?? ""}
+                          onChange={(e) => setGwEdits((prev) => ({ ...prev, [p.provider]: { ...edit, base_url: e.target.value } }))}
+                          placeholder={p.provider === "crawl4ai" ? "https://your-crawl4ai-host" : "https://..."}
+                          className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px]"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10.5px] text-zinc-400">
+                          Master API Key {p.api_key_configured ? `(${p.api_key_masked})` : "(Not Set)"}
+                        </label>
+                        <input
+                          type="password"
+                          value={edit.api_key ?? ""}
+                          onChange={(e) => setGwEdits((prev) => ({ ...prev, [p.provider]: { ...edit, api_key: e.target.value } }))}
+                          placeholder="Enter new key to save encrypted"
+                          className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px]"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10.5px] text-zinc-400">Free Monthly Credit Limit</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={edit.monthly_credit_limit ?? p.monthly_credit_limit}
+                          onChange={(e) => setGwEdits((prev) => ({ ...prev, [p.provider]: { ...edit, monthly_credit_limit: Number(e.target.value) } }))}
+                          className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px]"
+                        />
+                      </div>
+                    </div>
+
+                    {p.last_error && (
+                      <div className="rounded-lg border border-rose-500/25 bg-rose-500/10 px-2.5 py-1.5 text-[10.5px] text-rose-300">
+                        Last error: {p.last_error}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setGwNotice(null);
+                          await adminApi.saveResearchProvider({
+                            provider: p.provider,
+                            base_url: edit.base_url ?? p.base_url,
+                            api_key: edit.api_key || undefined,
+                            monthly_credit_limit: edit.monthly_credit_limit ?? p.monthly_credit_limit,
+                          });
+                          setGwEdits((prev) => ({ ...prev, [p.provider]: { ...edit, api_key: "" } }));
+                          setGwNotice(`Saved ${p.label} configuration (API key encrypted at rest).`);
+                          loadTabData("gateway");
+                        }}
+                        className="flex-1 rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold text-white hover:bg-indigo-500"
+                      >
+                        Save
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setGwNotice(`Testing ${p.label}...`);
+                          const res = await adminApi.testResearchProvider(p.provider);
+                          setGwNotice(res.ok ? `${p.label} healthy (${res.latency_ms}ms)` : `${p.label} check failed: ${res.error || res.status}`);
+                          loadTabData("gateway");
+                        }}
+                        className="rounded-lg border border-zinc-700 px-3 py-1.5 hover:border-indigo-500"
+                      >
+                        Test
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await adminApi.saveResearchProvider({ provider: p.provider, reset_monthly_usage: true });
+                          setGwNotice(`Reset monthly credit counter for ${p.label}.`);
+                          loadTabData("gateway");
+                        }}
+                        className="rounded-lg border border-zinc-700 px-2.5 py-1.5 text-zinc-400 hover:text-white"
+                      >
+                        Reset Count
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {gwSummary.length > 0 && (
+              <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 overflow-x-auto">
+                <table className="w-full text-left">
+                  <thead className="border-b border-zinc-800 text-zinc-400">
+                    <tr>
+                      <th className="p-3">Provider</th>
+                      <th className="p-3">Calls</th>
+                      <th className="p-3">Success</th>
+                      <th className="p-3">Cache Hits</th>
+                      <th className="p-3">Failures</th>
+                      <th className="p-3">Avg Latency</th>
+                      <th className="p-3 text-right">Est. Cost</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-800/70">
+                    {gwSummary.map((s) => (
+                      <tr key={s.provider}>
+                        <td className="p-3 font-semibold uppercase text-white">{s.provider}</td>
+                        <td className="p-3">{s.total_calls}</td>
+                        <td className="p-3 text-emerald-400">{s.successes}</td>
+                        <td className="p-3 text-cyan-400">{s.cache_hits}</td>
+                        <td className="p-3 text-rose-400">{s.failures}</td>
+                        <td className="p-3">{s.avg_latency_ms}ms</td>
+                        <td className="p-3 text-right">${Number(s.estimated_cost_usd).toFixed(5)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 overflow-x-auto">
+              <div className="border-b border-zinc-800 px-3 py-2.5 font-semibold text-white">Recent Gateway Routing Logs</div>
+              <table className="w-full text-left text-[11px]">
+                <thead className="border-b border-zinc-800 text-zinc-400">
+                  <tr>
+                    <th className="p-2.5">Time</th>
+                    <th className="p-2.5">Provider</th>
+                    <th className="p-2.5">Key Source</th>
+                    <th className="p-2.5">Status</th>
+                    <th className="p-2.5">Latency</th>
+                    <th className="p-2.5">URL / Error</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-800/70">
+                  {gwLogs.map((l) => (
+                    <tr key={l.id}>
+                      <td className="p-2.5 text-zinc-400">{new Date(l.created_at).toLocaleString()}</td>
+                      <td className="p-2.5 font-mono uppercase text-indigo-300">{l.provider}</td>
+                      <td className="p-2.5">{l.key_source}</td>
+                      <td className={`p-2.5 font-semibold ${l.status === "ok" || l.status === "cache_hit" ? "text-emerald-400" : "text-rose-400"}`}>{l.status}</td>
+                      <td className="p-2.5">{l.latency_ms}ms</td>
+                      <td className="p-2.5 max-w-xs truncate text-zinc-400">{l.error_message || l.target_url}</td>
+                    </tr>
+                  ))}
+                  {!gwLogs.length && <tr><td colSpan={6} className="p-6 text-center text-zinc-500">No Research Gateway requests logged yet.</td></tr>}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
 

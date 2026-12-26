@@ -58,4 +58,30 @@ export const adminApi = {
   auditLogs: () => req<{ logs: any[] }>("/api/admin/audit-logs"),
   securityLogs: () => req<{ logs: any[] }>("/api/admin/security-logs"),
   health: () => req<{ ok: boolean; database: any; env_flags: Record<string, boolean>; checked_at: string }>("/api/admin/health"),
+  researchProviders: () => req<{ providers: any[] }>("/api/admin/research-providers"),
+  saveResearchProvider: (patch: {
+    provider: "crawl4ai" | "jina" | "firecrawl";
+    base_url?: string;
+    api_key?: string;
+    enabled?: boolean;
+    priority_order?: number;
+    monthly_credit_limit?: number;
+    reset_monthly_usage?: boolean;
+    clear_api_key?: boolean;
+  }) =>
+    req<{ ok: boolean; provider: string }>("/api/admin/research-providers", {
+      method: "PUT",
+      body: JSON.stringify(patch),
+    }),
+  testResearchProvider: (provider: "crawl4ai" | "jina" | "firecrawl") =>
+    req<{ provider: string; ok: boolean; status: string; latency_ms?: number; error?: string | null }>(
+      "/api/admin/research-providers/test",
+      { method: "POST", body: JSON.stringify({ provider }) }
+    ),
+  researchLogs: () => req<{ logs: any[]; summary: any[] }>("/api/admin/research-logs"),
+  updateOrgTrial: (orgId: string, patch: { extend_days?: number; managed_plan?: boolean; daily_research_limit?: number }) =>
+    req<{ organization: any }>(`/api/admin/organizations/${encodeURIComponent(orgId)}/trial`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
 };

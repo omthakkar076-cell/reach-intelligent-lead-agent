@@ -25,6 +25,75 @@ import {
 } from "./_verify.mjs";
 import { checkRateLimit, validateCsrfOrigin } from "./_auth.mjs";
 import { logSecurityEvent } from "./_audit.mjs";
+import { getSql, isDatabaseConfigured } from "./_db.mjs";
+import { resolveTenantContext } from "./_tenant.mjs";
+import {
+  encryptSecret,
+  extractUrlViaGateway,
+  getOrgTrialStatus,
+  maskSecret,
+} from "./_research-gateway.mjs";
+
+async function resolveActingNeonOrg(actingUser) {
+  if (!actingUser || !isDatabaseConfigured()) return { organizationId: null, userId: null };
+  try {
+    const direct = await resolveTenantContext(actingUser.id);
+    if (direct?.organization_id) {
+      return { organizationId: direct.organization_id, userId: actingUser.id };
+    }
+    const email = String(actingUser.email || "").trim().toLowerCase();
+    if (!email) return { organizationId: null, userId: null };
+    const sql = getSql();
+    const rows = await sql`SELECT id FROM users WHERE LOWER(email) = ${email} LIMIT 1`;
+    const neonUserId = rows?.[0]?.id;
+    if (!neonUserId) return { organizationId: null, userId: null };
+    const ctx = await resolveTenantContext(neonUserId);
+    return { organizationId: ctx?.organization_id || null, userId: neonUserId };
+  } catch {
+    return { organizationId: null, userId: null };
+  }
+}
+
+async function getUserByokProviderSummary(organizationId) {
+  const empty = {
+    crawl4ai: { configured: false, base_url: "", key_masked: "" },
+    jina: { configured: false, base_url: "https://r.jina.ai", key_masked: "" },
+    firecrawl: { configured: false, base_url: "https://api.firecrawl.dev/v1", key_masked: "" },
+  };
+  if (!organizationId || !isDatabaseConfigured()) return empty;
+  try {
+    const sql = getSql();
+    const rows = await sql`
+      SELECT provider, encrypted_secret, metadata_json
+      FROM integration_credentials
+      WHERE organization_id = ${organizationId} AND provider IN ('crawl4ai', 'jina', 'firecrawl')
+    `;
+    for (const r of rows) {
+      const meta = r.metadata_json || {};
+      const hasSecret = Boolean(r.encrypted_secret);
+      if (r.provider === "crawl4ai") {
+        empty.crawl4ai = {
+          configured: Boolean(String(meta.base_url || "").trim()),
+          base_url: String(meta.base_url || "").trim(),
+          key_masked: hasSecret ? maskSecret("configured_key") : "",
+        };
+      } else if (r.provider === "jina") {
+        empty.jina = {
+          configured: hasSecret,
+          base_url: String(meta.base_url || "https://r.jina.ai"),
+          key_masked: hasSecret ? "•••••••• (Saved)" : "",
+        };
+      } else if (r.provider === "firecrawl") {
+        empty.firecrawl = {
+          configured: hasSecret,
+          base_url: String(meta.base_url || "https://api.firecrawl.dev/v1"),
+          key_masked: hasSecret ? "•••••••• (Saved)" : "",
+        };
+      }
+    }
+  } catch {}
+  return empty;
+}
 
 const EXA_MCP_URL = "https://mcp.exa.ai/mcp";
 const UA = "ReachIntelligence/1.0 (+https://vercel.com)";
@@ -2828,6 +2897,18 @@ export async function GET(request) {
     return json(await getCloudUserUsage(authEnv, actingUser.id, isOwner, ownerControls.limits));
   }
 
+  if (path === "/api/research-gateway/status") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    const { organizationId } = await resolveActingNeonOrg(actingUser);
+    const trial = await getOrgTrialStatus(organizationId);
+    const user_providers = await getUserByokProviderSummary(organizationId);
+    return json({
+      ...trial,
+      neon_linked: Boolean(organizationId),
+      user_providers,
+    });
+  }
+
   if (path === "/api/seo-ai/settings") {
     if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
     const body = await request.json().catch(() => ({}));
@@ -3553,6 +3634,22 @@ export async function POST(request) {
   const isOwner = Boolean(actingUser?.is_owner);
   const ownerControls = await loadCloudOwnerControls(authEnv);
   const cfg = resolveAiConfig(request, body, ownerControls.global_ai, !actingUser || isOwner);
+
+  if (path === "/api/research-gateway/extract") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    const targetUrl = String(body.url || body.target_url || "").trim();
+    const taskType = String(body.task_type || "extract").trim().slice(0, 40);
+    const bypassCache = Boolean(body.bypass_cache);
+    const { organizationId, userId } = await resolveActingNeonOrg(actingUser);
+    const result = await extractUrlViaGateway({
+      targetUrl,
+      taskType,
+      organizationId,
+      userId,
+      bypassCache,
+    });
+    return json(result, result.ok ? 200 : result.code === "INVALID_URL" ? 400 : result.code === "TRIAL_EXPIRED_BYOK_REQUIRED" ? 402 : result.code === "DAILY_TRIAL_LIMIT_REACHED" ? 429 : 502);
+  }
 
   if (path === "/api/auth/logout") {
     const clr = serializeCookie(CLIENT_SESSION_COOKIE, "", {
@@ -6032,6 +6129,63 @@ export async function PUT(request) {
     const activeId = updateSeoSettingsDoc(seoDoc, body);
     await saveCloudSeoDoc(authEnv, actingUser, seoDoc);
     return json(buildSeoPublicState(seoDoc, activeId));
+  }
+
+  if (path === "/api/research-gateway/keys") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    if (!isDatabaseConfigured()) {
+      return json({ detail: "Database not configured for saving Research Gateway keys.", code: "DB_NOT_CONFIGURED" }, 503);
+    }
+    const { organizationId } = await resolveActingNeonOrg(actingUser);
+    if (!organizationId) {
+      return json({ detail: "Organization record not found. Please contact support.", code: "ORG_NOT_LINKED" }, 404);
+    }
+    const body = await request.json().catch(() => ({}));
+    const sql = getSql();
+    const updates = [
+      {
+        provider: "crawl4ai",
+        base_url: typeof body.crawl4ai_base_url === "string" ? body.crawl4ai_base_url.trim() : undefined,
+        api_key: typeof body.crawl4ai_api_key === "string" ? body.crawl4ai_api_key.trim() : undefined,
+      },
+      {
+        provider: "jina",
+        base_url: "https://r.jina.ai",
+        api_key: typeof body.jina_api_key === "string" ? body.jina_api_key.trim() : undefined,
+      },
+      {
+        provider: "firecrawl",
+        base_url: "https://api.firecrawl.dev/v1",
+        api_key: typeof body.firecrawl_api_key === "string" ? body.firecrawl_api_key.trim() : undefined,
+      },
+    ];
+    for (const u of updates) {
+      const hasUrlUpdate = u.base_url !== undefined && u.base_url !== "";
+      const hasKeyUpdate = u.api_key !== undefined && u.api_key !== "" && !u.api_key.includes("•");
+      if (!hasUrlUpdate && !hasKeyUpdate) continue;
+      if (u.provider === "crawl4ai" && !hasUrlUpdate && !hasKeyUpdate) continue;
+      const existing = await sql`
+        SELECT encrypted_secret, metadata_json
+        FROM integration_credentials
+        WHERE organization_id = ${organizationId} AND provider = ${u.provider}
+        LIMIT 1
+      `;
+      const prevMeta = existing?.[0]?.metadata_json || {};
+      const nextMeta = { ...prevMeta, ...(hasUrlUpdate ? { base_url: u.base_url } : {}) };
+      const nextEnc = hasKeyUpdate ? encryptSecret(u.api_key) : existing?.[0]?.encrypted_secret || "";
+      await sql`
+        INSERT INTO integration_credentials (organization_id, provider, encrypted_secret, metadata_json, status, updated_at)
+        VALUES (${organizationId}, ${u.provider}, ${nextEnc}, ${JSON.stringify(nextMeta)}::jsonb, 'connected', NOW())
+        ON CONFLICT (organization_id, provider) DO UPDATE SET
+          encrypted_secret = EXCLUDED.encrypted_secret,
+          metadata_json = EXCLUDED.metadata_json,
+          status = 'connected',
+          updated_at = NOW()
+      `;
+    }
+    const trial = await getOrgTrialStatus(organizationId);
+    const user_providers = await getUserByokProviderSummary(organizationId);
+    return json({ ok: true, ...trial, neon_linked: true, user_providers });
   }
 
   if (path === "/api/workspace/state") {
