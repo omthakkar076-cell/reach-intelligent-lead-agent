@@ -383,10 +383,13 @@ function isSafePublicHttpUrl(rawUrl) {
   try {
     const u = new URL(String(rawUrl || "").trim());
     if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+    if (u.username || u.password) return false;
     const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-    if (!h || h === "localhost" || h === "0.0.0.0" || h === "::1" || h.endsWith(".local")) return false;
+    if (!h || h === "localhost" || h === "0.0.0.0" || h === "::1" || h.endsWith(".local") || h.endsWith(".internal")) return false;
     if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(h)) return false;
     if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(h)) return false;
+    if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h)) return false;
+    if (/^(fc|fd|fe80:)/i.test(h) || h.includes("::ffff:")) return false;
     return true;
   } catch {
     return false;
