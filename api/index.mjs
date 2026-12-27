@@ -122,7 +122,7 @@ async function getUserByokProviderSummary(organizationId) {
 
 const EXA_MCP_URL = "https://mcp.exa.ai/mcp";
 const UA = "ReachIntelligence/1.0 (+https://vercel.com)";
-const PRODUCTION_BASE_URL = "https://reach-intelligent-lead-agent-two.vercel.app";
+const PRODUCTION_BASE_URL = String(process.env.APP_URL || "https://app.ideawonderai.com").trim().replace(/\/+$/, "");
 const IG_STATE_COOKIE = "reach_ig_oauth_state";
 const IG_SESSION_COOKIE = "reach_ig_session";
 const IG_STATE_TTL_S = 900;

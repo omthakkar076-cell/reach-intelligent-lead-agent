@@ -9,14 +9,19 @@
 import crypto from "node:crypto";
 import { dbHealthCheck, getSql, isDatabaseConfigured } from "./_db.mjs";
 import {
+  ADMIN_IDLE_TIMEOUT_S,
   ADMIN_SESSION_COOKIE,
   ADMIN_SESSION_TTL_S,
   buildSessionCookie,
   checkRateLimit,
+  checkRateLimitDistributed,
+  generateTotpSecretBase32,
   getAdminSessionSecret,
+  hasAdminPermission,
   signSessionToken,
   validateCsrfOrigin,
   verifySessionToken,
+  verifyTotpCode,
 } from "./_auth.mjs";
 import { logAuditEvent, logSecurityEvent } from "./_audit.mjs";
 import {
@@ -99,13 +104,15 @@ async function getAuthenticatedAdmin(request) {
   const cookies = parseCookies(request);
   const claims = verifySessionToken(cookies[ADMIN_SESSION_COOKIE], secret);
   if (!claims?.uid || claims?.scope !== "super_admin") return null;
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (claims.last_active && nowSec - Number(claims.last_active) > ADMIN_IDLE_TIMEOUT_S) return null;
   if (!isDatabaseConfigured()) return null;
   try {
     const sql = getSql();
     const rows = await sql`
-      SELECT id, email, name, is_active, is_super_admin, last_login_at
+      SELECT id, email, name, is_active, is_super_admin, admin_role, mfa_enabled, mfa_totp_secret_enc, last_login_at
       FROM users
-      WHERE id = ${claims.uid} AND is_active = TRUE AND is_super_admin = TRUE
+      WHERE id = ${claims.uid} AND is_active = TRUE AND (is_super_admin = TRUE OR admin_role IN ('read_only','support','admin','super_admin'))
       LIMIT 1
     `;
     return rows?.[0] || null;
@@ -142,54 +149,73 @@ export async function handleAdminRequest(request) {
     const admin = await getAuthenticatedAdmin(request);
     return json({
       authenticated: Boolean(admin),
-      admin: admin ? { id: admin.id, email: admin.email, name: admin.name, last_login_at: admin.last_login_at } : null,
+      admin: admin
+        ? {
+            id: admin.id,
+            email: admin.email,
+            name: admin.name,
+            admin_role: admin.is_super_admin ? "super_admin" : admin.admin_role || "member",
+            mfa_enabled: Boolean(admin.mfa_enabled),
+            last_login_at: admin.last_login_at,
+          }
+        : null,
       database_configured: isDatabaseConfigured(),
     });
   }
 
   if (path === "/api/admin/auth/login" && method === "POST") {
-    const rl = checkRateLimit(`admin_login:${ip}`, 10, 60_000);
+    if (!isDatabaseConfigured()) {
+      return json({ detail: "DATABASE_URL is not configured for Super Admin auth." }, 503);
+    }
+    const sql = getSql();
+    const rl = await checkRateLimitDistributed(sql, `admin_login:${ip}`, 10, 60_000);
     if (!rl.allowed) {
       await writeSecurityDb({ eventType: "admin_login_rate_limited", severity: "warning", emailOrIp: ip, detail: "Too many login attempts" });
       return json({ detail: `Too many login attempts. Retry in ${rl.retryAfterSec}s.` }, 429);
     }
-    if (!isDatabaseConfigured()) {
-      return json({ detail: "DATABASE_URL is not configured for Super Admin auth." }, 503);
-    }
     const email = String(body.email || "").trim().toLowerCase();
     const password = String(body.password || "");
+    const totpCode = String(body.totp_code || "").trim();
     if (!email || !password) return json({ detail: "Email and password are required." }, 400);
 
-    const sql = getSql();
     const rows = await sql`
-      SELECT id, email, name, password_hash, is_active, is_super_admin
+      SELECT id, email, name, password_hash, is_active, is_super_admin, admin_role, mfa_enabled, mfa_totp_secret_enc
       FROM users
       WHERE LOWER(email) = ${email}
       LIMIT 1
     `;
     const user = rows?.[0];
-    if (!user || !user.is_active || !user.is_super_admin || !verifyScryptPassword(password, user.password_hash)) {
+    if (!user || !user.is_active || !hasAdminPermission(user, "read_only") || !verifyScryptPassword(password, user.password_hash)) {
       await writeSecurityDb({
         eventType: "admin_login_failed",
         severity: "warning",
         emailOrIp: `${email} (${ip})`,
-        detail: "Invalid credentials or insufficient Super Admin privileges",
+        detail: "Invalid credentials or insufficient admin privileges",
       });
       return json({ detail: "Invalid administrator credentials." }, 401);
+    }
+    if (user.mfa_enabled) {
+      const mfaSecret = decryptSecret(user.mfa_totp_secret_enc || "");
+      if (!totpCode || !verifyTotpCode(mfaSecret, totpCode)) {
+        await writeSecurityDb({ eventType: "admin_mfa_failed", severity: "warning", emailOrIp: `${email} (${ip})`, detail: "Invalid or missing TOTP code" });
+        return json({ detail: "Valid 6-digit MFA code required.", code: "MFA_REQUIRED" }, 401);
+      }
     }
 
     const secret = getAdminSessionSecret(process.env.AUTH_SESSION_SECRET || "");
     if (!secret) return json({ detail: "ADMIN_SESSION_SECRET is not configured on server." }, 503);
 
+    const nowSec = Math.floor(Date.now() / 1000);
+    const effectiveRole = user.is_super_admin ? "super_admin" : user.admin_role || "read_only";
     const token = signSessionToken(
-      { uid: user.id, email: user.email, scope: "super_admin", exp: Math.floor(Date.now() / 1000) + ADMIN_SESSION_TTL_S },
+      { uid: user.id, email: user.email, scope: "super_admin", role: effectiveRole, last_active: nowSec, exp: nowSec + ADMIN_SESSION_TTL_S },
       secret
     );
     await sql`UPDATE users SET last_login_at = NOW(), updated_at = NOW() WHERE id = ${user.id}`;
-    await writeAuditDb({ actorUserId: user.id, action: "admin.login", resourceType: "session", ip });
+    await writeAuditDb({ actorUserId: user.id, action: "admin.login", resourceType: "session", metadata: { role: effectiveRole, mfa: Boolean(user.mfa_enabled) }, ip });
 
     return json(
-      { ok: true, admin: { id: user.id, email: user.email, name: user.name } },
+      { ok: true, admin: { id: user.id, email: user.email, name: user.name, admin_role: effectiveRole, mfa_enabled: Boolean(user.mfa_enabled) } },
       200,
       { "Set-Cookie": buildSessionCookie(ADMIN_SESSION_COOKIE, token, ADMIN_SESSION_TTL_S, "Strict") }
     );
@@ -209,6 +235,26 @@ export async function handleAdminRequest(request) {
   }
 
   const sql = getSql();
+
+  // ---- TOTP MFA ENROLLMENT (Google Authenticator / Authy) ----
+  if (path === "/api/admin/auth/mfa/setup" && method === "POST") {
+    const secretB32 = generateTotpSecretBase32();
+    const enc = encryptSecret(secretB32);
+    await sql`UPDATE users SET mfa_totp_secret_enc = ${enc}, updated_at = NOW() WHERE id = ${admin.id}`;
+    const otpauthUrl = `otpauth://totp/IdeaWonder%20Admin:${encodeURIComponent(admin.email)}?secret=${secretB32}&issuer=IdeaWonder%20AI`;
+    await writeAuditDb({ actorUserId: admin.id, action: "admin.mfa.setup_initiated", resourceType: "user", resourceId: admin.id, ip });
+    return json({ ok: true, secret_base32: secretB32, otpauth_url: otpauthUrl });
+  }
+
+  if (path === "/api/admin/auth/mfa/enable" && method === "POST") {
+    const code = String(body.totp_code || "").trim();
+    const secretB32 = decryptSecret(admin.mfa_totp_secret_enc || "");
+    if (!secretB32) return json({ detail: "Run /api/admin/auth/mfa/setup first." }, 400);
+    if (!verifyTotpCode(secretB32, code)) return json({ detail: "Invalid 6-digit verification code." }, 400);
+    await sql`UPDATE users SET mfa_enabled = TRUE, updated_at = NOW() WHERE id = ${admin.id}`;
+    await writeAuditDb({ actorUserId: admin.id, action: "admin.mfa.enabled", resourceType: "user", resourceId: admin.id, ip });
+    return json({ ok: true, mfa_enabled: true });
+  }
 
   if (path === "/api/admin/health" && method === "GET") {
     const db = await dbHealthCheck();
