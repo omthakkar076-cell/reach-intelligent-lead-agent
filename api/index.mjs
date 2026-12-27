@@ -25,6 +25,7 @@ import {
 } from "./_verify.mjs";
 import { checkRateLimit, validateCsrfOrigin } from "./_auth.mjs";
 import { logSecurityEvent } from "./_audit.mjs";
+import { getEmailConfig, sendTransactionalEmail } from "./_email.mjs";
 import { getSql, isDatabaseConfigured } from "./_db.mjs";
 import { resolveTenantContext } from "./_tenant.mjs";
 import {
@@ -2436,22 +2437,20 @@ function getCloudAuthEnv() {
           ? "vercel_private_blob"
           : "none";
 
-  const resendKey = String(process.env.RESEND_API_KEY || "").trim();
-  const smtpHost = String(process.env.SMTP_HOST || "").trim();
-  const smtpPort = Number(process.env.SMTP_PORT || 587) || 587;
-  const smtpUser = String(process.env.SMTP_USER || "").trim();
-  const smtpPassword = String(process.env.SMTP_PASSWORD || "").trim();
-  const fromEmail = String(
-    process.env.AUTH_FROM_EMAIL || process.env.OUTREACH_FROM_EMAIL || smtpUser || "Reach Intelligence <onboarding@resend.dev>"
-  ).trim();
-  const emailHook = String(process.env.AUTH_EMAIL_WEBHOOK_URL || process.env.EMAIL_WEBHOOK_URL || "").trim();
-  const emailProvider = resendKey
-    ? "resend"
-    : smtpHost && smtpUser && smtpPassword
-      ? "smtp"
-      : emailHook && isSafePublicHttpUrl(emailHook)
+  const emailCfg = getEmailConfig();
+  const resendKey = emailCfg.resendKey;
+  const smtpHost = emailCfg.smtpHost;
+  const smtpPort = emailCfg.smtpPort;
+  const smtpUser = emailCfg.smtpUser;
+  const smtpPassword = emailCfg.smtpPassword;
+  const fromEmail = emailCfg.fromEmail;
+  const emailHook = emailCfg.emailHook;
+  const emailProvider =
+    emailCfg.provider === "webhook"
+      ? isSafePublicHttpUrl(emailHook)
         ? "webhook"
-        : null;
+        : null
+      : emailCfg.provider;
 
   const twilioSid = String(process.env.TWILIO_ACCOUNT_SID || "").trim();
   const twilioTok = String(process.env.TWILIO_AUTH_TOKEN || "").trim();
@@ -2876,39 +2875,15 @@ async function verifyClientSessionFromCookies(env, cookies) {
 }
 
 async function dispatchCloudEmailOtp(env, email, name, otpCode) {
-  const subject = "Your Reach Intelligence verification code";
-  const body = `Hi ${name},\n\nYour Reach Intelligence Email verification OTP is: ${otpCode}\n\nExpires in 10 minutes.`;
-  if (env.emailProvider === "resend") {
-    const r = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${env.resendKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ from: env.fromEmail, to: [email], subject, text: body }),
-      signal: AbortSignal.timeout(15000),
-    });
-    if (!r.ok) throw new Error(`Resend HTTP ${r.status}`);
-    return "Resend API";
-  }
-  if (env.emailProvider === "smtp") {
-    const transporter = nodemailer.createTransport({
-      host: env.smtpHost,
-      port: env.smtpPort,
-      secure: env.smtpPort === 465,
-      auth: { user: env.smtpUser, pass: env.smtpPassword },
-    });
-    await transporter.sendMail({ from: env.fromEmail || env.smtpUser, to: email, subject, text: body });
-    return `SMTP (${env.smtpHost})`;
-  }
-  if (env.emailProvider === "webhook") {
-    const r = await fetch(env.emailHook, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ event: "client_email_otp", to_email: email, name, otp_code: otpCode, expires_minutes: 10 }),
-      signal: AbortSignal.timeout(15000),
-    });
-    if (!r.ok) throw new Error(`Email Webhook HTTP ${r.status}`);
-    return "Email Webhook";
-  }
-  throw new Error("EMAIL_OTP_NOT_CONFIGURED");
+  const subject = "Your IdeaWonder AI verification code";
+  const body = `Hi ${name},\n\nYour IdeaWonder AI email verification OTP is: ${otpCode}\n\nThis code expires in 10 minutes. If you did not request this, you can safely ignore this email.`;
+  return sendTransactionalEmail({
+    to: email,
+    subject,
+    text: body,
+    dedupeKey: `otp:${String(email).toLowerCase()}:${otpCode}`,
+    webhookPayload: { event: "client_email_otp", to_email: email, name, otp_code: otpCode, expires_minutes: 10 },
+  });
 }
 
 async function dispatchCloudMobileOtp(env, mobile, name, otpCode) {
