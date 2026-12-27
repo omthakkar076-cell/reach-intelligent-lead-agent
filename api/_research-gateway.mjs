@@ -131,18 +131,38 @@ async function callProvider(providerObj, targetUrl) {
   const { provider, base_url, api_key } = providerObj;
   if (provider === "crawl4ai") {
     const cleanBase = String(base_url || "").trim().replace(/\/+$/, "");
-    if (!cleanBase) return { ok: false, status: "skipped", error: "Crawl4AI base URL not configured" };
+    if (!cleanBase || !/^https?:\/\//i.test(cleanBase)) {
+      return { ok: false, status: "skipped", error: "Crawl4AI base URL not configured" };
+    }
     const headers = { "Content-Type": "application/json" };
     if (api_key) headers.Authorization = `Bearer ${api_key}`;
-    const resp = await fetchWithRetry(`${cleanBase}/crawl`, {
+    const isCloud = cleanBase.includes("api.crawl4ai.com");
+    const endpoint = isCloud ? `${cleanBase}/tools/scrape` : `${cleanBase}/crawl`;
+    const payload = isCloud ? { url: targetUrl, format: "markdown" } : { urls: [targetUrl] };
+    const resp = await fetchWithRetry(endpoint, {
       method: "POST",
       headers,
-      body: JSON.stringify({ urls: [targetUrl] }),
+      body: JSON.stringify(payload),
     });
     if (resp.status === 402) return { ok: false, status: "quota_exhausted", error: "Crawl4AI quota exhausted (HTTP 402)" };
     if (resp.status === 429) return { ok: false, status: "rate_limited", error: "Crawl4AI rate limited (HTTP 429)" };
     if (!resp.ok) return { ok: false, status: "failed", error: `Crawl4AI HTTP ${resp.status}` };
     const data = await resp.json().catch(() => ({}));
+    if (isCloud) {
+      const d = data?.data || data;
+      const md = String(d?.markdown || d?.text || d?.content || "").trim();
+      const fallbackHtml = !md && d?.html ? String(d.html).replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim() : "";
+      const out = md || fallbackHtml;
+      if (!out) return { ok: false, status: "failed", error: "Crawl4AI Cloud returned empty content" };
+      const titleMatch = /<title[^>]*>([^<]+)<\/title>/i.exec(String(d?.html || ""));
+      return {
+        ok: true,
+        status: "ok",
+        content: out,
+        title: String(d?.title || (titleMatch ? titleMatch[1].trim() : "")),
+        credits: Number(data?.credits_used || data?.cost || 1),
+      };
+    }
     const first = Array.isArray(data?.results) ? data.results[0] : data;
     const md = String(first?.markdown || first?.extracted_content || data?.markdown || "").trim();
     if (!md) return { ok: false, status: "failed", error: "Crawl4AI returned empty content" };
@@ -164,7 +184,7 @@ async function callProvider(providerObj, targetUrl) {
 
   if (provider === "firecrawl") {
     if (!api_key) return { ok: false, status: "skipped", error: "Firecrawl API key not configured" };
-    const fcBase = String(base_url || "https://api.firecrawl.dev/v1").trim().replace(/\/+$/, "");
+    const fcBase = String(base_url || "https://api.firecrawl.dev/v2").trim().replace(/\/+$/, "");
     const resp = await fetchWithRetry(`${fcBase}/scrape`, {
       method: "POST",
       headers: {
