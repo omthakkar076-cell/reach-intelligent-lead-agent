@@ -36,7 +36,8 @@ import {
 } from "./_research-gateway.mjs";
 
 async function resolveJinaApiKeyForOrg(organizationId) {
-  if (!isDatabaseConfigured()) return String(process.env.JINA_API_KEY || "").trim();
+  // Fail closed: never use owner's env key unless DB confirms active trial or managed_plan.
+  if (!isDatabaseConfigured()) return "";
   try {
     const trial = await getOrgTrialStatus(organizationId);
     const sql = getSql();
