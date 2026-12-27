@@ -28,11 +28,35 @@ import { logSecurityEvent } from "./_audit.mjs";
 import { getSql, isDatabaseConfigured } from "./_db.mjs";
 import { resolveTenantContext } from "./_tenant.mjs";
 import {
+  decryptSecret,
   encryptSecret,
   extractUrlViaGateway,
   getOrgTrialStatus,
   maskSecret,
 } from "./_research-gateway.mjs";
+
+async function resolveJinaApiKeyForOrg(organizationId) {
+  if (!isDatabaseConfigured()) return String(process.env.JINA_API_KEY || "").trim();
+  try {
+    const trial = await getOrgTrialStatus(organizationId);
+    const sql = getSql();
+    if (trial.managed_plan || trial.trial_active) {
+      const rows = await sql`
+        SELECT encrypted_api_key FROM platform_provider_configs
+        WHERE provider = 'jina' AND enabled = TRUE LIMIT 1
+      `;
+      return decryptSecret(rows?.[0]?.encrypted_api_key || "") || String(process.env.JINA_API_KEY || "").trim();
+    }
+    if (!organizationId) return "";
+    const userRows = await sql`
+      SELECT encrypted_secret FROM integration_credentials
+      WHERE organization_id = ${organizationId} AND provider = 'jina' LIMIT 1
+    `;
+    return decryptSecret(userRows?.[0]?.encrypted_secret || "");
+  } catch {
+    return "";
+  }
+}
 
 async function resolveActingNeonOrg(actingUser) {
   if (!actingUser || !isDatabaseConfigured()) return { organizationId: null, userId: null };
@@ -1085,7 +1109,7 @@ async function searchGoogleViaGemini(cfg, { industry, serviceType, location, cli
   return { candidates: out.slice(0, maxResults), queries, error: null };
 }
 
-async function enrichLeadCandidate(cand, serviceType, accuracyMode = "deep") {
+async function enrichLeadCandidate(cand, serviceType, accuracyMode = "deep", opts = {}) {
   if (!isSafePublicHttpUrl(cand.url)) return null;
   let host = "";
   try {
@@ -1263,6 +1287,44 @@ async function enrichLeadCandidate(cand, serviceType, accuracyMode = "deep") {
       gaps = [`Website unreachable (${e?.name || "error"}) — may need hosting/website rebuild`];
     }
     scrapeStatus = `unreachable (${e?.name || "error"})`;
+  }
+
+  const useJinaReader = Boolean(opts.useJinaReader);
+  const jinaApiKey = String(opts.jinaApiKey || "").trim();
+  if (useJinaReader && !isListingOnly && (scrapeStatus !== "scraped" || (!emails.length && !phones.length))) {
+    try {
+      const jinaItems = await jinaRead(finalUrl, jinaApiKey);
+      const jTxt = String(jinaItems?.[0]?.text || "");
+      if (jTxt.length > 60) {
+        if (jinaItems[0].title && (!companyName || companyName === host)) {
+          companyName = String(jinaItems[0].title).split("|")[0].split("—")[0].trim().slice(0, 70);
+        }
+        if (!description || description.length < 25) {
+          description = jTxt.replace(/\s+/g, " ").slice(0, 260);
+        }
+        for (const em of extractEmailsFromHtml("", jTxt)) {
+          if (!emails.some((x) => x.toLowerCase() === em.toLowerCase())) emails.push(em);
+        }
+        for (const ph of extractPhonesFromHtml("", jTxt)) {
+          const d = ph.replace(/\D/g, "");
+          if (d && !phones.some((x) => x.replace(/\D/g, "") === d)) phones.push(ph);
+        }
+        if (!hasWebsite) {
+          hasWebsite = true;
+          websiteStatus = "has_website";
+          verificationLevel = "verified_live";
+          gaps = gaps.filter((g) => !/unreachable|HTTP 403|HTTP 429/i.test(g));
+        }
+        if (emails.length && !buyingSignals.includes("Direct Email Available")) buyingSignals.push("Direct Email Available");
+        if (phones.length && !buyingSignals.includes("Direct Phone / WhatsApp Available")) buyingSignals.push("Direct Phone / WhatsApp Available");
+        if (!buyingSignals.includes("Jina Reader Enriched")) buyingSignals.push("Jina Reader Enriched");
+        scrapeStatus = "jina_reader_enriched";
+        if (emails.length || phones.length) {
+          fitScore = Math.max(fitScore, 76);
+          if (emails.length && phones.length) heatTier = "hot";
+        }
+      }
+    } catch {}
   }
 
   const companyStage = classifyCompanyType(host, `${companyName} ${description}`, snippetText, tech, schemaTypes, isListingOnly);
@@ -1618,13 +1680,15 @@ async function exaSearch(query, limit = 5) {
   return parseExaBlocks(text).slice(0, limit);
 }
 
-async function jinaRead(targetUrl) {
+async function jinaRead(targetUrl, apiKey = "") {
   if (!/^https?:\/\//i.test(targetUrl)) throw new Error("Target URL must start with http:// or https://");
+  const headers = { "User-Agent": UA, Accept: "text/plain, text/markdown" };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
   const res = await fetch(`https://r.jina.ai/${targetUrl}`, {
-    headers: { "User-Agent": UA, Accept: "text/plain, text/markdown" },
+    headers,
     signal: AbortSignal.timeout(25000),
   });
-  if (!res.ok) throw new Error(`Jina HTTP ${res.status}`);
+  if (!res.ok) throw new Error(`Jina Reader HTTP ${res.status}`);
   const txt = await res.text();
   const titleMatch = /^Title:\s*(.+)$/m.exec(txt);
   return [
@@ -1637,6 +1701,50 @@ async function jinaRead(targetUrl) {
       raw: null,
     },
   ];
+}
+
+async function jinaSearch(query, limit = 15, apiKey = "") {
+  const cleanQ = String(query || "").trim();
+  if (!cleanQ) return [];
+  const headers = {
+    "User-Agent": UA,
+    Accept: "application/json",
+    "X-Respond-With": "no-content",
+  };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  const res = await fetch(`https://s.jina.ai/?q=${encodeURIComponent(cleanQ)}`, {
+    headers,
+    signal: AbortSignal.timeout(22000),
+  });
+  if (!res.ok) throw new Error(`Jina Search HTTP ${res.status}`);
+  const ctype = (res.headers.get("content-type") || "").toLowerCase();
+  if (ctype.includes("application/json")) {
+    const data = await res.json().catch(() => ({}));
+    const items = Array.isArray(data?.data) ? data.data : [];
+    return items.slice(0, limit).map((r) => ({
+      title: String(r.title || r.url || "").trim(),
+      url: String(r.url || "").trim(),
+      snippet: String(r.description || r.content || "").slice(0, 320),
+      source_engine: "Jina AI Search (s.jina.ai)",
+    })).filter((x) => x.url);
+  }
+  const text = await res.text();
+  const out = [];
+  const blocks = text.split(/\n\[\d+\]\s+/);
+  for (const b of blocks) {
+    const titleM = /^Title:\s*(.+)$/m.exec(b);
+    const urlM = /^URL Source:\s*(https?:\/\/\S+)$/m.exec(b);
+    const descM = /^Description:\s*(.+)$/m.exec(b);
+    if (!urlM) continue;
+    out.push({
+      title: titleM ? titleM[1].trim() : urlM[1].trim(),
+      url: urlM[1].trim(),
+      snippet: descM ? descM[1].trim().slice(0, 320) : "",
+      source_engine: "Jina AI Search (s.jina.ai)",
+    });
+    if (out.length >= limit) break;
+  }
+  return out;
 }
 
 async function githubSearch(query, limit = 5) {
@@ -4280,9 +4388,37 @@ export async function POST(request) {
     const profPart = clientProfile || typeHint ? ` ${clientProfile}${typeHint}`.trimEnd() : "";
     const intentTerms = buildServiceIntentTerms(serviceType);
 
+    const { organizationId: leadOrgId } = await resolveActingNeonOrg(actingUser);
+    const jinaApiKey = await resolveJinaApiKeyForOrg(leadOrgId);
+    const useJinaEngine = engine === "jina_ai";
     const useGemini = (engine === "auto" || engine === "google_gemini") && Boolean(cfg.gemini_api_key);
     if (engine === "google_gemini" && !cfg.gemini_api_key) {
       notes.push("Gemini API key is not configured in Settings — switched to Multi-Query Live Web Search.");
+    }
+    if (useJinaEngine && !jinaApiKey) {
+      notes.push("Running Jina AI free tier (add a Jina API key in Research Gateway / Settings for higher rate limits).");
+    }
+
+    if (useJinaEngine) {
+      const jinaQueries = companyType === "no_website"
+        ? [
+            `site:instagram.com ${industry}${locPart} whatsapp OR contact`,
+            `${industry}${locPart} "coming soon" OR linktree contact`,
+          ]
+        : [
+            `${industry}${locPart}${profPart} official website contact`,
+            `${industry}${locPart}${profPart} ${intentTerms}`,
+            `${industry}${locPart}${profPart} email phone pricing`,
+          ];
+      const jinaJobs = jinaQueries.map((q) => {
+        queriesExecuted.push(q);
+        return jinaSearch(q, Math.min(20, maxResults), jinaApiKey).catch((err) => {
+          notes.push(`Jina Search note: ${err?.message || "request failed"}`);
+          return [];
+        });
+      });
+      const jinaBatches = await Promise.all(jinaJobs);
+      for (const b of jinaBatches) if (Array.isArray(b)) rawCandidates.push(...b);
     }
 
     if (useGemini) {
@@ -4298,7 +4434,14 @@ export async function POST(request) {
       if (g.error) notes.push(g.error);
     }
 
-    if (engine !== "google_gemini" || rawCandidates.length < maxResults) {
+    if (engine === "auto" && jinaApiKey && rawCandidates.length < maxResults) {
+      const jq = `${industry}${locPart}${profPart} official website contact`.trim();
+      queriesExecuted.push(jq);
+      const jAuto = await jinaSearch(jq, Math.min(15, maxResults), jinaApiKey).catch(() => []);
+      rawCandidates.push(...jAuto);
+    }
+
+    if (engine !== "google_gemini" && !(useJinaEngine && rawCandidates.length >= maxResults)) {
       const jobs = [];
       const perQ = maxResults >= 40 ? 25 : 15;
       if (companyType === "no_website") {
@@ -4391,7 +4534,11 @@ export async function POST(request) {
         service_type: serviceType,
         location,
         company_type: companyType,
-        engine_used: useGemini ? "Google Search (Gemini) + Multi-Query Intent Search" : "Multi-Query Intent Search (Exa + DuckDuckGo)",
+        engine_used: useJinaEngine
+          ? "Jina AI Search (s.jina.ai) + Reader (r.jina.ai)"
+          : useGemini
+            ? "Google Search (Gemini) + Multi-Query Intent Search"
+            : "Multi-Query Intent Search (Exa + DuckDuckGo)",
         queries_executed: [...new Set(queriesExecuted)],
         notes,
         candidates: deduped,
@@ -4400,7 +4547,10 @@ export async function POST(request) {
       });
     }
 
-    const enriched = await Promise.all(deduped.slice(0, 25).map((c) => enrichLeadCandidate(c, serviceType, accuracyMode)));
+    const useJinaReader = useJinaEngine || (accuracyMode === "deep" && Boolean(jinaApiKey));
+    const enriched = await Promise.all(
+      deduped.slice(0, 25).map((c) => enrichLeadCandidate(c, serviceType, accuracyMode, { useJinaReader, jinaApiKey }))
+    );
     const leads = enriched
       .filter((l) => l && !isExcludedLead({ url: l.website, domain: l.domain, company_name: l.company_name, doms: exclDoms, comps: exclComps }))
       .sort((a, b) => {
@@ -4419,7 +4569,11 @@ export async function POST(request) {
       location,
       company_type: companyType,
       accuracy_mode: accuracyMode,
-      engine_used: useGemini ? "Google Search (Gemini) + Live Scraper" : "Live Web Search (DuckDuckGo + Exa) + Live Scraper",
+      engine_used: useJinaEngine
+        ? "Jina AI Search (s.jina.ai) + Reader (r.jina.ai)"
+        : useGemini
+          ? "Google Search (Gemini) + Live Scraper"
+          : "Live Web Search (DuckDuckGo + Exa) + Live Scraper",
       queries_executed: [...new Set(queriesExecuted)],
       notes,
       total_leads: leads.length,
