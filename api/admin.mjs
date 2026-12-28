@@ -9,16 +9,29 @@
 import crypto from "node:crypto";
 import { dbHealthCheck, getSql, isDatabaseConfigured } from "./_db.mjs";
 import {
+  ADMIN_IDLE_TIMEOUT_S,
   ADMIN_SESSION_COOKIE,
   ADMIN_SESSION_TTL_S,
   buildSessionCookie,
   checkRateLimit,
+  checkRateLimitDistributed,
+  generateTotpSecretBase32,
   getAdminSessionSecret,
+  hasAdminPermission,
   signSessionToken,
   validateCsrfOrigin,
   verifySessionToken,
+  verifyTotpCode,
 } from "./_auth.mjs";
 import { logAuditEvent, logSecurityEvent } from "./_audit.mjs";
+import { verifyRecaptchaV3 } from "./_recaptcha.mjs";
+import {
+  currentMonthStr,
+  decryptSecret,
+  encryptSecret,
+  maskSecret,
+  testProviderHealth,
+} from "./_research-gateway.mjs";
 
 function parseCookies(request) {
   const raw = request.headers.get("cookie") || "";
@@ -92,13 +105,15 @@ async function getAuthenticatedAdmin(request) {
   const cookies = parseCookies(request);
   const claims = verifySessionToken(cookies[ADMIN_SESSION_COOKIE], secret);
   if (!claims?.uid || claims?.scope !== "super_admin") return null;
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (claims.last_active && nowSec - Number(claims.last_active) > ADMIN_IDLE_TIMEOUT_S) return null;
   if (!isDatabaseConfigured()) return null;
   try {
     const sql = getSql();
     const rows = await sql`
-      SELECT id, email, name, is_active, is_super_admin, last_login_at
+      SELECT id, email, name, is_active, is_super_admin, admin_role, mfa_enabled, mfa_totp_secret_enc, last_login_at
       FROM users
-      WHERE id = ${claims.uid} AND is_active = TRUE AND is_super_admin = TRUE
+      WHERE id = ${claims.uid} AND is_active = TRUE AND (is_super_admin = TRUE OR admin_role IN ('read_only','support','admin','super_admin'))
       LIMIT 1
     `;
     return rows?.[0] || null;
@@ -135,54 +150,84 @@ export async function handleAdminRequest(request) {
     const admin = await getAuthenticatedAdmin(request);
     return json({
       authenticated: Boolean(admin),
-      admin: admin ? { id: admin.id, email: admin.email, name: admin.name, last_login_at: admin.last_login_at } : null,
+      admin: admin
+        ? {
+            id: admin.id,
+            email: admin.email,
+            name: admin.name,
+            admin_role: admin.is_super_admin ? "super_admin" : admin.admin_role || "member",
+            mfa_enabled: Boolean(admin.mfa_enabled),
+            last_login_at: admin.last_login_at,
+          }
+        : null,
       database_configured: isDatabaseConfigured(),
     });
   }
 
   if (path === "/api/admin/auth/login" && method === "POST") {
-    const rl = checkRateLimit(`admin_login:${ip}`, 10, 60_000);
+    if (!isDatabaseConfigured()) {
+      return json({ detail: "DATABASE_URL is not configured for Super Admin auth." }, 503);
+    }
+    const sql = getSql();
+    const rl = await checkRateLimitDistributed(sql, `admin_login:${ip}`, 10, 60_000);
     if (!rl.allowed) {
       await writeSecurityDb({ eventType: "admin_login_rate_limited", severity: "warning", emailOrIp: ip, detail: "Too many login attempts" });
       return json({ detail: `Too many login attempts. Retry in ${rl.retryAfterSec}s.` }, 429);
     }
-    if (!isDatabaseConfigured()) {
-      return json({ detail: "DATABASE_URL is not configured for Super Admin auth." }, 503);
+    const captcha = await verifyRecaptchaV3({
+      token: body.recaptcha_token,
+      expectedAction: "admin_login",
+      portal: "admin",
+      remoteIp: ip,
+      strict: true,
+    });
+    if (!captcha.ok) {
+      await writeSecurityDb({ eventType: "admin_login_captcha_failed", severity: "warning", emailOrIp: ip, detail: captcha.code });
+      return json({ detail: captcha.detail, code: captcha.code }, captcha.status || 403);
     }
     const email = String(body.email || "").trim().toLowerCase();
     const password = String(body.password || "");
+    const totpCode = String(body.totp_code || "").trim();
     if (!email || !password) return json({ detail: "Email and password are required." }, 400);
 
-    const sql = getSql();
     const rows = await sql`
-      SELECT id, email, name, password_hash, is_active, is_super_admin
+      SELECT id, email, name, password_hash, is_active, is_super_admin, admin_role, mfa_enabled, mfa_totp_secret_enc
       FROM users
       WHERE LOWER(email) = ${email}
       LIMIT 1
     `;
     const user = rows?.[0];
-    if (!user || !user.is_active || !user.is_super_admin || !verifyScryptPassword(password, user.password_hash)) {
+    if (!user || !user.is_active || !hasAdminPermission(user, "read_only") || !verifyScryptPassword(password, user.password_hash)) {
       await writeSecurityDb({
         eventType: "admin_login_failed",
         severity: "warning",
         emailOrIp: `${email} (${ip})`,
-        detail: "Invalid credentials or insufficient Super Admin privileges",
+        detail: "Invalid credentials or insufficient admin privileges",
       });
       return json({ detail: "Invalid administrator credentials." }, 401);
+    }
+    if (user.mfa_enabled) {
+      const mfaSecret = decryptSecret(user.mfa_totp_secret_enc || "");
+      if (!totpCode || !verifyTotpCode(mfaSecret, totpCode)) {
+        await writeSecurityDb({ eventType: "admin_mfa_failed", severity: "warning", emailOrIp: `${email} (${ip})`, detail: "Invalid or missing TOTP code" });
+        return json({ detail: "Valid 6-digit MFA code required.", code: "MFA_REQUIRED" }, 401);
+      }
     }
 
     const secret = getAdminSessionSecret(process.env.AUTH_SESSION_SECRET || "");
     if (!secret) return json({ detail: "ADMIN_SESSION_SECRET is not configured on server." }, 503);
 
+    const nowSec = Math.floor(Date.now() / 1000);
+    const effectiveRole = user.is_super_admin ? "super_admin" : user.admin_role || "read_only";
     const token = signSessionToken(
-      { uid: user.id, email: user.email, scope: "super_admin", exp: Math.floor(Date.now() / 1000) + ADMIN_SESSION_TTL_S },
+      { uid: user.id, email: user.email, scope: "super_admin", role: effectiveRole, last_active: nowSec, exp: nowSec + ADMIN_SESSION_TTL_S },
       secret
     );
     await sql`UPDATE users SET last_login_at = NOW(), updated_at = NOW() WHERE id = ${user.id}`;
-    await writeAuditDb({ actorUserId: user.id, action: "admin.login", resourceType: "session", ip });
+    await writeAuditDb({ actorUserId: user.id, action: "admin.login", resourceType: "session", metadata: { role: effectiveRole, mfa: Boolean(user.mfa_enabled) }, ip });
 
     return json(
-      { ok: true, admin: { id: user.id, email: user.email, name: user.name } },
+      { ok: true, admin: { id: user.id, email: user.email, name: user.name, admin_role: effectiveRole, mfa_enabled: Boolean(user.mfa_enabled) } },
       200,
       { "Set-Cookie": buildSessionCookie(ADMIN_SESSION_COOKIE, token, ADMIN_SESSION_TTL_S, "Strict") }
     );
@@ -202,6 +247,26 @@ export async function handleAdminRequest(request) {
   }
 
   const sql = getSql();
+
+  // ---- TOTP MFA ENROLLMENT (Google Authenticator / Authy) ----
+  if (path === "/api/admin/auth/mfa/setup" && method === "POST") {
+    const secretB32 = generateTotpSecretBase32();
+    const enc = encryptSecret(secretB32);
+    await sql`UPDATE users SET mfa_totp_secret_enc = ${enc}, updated_at = NOW() WHERE id = ${admin.id}`;
+    const otpauthUrl = `otpauth://totp/IdeaWonder%20Admin:${encodeURIComponent(admin.email)}?secret=${secretB32}&issuer=IdeaWonder%20AI`;
+    await writeAuditDb({ actorUserId: admin.id, action: "admin.mfa.setup_initiated", resourceType: "user", resourceId: admin.id, ip });
+    return json({ ok: true, secret_base32: secretB32, otpauth_url: otpauthUrl });
+  }
+
+  if (path === "/api/admin/auth/mfa/enable" && method === "POST") {
+    const code = String(body.totp_code || "").trim();
+    const secretB32 = decryptSecret(admin.mfa_totp_secret_enc || "");
+    if (!secretB32) return json({ detail: "Run /api/admin/auth/mfa/setup first." }, 400);
+    if (!verifyTotpCode(secretB32, code)) return json({ detail: "Invalid 6-digit verification code." }, 400);
+    await sql`UPDATE users SET mfa_enabled = TRUE, updated_at = NOW() WHERE id = ${admin.id}`;
+    await writeAuditDb({ actorUserId: admin.id, action: "admin.mfa.enabled", resourceType: "user", resourceId: admin.id, ip });
+    return json({ ok: true, mfa_enabled: true });
+  }
 
   if (path === "/api/admin/health" && method === "GET") {
     const db = await dbHealthCheck();
@@ -355,6 +420,152 @@ export async function handleAdminRequest(request) {
       LIMIT 100
     `;
     return json({ usage: rows });
+  }
+
+  // ---- CENTRALIZED RESEARCH GATEWAY (ADMIN MASTER KEYS, QUOTAS, HEALTH & LOGS) ----
+  if (path === "/api/admin/research-providers" && method === "GET") {
+    const month = currentMonthStr();
+    await sql`
+      UPDATE platform_provider_configs
+      SET monthly_credits_used = 0, usage_month = ${month}, updated_at = NOW()
+      WHERE usage_month <> ${month}
+    `;
+    const rows = await sql`
+      SELECT provider, label, priority_order, enabled, base_url, encrypted_api_key,
+             monthly_credit_limit, monthly_credits_used, usage_month, health_status, last_error, last_checked_at, updated_at
+      FROM platform_provider_configs
+      ORDER BY priority_order ASC
+    `;
+    const providers = rows.map((r) => {
+      const dec = decryptSecret(r.encrypted_api_key);
+      return {
+        provider: r.provider,
+        label: r.label,
+        priority_order: r.priority_order,
+        enabled: r.enabled,
+        base_url: r.base_url,
+        api_key_configured: Boolean(dec),
+        api_key_masked: maskSecret(dec),
+        monthly_credit_limit: r.monthly_credit_limit,
+        monthly_credits_used: r.monthly_credits_used,
+        usage_month: r.usage_month,
+        health_status: r.health_status,
+        last_error: r.last_error,
+        last_checked_at: r.last_checked_at,
+      };
+    });
+    return json({ providers });
+  }
+
+  if (path === "/api/admin/research-providers" && method === "PUT") {
+    const provider = String(body.provider || "").trim().toLowerCase();
+    if (!["crawl4ai", "jina", "firecrawl"].includes(provider)) {
+      return json({ detail: "Invalid provider. Must be crawl4ai, jina, or firecrawl." }, 400);
+    }
+    const existing = await sql`SELECT * FROM platform_provider_configs WHERE provider = ${provider} LIMIT 1`;
+    if (!existing.length) return json({ detail: "Provider config row not found." }, 404);
+    const cur = existing[0];
+
+    const nextBase = body.base_url !== undefined ? String(body.base_url || "").trim() : cur.base_url;
+    const nextEnabled = typeof body.enabled === "boolean" ? body.enabled : cur.enabled;
+    const nextPriority = body.priority_order !== undefined ? Math.max(1, Math.min(10, Number(body.priority_order) || cur.priority_order)) : cur.priority_order;
+    const nextLimit = body.monthly_credit_limit !== undefined ? Math.max(0, Number(body.monthly_credit_limit) || 0) : cur.monthly_credit_limit;
+    const nextUsed = body.reset_monthly_usage ? 0 : cur.monthly_credits_used;
+    const nextEncKey =
+      body.clear_api_key
+        ? ""
+        : body.api_key && String(body.api_key).trim()
+          ? encryptSecret(String(body.api_key).trim())
+          : cur.encrypted_api_key;
+
+    await sql`
+      UPDATE platform_provider_configs
+      SET base_url = ${nextBase},
+          enabled = ${nextEnabled},
+          priority_order = ${nextPriority},
+          monthly_credit_limit = ${nextLimit},
+          monthly_credits_used = ${nextUsed},
+          encrypted_api_key = ${nextEncKey},
+          updated_at = NOW()
+      WHERE provider = ${provider}
+    `;
+    await writeAuditDb({
+      actorUserId: admin.id,
+      action: "research_provider.update",
+      resourceType: "provider",
+      resourceId: provider,
+      metadata: { enabled: nextEnabled, priority_order: nextPriority, monthly_credit_limit: nextLimit, key_updated: Boolean(body.api_key), reset_monthly_usage: Boolean(body.reset_monthly_usage) },
+      ip,
+    });
+    return json({ ok: true, provider });
+  }
+
+  if (path === "/api/admin/research-providers/test" && method === "POST") {
+    const provider = String(body.provider || "").trim().toLowerCase();
+    if (!["crawl4ai", "jina", "firecrawl"].includes(provider)) {
+      return json({ detail: "Invalid provider." }, 400);
+    }
+    const result = await testProviderHealth(provider);
+    await writeAuditDb({
+      actorUserId: admin.id,
+      action: "research_provider.test",
+      resourceType: "provider",
+      resourceId: provider,
+      metadata: { ok: result.ok, status: result.status, latency_ms: result.latency_ms },
+      ip,
+    });
+    return json({ provider, ...result });
+  }
+
+  if (path === "/api/admin/research-logs" && method === "GET") {
+    const [logs, summary] = await Promise.all([
+      sql`
+        SELECT id, organization_id, key_source, provider, task_type, target_url, status, latency_ms, credits_used, estimated_cost_usd, error_message, created_at
+        FROM research_gateway_logs
+        ORDER BY created_at DESC
+        LIMIT 120
+      `,
+      sql`
+        SELECT provider,
+               COUNT(*)::int AS total_calls,
+               COUNT(*) FILTER (WHERE status = 'ok')::int AS successes,
+               COUNT(*) FILTER (WHERE status = 'cache_hit')::int AS cache_hits,
+               COUNT(*) FILTER (WHERE status IN ('failed','rate_limited','quota_exhausted'))::int AS failures,
+               COALESCE(AVG(latency_ms) FILTER (WHERE latency_ms > 0), 0)::int AS avg_latency_ms,
+               COALESCE(SUM(credits_used), 0)::int AS credits_used,
+               COALESCE(SUM(estimated_cost_usd), 0)::float AS estimated_cost_usd
+        FROM research_gateway_logs
+        GROUP BY provider
+      `,
+    ]);
+    return json({ logs, summary });
+  }
+
+  const orgTrialMatch = path.match(/^\/api\/admin\/organizations\/([^/]+)\/trial$/);
+  if (orgTrialMatch && method === "PATCH") {
+    const orgId = orgTrialMatch[1];
+    const extendDays = Number(body.extend_days || 0);
+    const managedPlan = typeof body.managed_plan === "boolean" ? body.managed_plan : null;
+    const dailyLimit = body.daily_research_limit !== undefined ? Math.max(0, Number(body.daily_research_limit) || 0) : null;
+    const updated = await sql`
+      UPDATE organizations
+      SET trial_ends_at = CASE WHEN ${extendDays} > 0 THEN GREATEST(trial_ends_at, NOW()) + (${extendDays} || ' days')::interval ELSE trial_ends_at END,
+          managed_plan = COALESCE(${managedPlan}, managed_plan),
+          daily_research_limit = COALESCE(${dailyLimit}, daily_research_limit),
+          updated_at = NOW()
+      WHERE id = ${orgId}
+      RETURNING id, name, trial_ends_at, managed_plan, daily_research_limit
+    `;
+    if (!updated.length) return json({ detail: "Organization not found." }, 404);
+    await writeAuditDb({
+      actorUserId: admin.id,
+      action: "organization.trial_update",
+      resourceType: "organization",
+      resourceId: orgId,
+      metadata: { extend_days: extendDays, managed_plan: managedPlan, daily_research_limit: dailyLimit },
+      ip,
+    });
+    return json({ organization: updated[0] });
   }
 
   return json({ detail: `Admin endpoint not found: ${path}` }, 404);

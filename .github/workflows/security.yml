@@ -1,0 +1,49 @@
+name: Security Checks
+
+on:
+  push:
+    branches: [main, staging, dev]
+  pull_request:
+    branches: [main, staging, dev]
+
+permissions:
+  contents: read
+
+jobs:
+  static-security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: JS syntax checks
+        run: |
+          node --check api/_auth.mjs
+          node --check api/_db.mjs
+          node --check api/_research-gateway.mjs
+          node --check api/admin.mjs
+          node --check api/index.mjs
+          node --check admin/api/_auth.mjs
+          node --check admin/api/_db.mjs
+          node --check admin/api/_research-gateway.mjs
+          node --check admin/api/admin.mjs
+
+      - name: Secret pattern scan (non-printing)
+        run: |
+          if grep -rnE "(sk_live_[0-9a-zA-Z]{20,}|fc-[0-9a-f]{24,}|AIza[0-9A-Za-z_-]{30,}|ghp_[0-9A-Za-z]{30,}|jina_[0-9a-f]{24,})" \
+            api admin/api frontend/src admin/src mcp --exclude-dir=node_modules; then
+            echo "::error::Potential hardcoded secret detected."
+            exit 1
+          fi
+          echo "No secret patterns detected."
+
+      - name: npm audit (admin)
+        working-directory: admin
+        run: npm audit --omit=dev --audit-level=critical
+
+      - name: npm audit (frontend)
+        working-directory: frontend
+        run: npm audit --omit=dev --audit-level=critical

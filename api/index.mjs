@@ -25,10 +25,106 @@ import {
 } from "./_verify.mjs";
 import { checkRateLimit, validateCsrfOrigin } from "./_auth.mjs";
 import { logSecurityEvent } from "./_audit.mjs";
+import { getEmailConfig, sendTransactionalEmail } from "./_email.mjs";
+import { verifyRecaptchaV3 } from "./_recaptcha.mjs";
+import { getSql, isDatabaseConfigured } from "./_db.mjs";
+import { resolveTenantContext } from "./_tenant.mjs";
+import {
+  decryptSecret,
+  encryptSecret,
+  extractUrlViaGateway,
+  getOrgTrialStatus,
+  maskSecret,
+} from "./_research-gateway.mjs";
+
+async function resolveJinaApiKeyForOrg(organizationId) {
+  // Fail closed: never use owner's env key unless DB confirms active trial or managed_plan.
+  if (!isDatabaseConfigured()) return "";
+  try {
+    const trial = await getOrgTrialStatus(organizationId);
+    const sql = getSql();
+    if (trial.managed_plan || trial.trial_active) {
+      const rows = await sql`
+        SELECT encrypted_api_key FROM platform_provider_configs
+        WHERE provider = 'jina' AND enabled = TRUE LIMIT 1
+      `;
+      return decryptSecret(rows?.[0]?.encrypted_api_key || "") || String(process.env.JINA_API_KEY || "").trim();
+    }
+    if (!organizationId) return "";
+    const userRows = await sql`
+      SELECT encrypted_secret FROM integration_credentials
+      WHERE organization_id = ${organizationId} AND provider = 'jina' LIMIT 1
+    `;
+    return decryptSecret(userRows?.[0]?.encrypted_secret || "");
+  } catch {
+    return "";
+  }
+}
+
+async function resolveActingNeonOrg(actingUser) {
+  if (!actingUser || !isDatabaseConfigured()) return { organizationId: null, userId: null };
+  try {
+    const direct = await resolveTenantContext(actingUser.id);
+    if (direct?.organization_id) {
+      return { organizationId: direct.organization_id, userId: actingUser.id };
+    }
+    const email = String(actingUser.email || "").trim().toLowerCase();
+    if (!email) return { organizationId: null, userId: null };
+    const sql = getSql();
+    const rows = await sql`SELECT id FROM users WHERE LOWER(email) = ${email} LIMIT 1`;
+    const neonUserId = rows?.[0]?.id;
+    if (!neonUserId) return { organizationId: null, userId: null };
+    const ctx = await resolveTenantContext(neonUserId);
+    return { organizationId: ctx?.organization_id || null, userId: neonUserId };
+  } catch {
+    return { organizationId: null, userId: null };
+  }
+}
+
+async function getUserByokProviderSummary(organizationId) {
+  const empty = {
+    crawl4ai: { configured: false, base_url: "", key_masked: "" },
+    jina: { configured: false, base_url: "https://r.jina.ai", key_masked: "" },
+    firecrawl: { configured: false, base_url: "https://api.firecrawl.dev/v1", key_masked: "" },
+  };
+  if (!organizationId || !isDatabaseConfigured()) return empty;
+  try {
+    const sql = getSql();
+    const rows = await sql`
+      SELECT provider, encrypted_secret, metadata_json
+      FROM integration_credentials
+      WHERE organization_id = ${organizationId} AND provider IN ('crawl4ai', 'jina', 'firecrawl')
+    `;
+    for (const r of rows) {
+      const meta = r.metadata_json || {};
+      const hasSecret = Boolean(r.encrypted_secret);
+      if (r.provider === "crawl4ai") {
+        empty.crawl4ai = {
+          configured: Boolean(String(meta.base_url || "").trim()),
+          base_url: String(meta.base_url || "").trim(),
+          key_masked: hasSecret ? maskSecret("configured_key") : "",
+        };
+      } else if (r.provider === "jina") {
+        empty.jina = {
+          configured: hasSecret,
+          base_url: String(meta.base_url || "https://r.jina.ai"),
+          key_masked: hasSecret ? "•••••••• (Saved)" : "",
+        };
+      } else if (r.provider === "firecrawl") {
+        empty.firecrawl = {
+          configured: hasSecret,
+          base_url: String(meta.base_url || "https://api.firecrawl.dev/v1"),
+          key_masked: hasSecret ? "•••••••• (Saved)" : "",
+        };
+      }
+    }
+  } catch {}
+  return empty;
+}
 
 const EXA_MCP_URL = "https://mcp.exa.ai/mcp";
 const UA = "ReachIntelligence/1.0 (+https://vercel.com)";
-const PRODUCTION_BASE_URL = "https://reach-intelligent-lead-agent-two.vercel.app";
+const PRODUCTION_BASE_URL = String(process.env.APP_URL || "https://app.ideawonderai.com").trim().replace(/\/+$/, "");
 const IG_STATE_COOKIE = "reach_ig_oauth_state";
 const IG_SESSION_COOKIE = "reach_ig_session";
 const IG_STATE_TTL_S = 900;
@@ -289,10 +385,13 @@ function isSafePublicHttpUrl(rawUrl) {
   try {
     const u = new URL(String(rawUrl || "").trim());
     if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+    if (u.username || u.password) return false;
     const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-    if (!h || h === "localhost" || h === "0.0.0.0" || h === "::1" || h.endsWith(".local")) return false;
+    if (!h || h === "localhost" || h === "0.0.0.0" || h === "::1" || h.endsWith(".local") || h.endsWith(".internal")) return false;
     if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(h)) return false;
     if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(h)) return false;
+    if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h)) return false;
+    if (/^(fc|fd|fe80:)/i.test(h) || h.includes("::ffff:")) return false;
     return true;
   } catch {
     return false;
@@ -1016,7 +1115,7 @@ async function searchGoogleViaGemini(cfg, { industry, serviceType, location, cli
   return { candidates: out.slice(0, maxResults), queries, error: null };
 }
 
-async function enrichLeadCandidate(cand, serviceType, accuracyMode = "deep") {
+async function enrichLeadCandidate(cand, serviceType, accuracyMode = "deep", opts = {}) {
   if (!isSafePublicHttpUrl(cand.url)) return null;
   let host = "";
   try {
@@ -1194,6 +1293,44 @@ async function enrichLeadCandidate(cand, serviceType, accuracyMode = "deep") {
       gaps = [`Website unreachable (${e?.name || "error"}) — may need hosting/website rebuild`];
     }
     scrapeStatus = `unreachable (${e?.name || "error"})`;
+  }
+
+  const useJinaReader = Boolean(opts.useJinaReader);
+  const jinaApiKey = String(opts.jinaApiKey || "").trim();
+  if (useJinaReader && !isListingOnly && (scrapeStatus !== "scraped" || (!emails.length && !phones.length))) {
+    try {
+      const jinaItems = await jinaRead(finalUrl, jinaApiKey);
+      const jTxt = String(jinaItems?.[0]?.text || "");
+      if (jTxt.length > 60) {
+        if (jinaItems[0].title && (!companyName || companyName === host)) {
+          companyName = String(jinaItems[0].title).split("|")[0].split("—")[0].trim().slice(0, 70);
+        }
+        if (!description || description.length < 25) {
+          description = jTxt.replace(/\s+/g, " ").slice(0, 260);
+        }
+        for (const em of extractEmailsFromHtml("", jTxt)) {
+          if (!emails.some((x) => x.toLowerCase() === em.toLowerCase())) emails.push(em);
+        }
+        for (const ph of extractPhonesFromHtml("", jTxt)) {
+          const d = ph.replace(/\D/g, "");
+          if (d && !phones.some((x) => x.replace(/\D/g, "") === d)) phones.push(ph);
+        }
+        if (!hasWebsite) {
+          hasWebsite = true;
+          websiteStatus = "has_website";
+          verificationLevel = "verified_live";
+          gaps = gaps.filter((g) => !/unreachable|HTTP 403|HTTP 429/i.test(g));
+        }
+        if (emails.length && !buyingSignals.includes("Direct Email Available")) buyingSignals.push("Direct Email Available");
+        if (phones.length && !buyingSignals.includes("Direct Phone / WhatsApp Available")) buyingSignals.push("Direct Phone / WhatsApp Available");
+        if (!buyingSignals.includes("Jina Reader Enriched")) buyingSignals.push("Jina Reader Enriched");
+        scrapeStatus = "jina_reader_enriched";
+        if (emails.length || phones.length) {
+          fitScore = Math.max(fitScore, 76);
+          if (emails.length && phones.length) heatTier = "hot";
+        }
+      }
+    } catch {}
   }
 
   const companyStage = classifyCompanyType(host, `${companyName} ${description}`, snippetText, tech, schemaTypes, isListingOnly);
@@ -1549,13 +1686,15 @@ async function exaSearch(query, limit = 5) {
   return parseExaBlocks(text).slice(0, limit);
 }
 
-async function jinaRead(targetUrl) {
+async function jinaRead(targetUrl, apiKey = "") {
   if (!/^https?:\/\//i.test(targetUrl)) throw new Error("Target URL must start with http:// or https://");
+  const headers = { "User-Agent": UA, Accept: "text/plain, text/markdown" };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
   const res = await fetch(`https://r.jina.ai/${targetUrl}`, {
-    headers: { "User-Agent": UA, Accept: "text/plain, text/markdown" },
+    headers,
     signal: AbortSignal.timeout(25000),
   });
-  if (!res.ok) throw new Error(`Jina HTTP ${res.status}`);
+  if (!res.ok) throw new Error(`Jina Reader HTTP ${res.status}`);
   const txt = await res.text();
   const titleMatch = /^Title:\s*(.+)$/m.exec(txt);
   return [
@@ -1568,6 +1707,50 @@ async function jinaRead(targetUrl) {
       raw: null,
     },
   ];
+}
+
+async function jinaSearch(query, limit = 15, apiKey = "") {
+  const cleanQ = String(query || "").trim();
+  if (!cleanQ) return [];
+  const headers = {
+    "User-Agent": UA,
+    Accept: "application/json",
+    "X-Respond-With": "no-content",
+  };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  const res = await fetch(`https://s.jina.ai/?q=${encodeURIComponent(cleanQ)}`, {
+    headers,
+    signal: AbortSignal.timeout(22000),
+  });
+  if (!res.ok) throw new Error(`Jina Search HTTP ${res.status}`);
+  const ctype = (res.headers.get("content-type") || "").toLowerCase();
+  if (ctype.includes("application/json")) {
+    const data = await res.json().catch(() => ({}));
+    const items = Array.isArray(data?.data) ? data.data : [];
+    return items.slice(0, limit).map((r) => ({
+      title: String(r.title || r.url || "").trim(),
+      url: String(r.url || "").trim(),
+      snippet: String(r.description || r.content || "").slice(0, 320),
+      source_engine: "Jina AI Search (s.jina.ai)",
+    })).filter((x) => x.url);
+  }
+  const text = await res.text();
+  const out = [];
+  const blocks = text.split(/\n\[\d+\]\s+/);
+  for (const b of blocks) {
+    const titleM = /^Title:\s*(.+)$/m.exec(b);
+    const urlM = /^URL Source:\s*(https?:\/\/\S+)$/m.exec(b);
+    const descM = /^Description:\s*(.+)$/m.exec(b);
+    if (!urlM) continue;
+    out.push({
+      title: titleM ? titleM[1].trim() : urlM[1].trim(),
+      url: urlM[1].trim(),
+      snippet: descM ? descM[1].trim().slice(0, 320) : "",
+      source_engine: "Jina AI Search (s.jina.ai)",
+    });
+    if (out.length >= limit) break;
+  }
+  return out;
 }
 
 async function githubSearch(query, limit = 5) {
@@ -2255,22 +2438,20 @@ function getCloudAuthEnv() {
           ? "vercel_private_blob"
           : "none";
 
-  const resendKey = String(process.env.RESEND_API_KEY || "").trim();
-  const smtpHost = String(process.env.SMTP_HOST || "").trim();
-  const smtpPort = Number(process.env.SMTP_PORT || 587) || 587;
-  const smtpUser = String(process.env.SMTP_USER || "").trim();
-  const smtpPassword = String(process.env.SMTP_PASSWORD || "").trim();
-  const fromEmail = String(
-    process.env.AUTH_FROM_EMAIL || process.env.OUTREACH_FROM_EMAIL || smtpUser || "Reach Intelligence <onboarding@resend.dev>"
-  ).trim();
-  const emailHook = String(process.env.AUTH_EMAIL_WEBHOOK_URL || process.env.EMAIL_WEBHOOK_URL || "").trim();
-  const emailProvider = resendKey
-    ? "resend"
-    : smtpHost && smtpUser && smtpPassword
-      ? "smtp"
-      : emailHook && isSafePublicHttpUrl(emailHook)
+  const emailCfg = getEmailConfig();
+  const resendKey = emailCfg.resendKey;
+  const smtpHost = emailCfg.smtpHost;
+  const smtpPort = emailCfg.smtpPort;
+  const smtpUser = emailCfg.smtpUser;
+  const smtpPassword = emailCfg.smtpPassword;
+  const fromEmail = emailCfg.fromEmail;
+  const emailHook = emailCfg.emailHook;
+  const emailProvider =
+    emailCfg.provider === "webhook"
+      ? isSafePublicHttpUrl(emailHook)
         ? "webhook"
-        : null;
+        : null
+      : emailCfg.provider;
 
   const twilioSid = String(process.env.TWILIO_ACCOUNT_SID || "").trim();
   const twilioTok = String(process.env.TWILIO_AUTH_TOKEN || "").trim();
@@ -2519,6 +2700,56 @@ async function cloudCreateUserPermanent(env, user) {
   throw new Error("CLOUD_DB_NOT_CONFIGURED");
 }
 
+function normalizeSecurityAnswer(ans) {
+  return String(ans || "").trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+function hashSecurityAnswers(rawList) {
+  if (!Array.isArray(rawList) || rawList.length !== 5) {
+    return { ok: false, detail: "Please answer all 5 unique security questions." };
+  }
+  const seen = new Set();
+  const hashed = [];
+  for (const item of rawList) {
+    const q = String(item?.question || "").trim();
+    const normA = normalizeSecurityAnswer(item?.answer);
+    if (q.length < 5) return { ok: false, detail: "Each security question must be selected." };
+    if (seen.has(q.toLowerCase())) return { ok: false, detail: "Please choose 5 different security questions." };
+    if (normA.length < 2) return { ok: false, detail: "Each security answer must be at least 2 characters." };
+    seen.add(q.toLowerCase());
+    hashed.push({ question: q, answer_hash: hashClientPassword(normA) });
+  }
+  return { ok: true, hashed };
+}
+
+function pickRandomTwo(arr) {
+  const indices = arr.map((_, i) => i);
+  for (let i = indices.length - 1; i > 0; i--) {
+    const j = crypto.randomInt(0, i + 1);
+    [indices[i], indices[j]] = [indices[j], indices[i]];
+  }
+  return [indices[0], indices[1]].sort((a, b) => a - b);
+}
+
+async function cloudUpdateUserPassword(env, user, newPasswordHash) {
+  const updatedAt = nowIso();
+  const updated = { ...user, password_hash: newPasswordHash, updated_at: updatedAt };
+  if (env.storageBackend === "upstash_kv") {
+    await upstashCmd(env, ["SET", `reach:user:${user.email}`, JSON.stringify(updated)]);
+  } else if (env.storageBackend === "supabase") {
+    const r = await fetch(`${env.supaUrl}/rest/v1/client_users?id=eq.${encodeURIComponent(user.id)}`, {
+      method: "PATCH",
+      headers: { apikey: env.supaKey, Authorization: `Bearer ${env.supaKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ password_hash: newPasswordHash, updated_at: updatedAt }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!r.ok) throw new Error(`Supabase password update HTTP ${r.status}`);
+  } else if (env.storageBackend === "vercel_private_blob") {
+    await blobWriteJson(env, blobUserPath(user.email), updated, true);
+  }
+  return updated;
+}
+
 async function cloudUpdateUserLogin(env, user, lastLoginAt) {
   const access = resolveCloudAccessProfile(user.email, user.role, user.access_level);
   const updated = {
@@ -2695,39 +2926,15 @@ async function verifyClientSessionFromCookies(env, cookies) {
 }
 
 async function dispatchCloudEmailOtp(env, email, name, otpCode) {
-  const subject = "Your Reach Intelligence verification code";
-  const body = `Hi ${name},\n\nYour Reach Intelligence Email verification OTP is: ${otpCode}\n\nExpires in 10 minutes.`;
-  if (env.emailProvider === "resend") {
-    const r = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${env.resendKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ from: env.fromEmail, to: [email], subject, text: body }),
-      signal: AbortSignal.timeout(15000),
-    });
-    if (!r.ok) throw new Error(`Resend HTTP ${r.status}`);
-    return "Resend API";
-  }
-  if (env.emailProvider === "smtp") {
-    const transporter = nodemailer.createTransport({
-      host: env.smtpHost,
-      port: env.smtpPort,
-      secure: env.smtpPort === 465,
-      auth: { user: env.smtpUser, pass: env.smtpPassword },
-    });
-    await transporter.sendMail({ from: env.fromEmail || env.smtpUser, to: email, subject, text: body });
-    return `SMTP (${env.smtpHost})`;
-  }
-  if (env.emailProvider === "webhook") {
-    const r = await fetch(env.emailHook, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ event: "client_email_otp", to_email: email, name, otp_code: otpCode, expires_minutes: 10 }),
-      signal: AbortSignal.timeout(15000),
-    });
-    if (!r.ok) throw new Error(`Email Webhook HTTP ${r.status}`);
-    return "Email Webhook";
-  }
-  throw new Error("EMAIL_OTP_NOT_CONFIGURED");
+  const subject = "IdeawonderAI Verification code";
+  const body = `Hi ${name},\n\nYour IdeawonderAI verification code is: ${otpCode}\n\nThis code expires in 10 minutes. If you did not request this, you can safely ignore this email.`;
+  return sendTransactionalEmail({
+    to: email,
+    subject,
+    text: body,
+    dedupeKey: `otp:${String(email).toLowerCase()}:${otpCode}`,
+    webhookPayload: { event: "client_email_otp", to_email: email, name, otp_code: otpCode, expires_minutes: 10 },
+  });
 }
 
 async function dispatchCloudMobileOtp(env, mobile, name, otpCode) {
@@ -2826,6 +3033,18 @@ export async function GET(request) {
   if (path === "/api/usage/me") {
     if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
     return json(await getCloudUserUsage(authEnv, actingUser.id, isOwner, ownerControls.limits));
+  }
+
+  if (path === "/api/research-gateway/status") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    const { organizationId } = await resolveActingNeonOrg(actingUser);
+    const trial = await getOrgTrialStatus(organizationId);
+    const user_providers = await getUserByokProviderSummary(organizationId);
+    return json({
+      ...trial,
+      neon_linked: Boolean(organizationId),
+      user_providers,
+    });
   }
 
   if (path === "/api/seo-ai/settings") {
@@ -3554,6 +3773,22 @@ export async function POST(request) {
   const ownerControls = await loadCloudOwnerControls(authEnv);
   const cfg = resolveAiConfig(request, body, ownerControls.global_ai, !actingUser || isOwner);
 
+  if (path === "/api/research-gateway/extract") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    const targetUrl = String(body.url || body.target_url || "").trim();
+    const taskType = String(body.task_type || "extract").trim().slice(0, 40);
+    const bypassCache = Boolean(body.bypass_cache);
+    const { organizationId, userId } = await resolveActingNeonOrg(actingUser);
+    const result = await extractUrlViaGateway({
+      targetUrl,
+      taskType,
+      organizationId,
+      userId,
+      bypassCache,
+    });
+    return json(result, result.ok ? 200 : result.code === "INVALID_URL" ? 400 : result.code === "TRIAL_EXPIRED_BYOK_REQUIRED" ? 402 : result.code === "DAILY_TRIAL_LIMIT_REACHED" ? 429 : 502);
+  }
+
   if (path === "/api/auth/logout") {
     const clr = serializeCookie(CLIENT_SESSION_COOKIE, "", {
       maxAge: 0,
@@ -3569,6 +3804,17 @@ export async function POST(request) {
   }
 
   if (path === "/api/auth/login") {
+    const clientIp = String(request.headers.get("x-forwarded-for") || "unknown").split(",")[0].trim();
+    const captcha = await verifyRecaptchaV3({
+      token: body.recaptcha_token,
+      expectedAction: "login",
+      portal: "user",
+      remoteIp: clientIp,
+    });
+    if (!captcha.ok) {
+      logSecurityEvent({ eventType: "user_login_captcha_failed", severity: "warning", emailOrIp: clientIp, detail: captcha.code });
+      return json({ detail: captcha.detail, code: captcha.code }, captcha.status || 403);
+    }
     const email = String(body.email || "").trim().toLowerCase();
     const password = String(body.password || "");
     if (!email || !password) return json({ detail: "Please enter both Email ID and Password.", code: "MISSING_CREDENTIALS" }, 400);
@@ -3612,6 +3858,17 @@ export async function POST(request) {
   }
 
   if (path === "/api/auth/signup/request-otp") {
+    const clientIp = String(request.headers.get("x-forwarded-for") || "unknown").split(",")[0].trim();
+    const captcha = await verifyRecaptchaV3({
+      token: body.recaptcha_token,
+      expectedAction: "send_otp",
+      portal: "user",
+      remoteIp: clientIp,
+    });
+    if (!captcha.ok) {
+      logSecurityEvent({ eventType: "signup_otp_captcha_failed", severity: "warning", emailOrIp: clientIp, detail: captcha.code });
+      return json({ detail: captcha.detail, code: captcha.code }, captcha.status || 403);
+    }
     const name = String(body.name || "").trim();
     const companyName = String(body.company_name || "").trim();
     const rawMobile = String(body.mobile || "").trim();
@@ -3625,6 +3882,11 @@ export async function POST(request) {
     if (!mobile) return json({ detail: "Enter a valid mobile number with country code (7–15 digits).", code: "INVALID_MOBILE" }, 400);
     if (!CLIENT_EMAIL_RE.test(email)) return json({ detail: "Please enter a valid email address.", code: "INVALID_EMAIL" }, 400);
     if (password.length < 8) return json({ detail: "Password must be at least 8 characters long.", code: "WEAK_PASSWORD" }, 400);
+
+    const sqCheck = hashSecurityAnswers(body.security_questions);
+    if (!sqCheck.ok) {
+      return json({ detail: sqCheck.detail, code: "INVALID_SECURITY_QUESTIONS" }, 400);
+    }
 
     const status = buildPublicClientAuthStatus(authEnv, true);
     if (!status.ready) {
@@ -3654,6 +3916,7 @@ export async function POST(request) {
         name,
         company_name: companyName,
         password_hash: hashClientPassword(password),
+        security_questions_json: JSON.stringify(sqCheck.hashed),
         email_otp_hash: hashOtpCode(authEnv.authSecret, challengeId, "email", emailOtp),
         mobile_otp_hash: "",
         email_verified: false,
@@ -3678,6 +3941,17 @@ export async function POST(request) {
   }
 
   if (path === "/api/auth/signup/verify-otp") {
+    const clientIp = String(request.headers.get("x-forwarded-for") || "unknown").split(",")[0].trim();
+    const captcha = await verifyRecaptchaV3({
+      token: body.recaptcha_token,
+      expectedAction: "verify_otp",
+      portal: "user",
+      remoteIp: clientIp,
+    });
+    if (!captcha.ok) {
+      logSecurityEvent({ eventType: "verify_otp_captcha_failed", severity: "warning", emailOrIp: clientIp, detail: captcha.code });
+      return json({ detail: captcha.detail, code: captcha.code }, captcha.status || 403);
+    }
     const cid = String(body.challenge_id || "").trim();
     const eCode = String(body.email_otp || "").replace(/\s+/g, "");
     if (!cid || eCode.length !== 6) {
@@ -3714,6 +3988,7 @@ export async function POST(request) {
         mobile: ch.mobile,
         email: ch.email,
         password_hash: ch.password_hash,
+        security_questions_json: ch.security_questions_json || "[]",
         role: access.role,
         access_level: access.access_level,
         permissions_json: JSON.stringify(access.permissions),
@@ -3745,6 +4020,141 @@ export async function POST(request) {
       status: 200,
       headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Set-Cookie": sessCookie },
     });
+  }
+
+  if (path === "/api/auth/password-reset/start") {
+    const clientIp = String(request.headers.get("x-forwarded-for") || "unknown").split(",")[0].trim();
+    const captcha = await verifyRecaptchaV3({
+      token: body.recaptcha_token,
+      expectedAction: "forgot_password",
+      portal: "user",
+      remoteIp: clientIp,
+    });
+    if (!captcha.ok) {
+      logSecurityEvent({ eventType: "forgot_password_captcha_failed", severity: "warning", emailOrIp: clientIp, detail: captcha.code });
+      return json({ detail: captcha.detail, code: captcha.code }, captcha.status || 403);
+    }
+    const rl = checkRateLimit(`pw_reset_start:${clientIp}`, 8, 60_000);
+    if (!rl.allowed) return json({ detail: `Too many requests. Retry in ${rl.retryAfterSec}s.`, code: "RATE_LIMITED" }, 429);
+    const email = String(body.email || "").trim().toLowerCase();
+    if (!CLIENT_EMAIL_RE.test(email)) return json({ detail: "Enter a valid Email ID.", code: "INVALID_EMAIL" }, 400);
+    if (!authEnv.storageConfigured) return json({ detail: "Account storage unavailable.", code: "CLOUD_DB_NOT_CONFIGURED" }, 503);
+
+    const user = await cloudGetUserByEmail(authEnv, email);
+    if (!user) {
+      return json({ detail: "No profile found for this Email ID.", code: "NO_PROFILE_FOUND" }, 404);
+    }
+    let sqs = [];
+    try {
+      sqs = JSON.parse(user.security_questions_json || "[]");
+    } catch {
+      sqs = [];
+    }
+    if (!Array.isArray(sqs) || sqs.length < 5) {
+      return json(
+        {
+          detail: "This legacy account does not have 5 security questions configured yet. Please contact support to reset your password.",
+          code: "SECURITY_QUESTIONS_MISSING",
+        },
+        400
+      );
+    }
+
+    const picked = pickRandomTwo(sqs);
+    const challengeId = `pwr_${crypto.randomBytes(7).toString("hex")}`;
+    const emailOtp = String(crypto.randomInt(100000, 1000000));
+    try {
+      await sendTransactionalEmail({
+        to: email,
+        subject: "IdeawonderAI Password Reset Verification code",
+        text: `Hi ${user.name || "there"},\n\nYour password reset Email OTP is: ${emailOtp}\n\nYou will also be asked to answer 2 of your security questions.\n\nThis code expires in 10 minutes. If you did not request a password reset, ignore this email.`,
+        dedupeKey: `pwr:${email}:${emailOtp}`,
+      });
+      await cloudSaveOtpChallenge(authEnv, {
+        id: challengeId,
+        type: "password_reset",
+        email,
+        picked_indices: picked,
+        email_otp_hash: hashOtpCode(authEnv.authSecret, challengeId, "email", emailOtp),
+        attempts: 0,
+        expires_at: Math.floor(Date.now() / 1000) + CLIENT_OTP_TTL_S,
+        consumed: false,
+        created_at: nowIso(),
+      });
+      return json({
+        challenge_id: challengeId,
+        email,
+        questions: picked.map((idx) => ({ index: idx, question: sqs[idx].question })),
+        expires_in_seconds: CLIENT_OTP_TTL_S,
+        message: `Password reset OTP sent to ${email}. Answer both security questions below to finish resetting your password.`,
+      });
+    } catch (e) {
+      await logCloudSystemError(authEnv, "auth_password_reset_otp", "OTP_DELIVERY_FAILED", String(e?.message || e), email);
+      return json({ detail: "Unable to send password reset email right now. Please try again shortly.", code: "OTP_DELIVERY_FAILED" }, 502);
+    }
+  }
+
+  if (path === "/api/auth/password-reset/verify") {
+    const clientIp = String(request.headers.get("x-forwarded-for") || "unknown").split(",")[0].trim();
+    const captcha = await verifyRecaptchaV3({
+      token: body.recaptcha_token,
+      expectedAction: "reset_password",
+      portal: "user",
+      remoteIp: clientIp,
+    });
+    if (!captcha.ok) {
+      logSecurityEvent({ eventType: "reset_password_captcha_failed", severity: "warning", emailOrIp: clientIp, detail: captcha.code });
+      return json({ detail: captcha.detail, code: captcha.code }, captcha.status || 403);
+    }
+    const cid = String(body.challenge_id || "").trim();
+    const eCode = String(body.email_otp || "").replace(/\s+/g, "");
+    const answers = Array.isArray(body.answers) ? body.answers : [];
+    const newPassword = String(body.new_password || "");
+    if (!cid || eCode.length !== 6) return json({ detail: "Enter the 6-digit Email OTP.", code: "INVALID_OTP_FORMAT" }, 400);
+    if (newPassword.length < 8) return json({ detail: "New password must be at least 8 characters.", code: "WEAK_PASSWORD" }, 400);
+    if (answers.length !== 2) return json({ detail: "Please answer both security questions.", code: "INVALID_ANSWERS" }, 400);
+
+    const ch = await cloudGetOtpChallenge(authEnv, cid);
+    if (!ch || ch.type !== "password_reset") return json({ detail: "Reset session not found. Please start again.", code: "CHALLENGE_NOT_FOUND" }, 404);
+    if (ch.consumed) return json({ detail: "This reset code was already used.", code: "OTP_ALREADY_USED" }, 400);
+    if (Number(ch.expires_at || 0) < Math.floor(Date.now() / 1000)) return json({ detail: "Reset OTP expired. Please request a new one.", code: "OTP_EXPIRED" }, 400);
+    if (Number(ch.attempts || 0) >= MAX_CLIENT_OTP_ATTEMPTS) return json({ detail: "Too many failed attempts. Please start a new reset request.", code: "OTP_LOCKED" }, 429);
+
+    const user = await cloudGetUserByEmail(authEnv, ch.email);
+    if (!user) return json({ detail: "Account not found.", code: "NO_PROFILE_FOUND" }, 404);
+    let sqs = [];
+    try {
+      sqs = JSON.parse(user.security_questions_json || "[]");
+    } catch {
+      sqs = [];
+    }
+
+    const otpOk = timingSafeStrEq(hashOtpCode(authEnv.authSecret, cid, "email", eCode), ch.email_otp_hash);
+    const picked = Array.isArray(ch.picked_indices) ? ch.picked_indices : [];
+    const answersOk =
+      picked.length === 2 &&
+      picked.every((qIdx, pos) => {
+        const entry = sqs[qIdx];
+        const norm = normalizeSecurityAnswer(answers[pos]);
+        return entry?.answer_hash && norm.length >= 2 && verifyClientPassword(norm, entry.answer_hash);
+      });
+
+    if (!otpOk || !answersOk) {
+      await cloudSaveOtpChallenge(authEnv, { ...ch, attempts: Number(ch.attempts || 0) + 1 }).catch(() => {});
+      return json(
+        {
+          detail: !otpOk
+            ? "Email OTP is incorrect."
+            : "One or both security question answers are incorrect.",
+          code: !otpOk ? "INVALID_EMAIL_OTP" : "INVALID_SECURITY_ANSWERS",
+        },
+        400
+      );
+    }
+
+    await cloudUpdateUserPassword(authEnv, user, hashClientPassword(newPassword));
+    await cloudSaveOtpChallenge(authEnv, { ...ch, consumed: true }).catch(() => {});
+    return json({ ok: true, message: "Password reset successful. You can now sign in with your new password." });
   }
 
   if (path === "/api/channels/diagnostics") {
@@ -4183,9 +4593,37 @@ export async function POST(request) {
     const profPart = clientProfile || typeHint ? ` ${clientProfile}${typeHint}`.trimEnd() : "";
     const intentTerms = buildServiceIntentTerms(serviceType);
 
+    const { organizationId: leadOrgId } = await resolveActingNeonOrg(actingUser);
+    const jinaApiKey = await resolveJinaApiKeyForOrg(leadOrgId);
+    const useJinaEngine = engine === "jina_ai";
     const useGemini = (engine === "auto" || engine === "google_gemini") && Boolean(cfg.gemini_api_key);
     if (engine === "google_gemini" && !cfg.gemini_api_key) {
       notes.push("Gemini API key is not configured in Settings — switched to Multi-Query Live Web Search.");
+    }
+    if (useJinaEngine && !jinaApiKey) {
+      notes.push("Running Jina AI free tier (add a Jina API key in Research Gateway / Settings for higher rate limits).");
+    }
+
+    if (useJinaEngine) {
+      const jinaQueries = companyType === "no_website"
+        ? [
+            `site:instagram.com ${industry}${locPart} whatsapp OR contact`,
+            `${industry}${locPart} "coming soon" OR linktree contact`,
+          ]
+        : [
+            `${industry}${locPart}${profPart} official website contact`,
+            `${industry}${locPart}${profPart} ${intentTerms}`,
+            `${industry}${locPart}${profPart} email phone pricing`,
+          ];
+      const jinaJobs = jinaQueries.map((q) => {
+        queriesExecuted.push(q);
+        return jinaSearch(q, Math.min(20, maxResults), jinaApiKey).catch((err) => {
+          notes.push(`Jina Search note: ${err?.message || "request failed"}`);
+          return [];
+        });
+      });
+      const jinaBatches = await Promise.all(jinaJobs);
+      for (const b of jinaBatches) if (Array.isArray(b)) rawCandidates.push(...b);
     }
 
     if (useGemini) {
@@ -4201,7 +4639,14 @@ export async function POST(request) {
       if (g.error) notes.push(g.error);
     }
 
-    if (engine !== "google_gemini" || rawCandidates.length < maxResults) {
+    if (engine === "auto" && jinaApiKey && rawCandidates.length < maxResults) {
+      const jq = `${industry}${locPart}${profPart} official website contact`.trim();
+      queriesExecuted.push(jq);
+      const jAuto = await jinaSearch(jq, Math.min(15, maxResults), jinaApiKey).catch(() => []);
+      rawCandidates.push(...jAuto);
+    }
+
+    if (engine !== "google_gemini" && !(useJinaEngine && rawCandidates.length >= maxResults)) {
       const jobs = [];
       const perQ = maxResults >= 40 ? 25 : 15;
       if (companyType === "no_website") {
@@ -4294,7 +4739,11 @@ export async function POST(request) {
         service_type: serviceType,
         location,
         company_type: companyType,
-        engine_used: useGemini ? "Google Search (Gemini) + Multi-Query Intent Search" : "Multi-Query Intent Search (Exa + DuckDuckGo)",
+        engine_used: useJinaEngine
+          ? "Jina AI Search (s.jina.ai) + Reader (r.jina.ai)"
+          : useGemini
+            ? "Google Search (Gemini) + Multi-Query Intent Search"
+            : "Multi-Query Intent Search (Exa + DuckDuckGo)",
         queries_executed: [...new Set(queriesExecuted)],
         notes,
         candidates: deduped,
@@ -4303,7 +4752,10 @@ export async function POST(request) {
       });
     }
 
-    const enriched = await Promise.all(deduped.slice(0, 25).map((c) => enrichLeadCandidate(c, serviceType, accuracyMode)));
+    const useJinaReader = useJinaEngine || (accuracyMode === "deep" && Boolean(jinaApiKey));
+    const enriched = await Promise.all(
+      deduped.slice(0, 25).map((c) => enrichLeadCandidate(c, serviceType, accuracyMode, { useJinaReader, jinaApiKey }))
+    );
     const leads = enriched
       .filter((l) => l && !isExcludedLead({ url: l.website, domain: l.domain, company_name: l.company_name, doms: exclDoms, comps: exclComps }))
       .sort((a, b) => {
@@ -4322,7 +4774,11 @@ export async function POST(request) {
       location,
       company_type: companyType,
       accuracy_mode: accuracyMode,
-      engine_used: useGemini ? "Google Search (Gemini) + Live Scraper" : "Live Web Search (DuckDuckGo + Exa) + Live Scraper",
+      engine_used: useJinaEngine
+        ? "Jina AI Search (s.jina.ai) + Reader (r.jina.ai)"
+        : useGemini
+          ? "Google Search (Gemini) + Live Scraper"
+          : "Live Web Search (DuckDuckGo + Exa) + Live Scraper",
       queries_executed: [...new Set(queriesExecuted)],
       notes,
       total_leads: leads.length,
@@ -6032,6 +6488,63 @@ export async function PUT(request) {
     const activeId = updateSeoSettingsDoc(seoDoc, body);
     await saveCloudSeoDoc(authEnv, actingUser, seoDoc);
     return json(buildSeoPublicState(seoDoc, activeId));
+  }
+
+  if (path === "/api/research-gateway/keys") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    if (!isDatabaseConfigured()) {
+      return json({ detail: "Database not configured for saving Research Gateway keys.", code: "DB_NOT_CONFIGURED" }, 503);
+    }
+    const { organizationId } = await resolveActingNeonOrg(actingUser);
+    if (!organizationId) {
+      return json({ detail: "Organization record not found. Please contact support.", code: "ORG_NOT_LINKED" }, 404);
+    }
+    const body = await request.json().catch(() => ({}));
+    const sql = getSql();
+    const updates = [
+      {
+        provider: "crawl4ai",
+        base_url: typeof body.crawl4ai_base_url === "string" ? body.crawl4ai_base_url.trim() : undefined,
+        api_key: typeof body.crawl4ai_api_key === "string" ? body.crawl4ai_api_key.trim() : undefined,
+      },
+      {
+        provider: "jina",
+        base_url: "https://r.jina.ai",
+        api_key: typeof body.jina_api_key === "string" ? body.jina_api_key.trim() : undefined,
+      },
+      {
+        provider: "firecrawl",
+        base_url: "https://api.firecrawl.dev/v1",
+        api_key: typeof body.firecrawl_api_key === "string" ? body.firecrawl_api_key.trim() : undefined,
+      },
+    ];
+    for (const u of updates) {
+      const hasUrlUpdate = u.base_url !== undefined && u.base_url !== "";
+      const hasKeyUpdate = u.api_key !== undefined && u.api_key !== "" && !u.api_key.includes("•");
+      if (!hasUrlUpdate && !hasKeyUpdate) continue;
+      if (u.provider === "crawl4ai" && !hasUrlUpdate && !hasKeyUpdate) continue;
+      const existing = await sql`
+        SELECT encrypted_secret, metadata_json
+        FROM integration_credentials
+        WHERE organization_id = ${organizationId} AND provider = ${u.provider}
+        LIMIT 1
+      `;
+      const prevMeta = existing?.[0]?.metadata_json || {};
+      const nextMeta = { ...prevMeta, ...(hasUrlUpdate ? { base_url: u.base_url } : {}) };
+      const nextEnc = hasKeyUpdate ? encryptSecret(u.api_key) : existing?.[0]?.encrypted_secret || "";
+      await sql`
+        INSERT INTO integration_credentials (organization_id, provider, encrypted_secret, metadata_json, status, updated_at)
+        VALUES (${organizationId}, ${u.provider}, ${nextEnc}, ${JSON.stringify(nextMeta)}::jsonb, 'connected', NOW())
+        ON CONFLICT (organization_id, provider) DO UPDATE SET
+          encrypted_secret = EXCLUDED.encrypted_secret,
+          metadata_json = EXCLUDED.metadata_json,
+          status = 'connected',
+          updated_at = NOW()
+      `;
+    }
+    const trial = await getOrgTrialStatus(organizationId);
+    const user_providers = await getUserByokProviderSummary(organizationId);
+    return json({ ok: true, ...trial, neon_linked: true, user_providers });
   }
 
   if (path === "/api/workspace/state") {

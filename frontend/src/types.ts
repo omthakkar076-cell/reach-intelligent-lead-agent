@@ -207,7 +207,7 @@ export interface AppSettings {
   bind_port: number;
 }
 
-export type LeadSearchEngine = "auto" | "google_gemini" | "live_web";
+export type LeadSearchEngine = "auto" | "google_gemini" | "jina_ai" | "live_web";
 export type LeadCompanyType = "all" | "no_website" | "has_website" | "startup" | "ecommerce" | "local_smb" | "agency";
 export type LeadAccuracyMode = "standard" | "deep";
 
