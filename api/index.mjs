@@ -3085,12 +3085,28 @@ async function dispatchCloudMobileOtp(env, mobile, name, otpCode) {
   throw new Error("MOBILE_OTP_NOT_CONFIGURED");
 }
 
+async function backfillBlobUsersToNeonOnce(authEnv) {
+  if (globalThis.__blobNeonBackfillDone) return;
+  if (!authEnv?.blobToken || authEnv.storageBackend !== "vercel_private_blob" || !isDatabaseConfigured()) return;
+  globalThis.__blobNeonBackfillDone = true;
+  try {
+    const res = await blobList({ prefix: "reach-auth/users/", limit: 500, token: authEnv.blobToken });
+    for (const item of res?.blobs || []) {
+      const u = await blobReadJson(authEnv, item.pathname).catch(() => null);
+      if (u?.email) await syncUserToNeon(u);
+    }
+  } catch {
+    globalThis.__blobNeonBackfillDone = false;
+  }
+}
+
 export async function GET(request) {
   const { url, path } = resolvePath(request);
   const metaCfg = getMetaOAuthConfig(request, url);
   const cookies = parseCookies(request);
   const igSession = decryptSessionCookie(metaCfg.stateSecret, cookies[IG_SESSION_COOKIE]);
   const authEnv = getCloudAuthEnv();
+  await backfillBlobUsersToNeonOnce(authEnv).catch(() => {});
   const actingUser = await verifyClientSessionFromCookies(authEnv, cookies);
   const ownerControls = await loadCloudOwnerControls(authEnv);
   const isOwner = Boolean(actingUser?.is_owner);
