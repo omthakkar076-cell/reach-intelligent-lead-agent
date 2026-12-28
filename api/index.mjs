@@ -2700,6 +2700,56 @@ async function cloudCreateUserPermanent(env, user) {
   throw new Error("CLOUD_DB_NOT_CONFIGURED");
 }
 
+function normalizeSecurityAnswer(ans) {
+  return String(ans || "").trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+function hashSecurityAnswers(rawList) {
+  if (!Array.isArray(rawList) || rawList.length !== 5) {
+    return { ok: false, detail: "Please answer all 5 unique security questions." };
+  }
+  const seen = new Set();
+  const hashed = [];
+  for (const item of rawList) {
+    const q = String(item?.question || "").trim();
+    const normA = normalizeSecurityAnswer(item?.answer);
+    if (q.length < 5) return { ok: false, detail: "Each security question must be selected." };
+    if (seen.has(q.toLowerCase())) return { ok: false, detail: "Please choose 5 different security questions." };
+    if (normA.length < 2) return { ok: false, detail: "Each security answer must be at least 2 characters." };
+    seen.add(q.toLowerCase());
+    hashed.push({ question: q, answer_hash: hashClientPassword(normA) });
+  }
+  return { ok: true, hashed };
+}
+
+function pickRandomTwo(arr) {
+  const indices = arr.map((_, i) => i);
+  for (let i = indices.length - 1; i > 0; i--) {
+    const j = crypto.randomInt(0, i + 1);
+    [indices[i], indices[j]] = [indices[j], indices[i]];
+  }
+  return [indices[0], indices[1]].sort((a, b) => a - b);
+}
+
+async function cloudUpdateUserPassword(env, user, newPasswordHash) {
+  const updatedAt = nowIso();
+  const updated = { ...user, password_hash: newPasswordHash, updated_at: updatedAt };
+  if (env.storageBackend === "upstash_kv") {
+    await upstashCmd(env, ["SET", `reach:user:${user.email}`, JSON.stringify(updated)]);
+  } else if (env.storageBackend === "supabase") {
+    const r = await fetch(`${env.supaUrl}/rest/v1/client_users?id=eq.${encodeURIComponent(user.id)}`, {
+      method: "PATCH",
+      headers: { apikey: env.supaKey, Authorization: `Bearer ${env.supaKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ password_hash: newPasswordHash, updated_at: updatedAt }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!r.ok) throw new Error(`Supabase password update HTTP ${r.status}`);
+  } else if (env.storageBackend === "vercel_private_blob") {
+    await blobWriteJson(env, blobUserPath(user.email), updated, true);
+  }
+  return updated;
+}
+
 async function cloudUpdateUserLogin(env, user, lastLoginAt) {
   const access = resolveCloudAccessProfile(user.email, user.role, user.access_level);
   const updated = {
@@ -3833,6 +3883,11 @@ export async function POST(request) {
     if (!CLIENT_EMAIL_RE.test(email)) return json({ detail: "Please enter a valid email address.", code: "INVALID_EMAIL" }, 400);
     if (password.length < 8) return json({ detail: "Password must be at least 8 characters long.", code: "WEAK_PASSWORD" }, 400);
 
+    const sqCheck = hashSecurityAnswers(body.security_questions);
+    if (!sqCheck.ok) {
+      return json({ detail: sqCheck.detail, code: "INVALID_SECURITY_QUESTIONS" }, 400);
+    }
+
     const status = buildPublicClientAuthStatus(authEnv, true);
     if (!status.ready) {
       await logCloudSystemError(authEnv, "auth_signup", "OTP_PROVIDERS_NOT_CONFIGURED", `Missing setup: ${status.missing_setup.join("; ")}`, email);
@@ -3861,6 +3916,7 @@ export async function POST(request) {
         name,
         company_name: companyName,
         password_hash: hashClientPassword(password),
+        security_questions_json: JSON.stringify(sqCheck.hashed),
         email_otp_hash: hashOtpCode(authEnv.authSecret, challengeId, "email", emailOtp),
         mobile_otp_hash: "",
         email_verified: false,
@@ -3932,6 +3988,7 @@ export async function POST(request) {
         mobile: ch.mobile,
         email: ch.email,
         password_hash: ch.password_hash,
+        security_questions_json: ch.security_questions_json || "[]",
         role: access.role,
         access_level: access.access_level,
         permissions_json: JSON.stringify(access.permissions),
@@ -3963,6 +4020,141 @@ export async function POST(request) {
       status: 200,
       headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Set-Cookie": sessCookie },
     });
+  }
+
+  if (path === "/api/auth/password-reset/start") {
+    const clientIp = String(request.headers.get("x-forwarded-for") || "unknown").split(",")[0].trim();
+    const captcha = await verifyRecaptchaV3({
+      token: body.recaptcha_token,
+      expectedAction: "forgot_password",
+      portal: "user",
+      remoteIp: clientIp,
+    });
+    if (!captcha.ok) {
+      logSecurityEvent({ eventType: "forgot_password_captcha_failed", severity: "warning", emailOrIp: clientIp, detail: captcha.code });
+      return json({ detail: captcha.detail, code: captcha.code }, captcha.status || 403);
+    }
+    const rl = checkRateLimit(`pw_reset_start:${clientIp}`, 8, 60_000);
+    if (!rl.allowed) return json({ detail: `Too many requests. Retry in ${rl.retryAfterSec}s.`, code: "RATE_LIMITED" }, 429);
+    const email = String(body.email || "").trim().toLowerCase();
+    if (!CLIENT_EMAIL_RE.test(email)) return json({ detail: "Enter a valid Email ID.", code: "INVALID_EMAIL" }, 400);
+    if (!authEnv.storageConfigured) return json({ detail: "Account storage unavailable.", code: "CLOUD_DB_NOT_CONFIGURED" }, 503);
+
+    const user = await cloudGetUserByEmail(authEnv, email);
+    if (!user) {
+      return json({ detail: "No profile found for this Email ID.", code: "NO_PROFILE_FOUND" }, 404);
+    }
+    let sqs = [];
+    try {
+      sqs = JSON.parse(user.security_questions_json || "[]");
+    } catch {
+      sqs = [];
+    }
+    if (!Array.isArray(sqs) || sqs.length < 5) {
+      return json(
+        {
+          detail: "This legacy account does not have 5 security questions configured yet. Please contact support to reset your password.",
+          code: "SECURITY_QUESTIONS_MISSING",
+        },
+        400
+      );
+    }
+
+    const picked = pickRandomTwo(sqs);
+    const challengeId = `pwr_${crypto.randomBytes(7).toString("hex")}`;
+    const emailOtp = String(crypto.randomInt(100000, 1000000));
+    try {
+      await sendTransactionalEmail({
+        to: email,
+        subject: "IdeaWonder AI — Password Reset Verification Code",
+        text: `Hi ${user.name || "there"},\n\nYour password reset Email OTP is: ${emailOtp}\n\nYou will also be asked to answer 2 of your security questions.\n\nThis code expires in 10 minutes. If you did not request a password reset, ignore this email.`,
+        dedupeKey: `pwr:${email}:${emailOtp}`,
+      });
+      await cloudSaveOtpChallenge(authEnv, {
+        id: challengeId,
+        type: "password_reset",
+        email,
+        picked_indices: picked,
+        email_otp_hash: hashOtpCode(authEnv.authSecret, challengeId, "email", emailOtp),
+        attempts: 0,
+        expires_at: Math.floor(Date.now() / 1000) + CLIENT_OTP_TTL_S,
+        consumed: false,
+        created_at: nowIso(),
+      });
+      return json({
+        challenge_id: challengeId,
+        email,
+        questions: picked.map((idx) => ({ index: idx, question: sqs[idx].question })),
+        expires_in_seconds: CLIENT_OTP_TTL_S,
+        message: `Password reset OTP sent to ${email}. Answer both security questions below to finish resetting your password.`,
+      });
+    } catch (e) {
+      await logCloudSystemError(authEnv, "auth_password_reset_otp", "OTP_DELIVERY_FAILED", String(e?.message || e), email);
+      return json({ detail: "Unable to send password reset email right now. Please try again shortly.", code: "OTP_DELIVERY_FAILED" }, 502);
+    }
+  }
+
+  if (path === "/api/auth/password-reset/verify") {
+    const clientIp = String(request.headers.get("x-forwarded-for") || "unknown").split(",")[0].trim();
+    const captcha = await verifyRecaptchaV3({
+      token: body.recaptcha_token,
+      expectedAction: "reset_password",
+      portal: "user",
+      remoteIp: clientIp,
+    });
+    if (!captcha.ok) {
+      logSecurityEvent({ eventType: "reset_password_captcha_failed", severity: "warning", emailOrIp: clientIp, detail: captcha.code });
+      return json({ detail: captcha.detail, code: captcha.code }, captcha.status || 403);
+    }
+    const cid = String(body.challenge_id || "").trim();
+    const eCode = String(body.email_otp || "").replace(/\s+/g, "");
+    const answers = Array.isArray(body.answers) ? body.answers : [];
+    const newPassword = String(body.new_password || "");
+    if (!cid || eCode.length !== 6) return json({ detail: "Enter the 6-digit Email OTP.", code: "INVALID_OTP_FORMAT" }, 400);
+    if (newPassword.length < 8) return json({ detail: "New password must be at least 8 characters.", code: "WEAK_PASSWORD" }, 400);
+    if (answers.length !== 2) return json({ detail: "Please answer both security questions.", code: "INVALID_ANSWERS" }, 400);
+
+    const ch = await cloudGetOtpChallenge(authEnv, cid);
+    if (!ch || ch.type !== "password_reset") return json({ detail: "Reset session not found. Please start again.", code: "CHALLENGE_NOT_FOUND" }, 404);
+    if (ch.consumed) return json({ detail: "This reset code was already used.", code: "OTP_ALREADY_USED" }, 400);
+    if (Number(ch.expires_at || 0) < Math.floor(Date.now() / 1000)) return json({ detail: "Reset OTP expired. Please request a new one.", code: "OTP_EXPIRED" }, 400);
+    if (Number(ch.attempts || 0) >= MAX_CLIENT_OTP_ATTEMPTS) return json({ detail: "Too many failed attempts. Please start a new reset request.", code: "OTP_LOCKED" }, 429);
+
+    const user = await cloudGetUserByEmail(authEnv, ch.email);
+    if (!user) return json({ detail: "Account not found.", code: "NO_PROFILE_FOUND" }, 404);
+    let sqs = [];
+    try {
+      sqs = JSON.parse(user.security_questions_json || "[]");
+    } catch {
+      sqs = [];
+    }
+
+    const otpOk = timingSafeStrEq(hashOtpCode(authEnv.authSecret, cid, "email", eCode), ch.email_otp_hash);
+    const picked = Array.isArray(ch.picked_indices) ? ch.picked_indices : [];
+    const answersOk =
+      picked.length === 2 &&
+      picked.every((qIdx, pos) => {
+        const entry = sqs[qIdx];
+        const norm = normalizeSecurityAnswer(answers[pos]);
+        return entry?.answer_hash && norm.length >= 2 && verifyClientPassword(norm, entry.answer_hash);
+      });
+
+    if (!otpOk || !answersOk) {
+      await cloudSaveOtpChallenge(authEnv, { ...ch, attempts: Number(ch.attempts || 0) + 1 }).catch(() => {});
+      return json(
+        {
+          detail: !otpOk
+            ? "Email OTP is incorrect."
+            : "One or both security question answers are incorrect.",
+          code: !otpOk ? "INVALID_EMAIL_OTP" : "INVALID_SECURITY_ANSWERS",
+        },
+        400
+      );
+    }
+
+    await cloudUpdateUserPassword(authEnv, user, hashClientPassword(newPassword));
+    await cloudSaveOtpChallenge(authEnv, { ...ch, consumed: true }).catch(() => {});
+    return json({ ok: true, message: "Password reset successful. You can now sign in with your new password." });
   }
 
   if (path === "/api/channels/diagnostics") {

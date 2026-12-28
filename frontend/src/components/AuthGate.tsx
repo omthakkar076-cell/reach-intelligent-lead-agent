@@ -28,10 +28,24 @@ interface AuthGateProps {
   onAuthenticated: (user: ClientUser) => void;
 }
 
-type AuthMode = "login" | "signup";
+type AuthMode = "login" | "signup" | "forgot";
+
+const SECURITY_QUESTIONS_LIST = [
+  "What was the name of your first school?",
+  "What is your childhood nickname?",
+  "What was the name of your first pet?",
+  "In which city were you born?",
+  "Who was your favorite school teacher?",
+  "What was your first job or internship city?",
+  "What is the title of your favorite book?",
+  "What was the model of your first phone or bike?",
+  "What is your favorite childhood dish?",
+  "What street did you grow up on?",
+];
 
 export function AuthGate({ onAuthenticated }: AuthGateProps) {
   const [mode, setMode] = useState<AuthMode>("login");
+  const [resetSuccessBanner, setResetSuccessBanner] = useState<string | null>(null);
 
   // Login state
   const [loginEmail, setLoginEmail] = useState("");
@@ -55,6 +69,23 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
   const [otpSecondsLeft, setOtpSecondsLeft] = useState(0);
   const [signupLoading, setSignupLoading] = useState(false);
   const [signupError, setSignupError] = useState<string | null>(null);
+  const [securityQuestions, setSecurityQuestions] = useState<Array<{ question: string; answer: string }>>(
+    SECURITY_QUESTIONS_LIST.slice(0, 5).map((q) => ({ question: q, answer: "" }))
+  );
+
+  // Forgot Password state (2 random security questions + Email OTP + reCAPTCHA v3)
+  const [forgotEmail, setForgotEmail] = useState("");
+  const [forgotChallenge, setForgotChallenge] = useState<{
+    challenge_id: string;
+    email: string;
+    questions: Array<{ index: number; question: string }>;
+  } | null>(null);
+  const [forgotOtp, setForgotOtp] = useState("");
+  const [forgotAns1, setForgotAns1] = useState("");
+  const [forgotAns2, setForgotAns2] = useState("");
+  const [forgotNewPw, setForgotNewPw] = useState("");
+  const [forgotLoading, setForgotLoading] = useState(false);
+  const [forgotError, setForgotError] = useState<string | null>(null);
 
   useEffect(() => {
     if (otpSecondsLeft <= 0) return;
@@ -114,6 +145,15 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
       setSignupError("Password must be at least 8 characters long.");
       return;
     }
+    const qSet = new Set(securityQuestions.map((s) => s.question.trim().toLowerCase()));
+    if (qSet.size !== 5) {
+      setSignupError("Please choose 5 different security questions.");
+      return;
+    }
+    if (securityQuestions.some((s) => s.answer.trim().length < 2)) {
+      setSignupError("Please answer all 5 security questions (at least 2 characters each).");
+      return;
+    }
 
     setSignupLoading(true);
     try {
@@ -124,6 +164,7 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
         mobile: mobile.trim(),
         email: signupEmail.trim(),
         password: signupPassword,
+        security_questions: securityQuestions.map((s) => ({ question: s.question, answer: s.answer.trim() })),
         recaptcha_token,
       });
       setOtpChallenge(res);
@@ -159,6 +200,68 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
       setSignupError(apiErr.message || "OTP verification failed.");
     } finally {
       setSignupLoading(false);
+    }
+  };
+
+  const handleForgotStart = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setForgotError(null);
+    if (!forgotEmail.trim()) {
+      setForgotError("Enter your registered Email ID.");
+      return;
+    }
+    setForgotLoading(true);
+    try {
+      const recaptcha_token = await getRecaptchaToken("forgot_password");
+      const res = await api.startPasswordReset({ email: forgotEmail.trim(), recaptcha_token });
+      setForgotChallenge({ challenge_id: res.challenge_id, email: res.email, questions: res.questions });
+      setForgotOtp("");
+      setForgotAns1("");
+      setForgotAns2("");
+      setForgotNewPw("");
+    } catch (err) {
+      const apiErr = err as ApiRequestError;
+      setForgotError(apiErr.message || "Unable to start password reset right now.");
+    } finally {
+      setForgotLoading(false);
+    }
+  };
+
+  const handleForgotVerify = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!forgotChallenge) return;
+    setForgotError(null);
+    if (forgotOtp.trim().length !== 6) {
+      setForgotError("Enter the 6-digit Email OTP.");
+      return;
+    }
+    if (forgotAns1.trim().length < 2 || forgotAns2.trim().length < 2) {
+      setForgotError("Answer both security questions.");
+      return;
+    }
+    if (forgotNewPw.length < 8) {
+      setForgotError("New password must be at least 8 characters.");
+      return;
+    }
+    setForgotLoading(true);
+    try {
+      const recaptcha_token = await getRecaptchaToken("reset_password");
+      const res = await api.verifyPasswordReset({
+        challenge_id: forgotChallenge.challenge_id,
+        email_otp: forgotOtp.trim(),
+        answers: [forgotAns1.trim(), forgotAns2.trim()],
+        new_password: forgotNewPw,
+        recaptcha_token,
+      });
+      setResetSuccessBanner(res.message || "Password reset successful. Please sign in.");
+      setLoginEmail(forgotChallenge.email);
+      setForgotChallenge(null);
+      setMode("login");
+    } catch (err) {
+      const apiErr = err as ApiRequestError;
+      setForgotError(apiErr.message || "Password reset verification failed.");
+    } finally {
+      setForgotLoading(false);
     }
   };
 
@@ -289,6 +392,13 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
                     </p>
                   </div>
 
+                  {resetSuccessBanner && (
+                    <div className="rounded-xl p-3.5 text-xs border bg-emerald-500/10 border-emerald-500/40 text-emerald-200 flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>{resetSuccessBanner}</span>
+                    </div>
+                  )}
+
                   {loginError && (
                     <div
                       className={`p-4 rounded-2xl border text-sm ${
@@ -355,6 +465,21 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
                         {showLoginPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                       </button>
                     </div>
+                    <div className="flex justify-end mt-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setForgotEmail(loginEmail.trim());
+                          setForgotError(null);
+                          setForgotChallenge(null);
+                          setResetSuccessBanner(null);
+                          setMode("forgot");
+                        }}
+                        className="text-xs text-indigo-400 hover:text-indigo-300 transition"
+                      >
+                        Forgot password?
+                      </button>
+                    </div>
                   </div>
 
                   <button
@@ -386,7 +511,7 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
                     </button>
                   </p>
                 </form>
-              ) : !otpChallenge ? (
+              ) : mode === "signup" && !otpChallenge ? (
                 <form onSubmit={handleRequestOtps} className="space-y-4">
                   <div>
                     <h3 className="text-xl font-semibold text-white">Create Client Account</h3>
@@ -493,6 +618,46 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
                     </div>
                   </div>
 
+                  <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-3 space-y-2.5">
+                    <div className="flex items-center gap-1.5 text-xs font-medium text-indigo-300">
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      5 Security Questions (2 random asked on password reset)
+                    </div>
+                    <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                      {securityQuestions.map((item, idx) => (
+                        <div key={idx} className="space-y-1">
+                          <select
+                            value={item.question}
+                            onChange={(e) => {
+                              const next = [...securityQuestions];
+                              next[idx] = { ...next[idx], question: e.target.value };
+                              setSecurityQuestions(next);
+                            }}
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-[11px] text-zinc-200 focus:outline-none focus:border-indigo-500"
+                          >
+                            {SECURITY_QUESTIONS_LIST.map((q) => (
+                              <option key={q} value={q}>
+                                {idx + 1}. {q}
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            type="text"
+                            required
+                            value={item.answer}
+                            onChange={(e) => {
+                              const next = [...securityQuestions];
+                              next[idx] = { ...next[idx], answer: e.target.value };
+                              setSecurityQuestions(next);
+                            }}
+                            placeholder={`Your answer #${idx + 1}`}
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-indigo-500"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
                   <button
                     type="submit"
                     disabled={signupLoading}
@@ -511,7 +676,126 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
                     )}
                   </button>
                 </form>
-              ) : (
+              ) : mode === "forgot" ? (
+                !forgotChallenge ? (
+                  <form onSubmit={handleForgotStart} className="space-y-4">
+                    <div>
+                      <h3 className="text-xl font-semibold text-white">Reset Password</h3>
+                      <p className="text-xs text-zinc-400 mt-1">
+                        Enter your Email ID. We will send a 6-digit Email OTP and ask 2 random security questions.
+                      </p>
+                    </div>
+                    {forgotError && (
+                      <div className="rounded-xl p-3 text-xs border bg-rose-500/10 border-rose-500/40 text-rose-200 flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span>{forgotError}</span>
+                      </div>
+                    )}
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-300 mb-1.5">Registered Email ID</label>
+                      <input
+                        type="email"
+                        required
+                        value={forgotEmail}
+                        onChange={(e) => setForgotEmail(e.target.value)}
+                        placeholder="you@company.com"
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-indigo-500"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={forgotLoading}
+                      className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2"
+                    >
+                      {forgotLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Mail className="w-4 h-4" />}
+                      Send Reset OTP &amp; Load Security Questions
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMode("login")}
+                      className="w-full text-xs text-zinc-400 hover:text-zinc-200 flex items-center justify-center gap-1"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" /> Back to Sign In
+                    </button>
+                  </form>
+                ) : (
+                  <form onSubmit={handleForgotVerify} className="space-y-3.5">
+                    <div>
+                      <h3 className="text-xl font-semibold text-white">Security Check &amp; Reset</h3>
+                      <p className="text-xs text-zinc-400 mt-1">
+                        Answer both security questions and enter the 6-digit OTP sent to {forgotChallenge.email}.
+                      </p>
+                    </div>
+                    {forgotError && (
+                      <div className="rounded-xl p-3 text-xs border bg-rose-500/10 border-rose-500/40 text-rose-200 flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span>{forgotError}</span>
+                      </div>
+                    )}
+                    <div>
+                      <label className="block text-xs text-zinc-300 mb-1">1. {forgotChallenge.questions[0]?.question}</label>
+                      <input
+                        type="text"
+                        required
+                        value={forgotAns1}
+                        onChange={(e) => setForgotAns1(e.target.value)}
+                        placeholder="Enter your answer"
+                        className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white focus:outline-none focus:border-indigo-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-zinc-300 mb-1">2. {forgotChallenge.questions[1]?.question}</label>
+                      <input
+                        type="text"
+                        required
+                        value={forgotAns2}
+                        onChange={(e) => setForgotAns2(e.target.value)}
+                        placeholder="Enter your answer"
+                        className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white focus:outline-none focus:border-indigo-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-zinc-300 mb-1">6-Digit Email OTP</label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={6}
+                        value={forgotOtp}
+                        onChange={(e) => setForgotOtp(e.target.value.replace(/\D/g, ""))}
+                        placeholder="123456"
+                        className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-sm tracking-widest text-white font-mono focus:outline-none focus:border-indigo-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-zinc-300 mb-1">New Password (min 8 characters)</label>
+                      <input
+                        type="password"
+                        required
+                        minLength={8}
+                        value={forgotNewPw}
+                        onChange={(e) => setForgotNewPw(e.target.value)}
+                        placeholder="Create a new strong password"
+                        className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white focus:outline-none focus:border-indigo-500"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={forgotLoading}
+                      className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2"
+                    >
+                      {forgotLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
+                      Verify &amp; Reset Password
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setForgotChallenge(null); setMode("login"); }}
+                      className="w-full text-xs text-zinc-400 hover:text-zinc-200 flex items-center justify-center gap-1"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" /> Back to Sign In
+                    </button>
+                  </form>
+                )
+              ) : otpChallenge ? (
                 <form onSubmit={handleVerifyOtps} className="space-y-4">
                   <div className="flex items-center justify-between gap-2">
                     <div>
@@ -597,7 +881,7 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
                     </button>
                   </div>
                 </form>
-              )}
+              ) : null}
             </div>
 
             {/* Clean Non-Technical Footer */}

@@ -1548,9 +1548,34 @@ export const api = {
     mobile: string;
     email: string;
     password: string;
+    security_questions: Array<{ question: string; answer: string }>;
     recaptcha_token?: string;
   }) =>
     request<SignupOtpRequestResponse>("/api/auth/signup/request-otp", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  startPasswordReset: (payload: { email: string; recaptcha_token?: string }) =>
+    request<{
+      challenge_id: string;
+      email: string;
+      questions: Array<{ index: number; question: string }>;
+      expires_in_seconds: number;
+      message: string;
+    }>("/api/auth/password-reset/start", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  verifyPasswordReset: (payload: {
+    challenge_id: string;
+    email_otp: string;
+    answers: [string, string];
+    new_password: string;
+    recaptcha_token?: string;
+  }) =>
+    request<{ ok: boolean; message: string }>("/api/auth/password-reset/verify", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
