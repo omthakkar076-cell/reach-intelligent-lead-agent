@@ -14,6 +14,7 @@ declare global {
 const SITE_KEY = String(
   (import.meta.env as Record<string, string | undefined>).NEXT_PUBLIC_RECAPTCHA_SITE_KEY ||
     (import.meta.env as Record<string, string | undefined>).VITE_RECAPTCHA_SITE_KEY ||
+    (import.meta.env as Record<string, string | undefined>).RECAPTCHA_SITE_KEY ||
     ""
 ).trim();
 

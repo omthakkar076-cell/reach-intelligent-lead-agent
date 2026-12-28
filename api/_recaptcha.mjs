@@ -56,7 +56,9 @@ export async function verifyRecaptchaV3({
   remoteIp = "",
   strict = false,
 } = {}) {
-  const secret = String(process.env.RECAPTCHA_SECRET_KEY || "").trim();
+  const secret = String(
+    process.env.RECAPTCHA_SECRET_KEY || process.env.Recaptcha_Secret_Key || ""
+  ).trim();
   const isProd = process.env.VERCEL === "1" || process.env.NODE_ENV === "production";
 
   if (!secret) {
