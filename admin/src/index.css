@@ -7,3 +7,9 @@ body {
   color: #f4f4f5;
   font-family: Inter, system-ui, -apple-system, sans-serif;
 }
+
+html[data-recaptcha-badge="hide"] .grecaptcha-badge {
+  visibility: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}

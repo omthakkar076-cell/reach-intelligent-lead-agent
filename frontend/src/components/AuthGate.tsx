@@ -20,7 +20,7 @@ import {
   UserPlus,
 } from "lucide-react";
 import { api, type ApiRequestError } from "../api";
-import { getRecaptchaToken } from "../lib/recaptcha";
+import { getRecaptchaToken, setRecaptchaBadgeVisible } from "../lib/recaptcha";
 import type { ClientAuthStatus, ClientUser, SignupOtpRequestResponse } from "../types";
 
 interface AuthGateProps {
@@ -88,6 +88,13 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
   const [forgotError, setForgotError] = useState<string | null>(null);
 
   useEffect(() => {
+    setRecaptchaBadgeVisible(true);
+    return () => {
+      setRecaptchaBadgeVisible(false);
+    };
+  }, []);
+
+  useEffect(() => {
     if (otpSecondsLeft <= 0) return;
     const t = setInterval(() => {
       setOtpSecondsLeft((prev) => (prev > 0 ? prev - 1 : 0));
@@ -112,6 +119,7 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
         recaptcha_token,
       });
       onAuthenticated(res.user);
+      setRecaptchaBadgeVisible(false);
     } catch (err) {
       const apiErr = err as ApiRequestError;
       if (apiErr.code === "NO_PROFILE_FOUND" || apiErr.status === 404) {
@@ -195,6 +203,7 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
         recaptcha_token,
       });
       onAuthenticated(res.user);
+      setRecaptchaBadgeVisible(false);
     } catch (err) {
       const apiErr = err as ApiRequestError;
       setSignupError(apiErr.message || "OTP verification failed.");
@@ -885,8 +894,18 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
             </div>
 
             {/* Clean Non-Technical Footer */}
-            <div className="mt-6 pt-4 border-t border-zinc-800/80 flex items-center justify-between text-[11px] text-zinc-500">
+            <div className="mt-6 pt-4 border-t border-zinc-800/80 flex flex-col gap-1 text-[11px] text-zinc-500">
               <span>Verified Email OTP Access · Private Workspace Isolation</span>
+              <span>
+                Protected by reCAPTCHA ·{" "}
+                <a href="https://policies.google.com/privacy" target="_blank" rel="noreferrer" className="underline hover:text-zinc-300">
+                  Privacy
+                </a>{" "}
+                &amp;{" "}
+                <a href="https://policies.google.com/terms" target="_blank" rel="noreferrer" className="underline hover:text-zinc-300">
+                  Terms
+                </a>
+              </span>
             </div>
             </div>
           </div>

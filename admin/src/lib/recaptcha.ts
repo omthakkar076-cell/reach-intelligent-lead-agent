@@ -53,6 +53,26 @@ export function isRecaptchaConfigured(): boolean {
   return Boolean(SITE_KEY);
 }
 
+/**
+ * Show or hide Google's floating `.grecaptcha-badge`.
+ * Call with `false` after login/OTP completes so the badge never floats over the app dashboard.
+ */
+export function setRecaptchaBadgeVisible(visible: boolean): void {
+  if (typeof document === "undefined") return;
+  document.documentElement.dataset.recaptchaBadge = visible ? "show" : "hide";
+  const apply = () => {
+    const badges = document.querySelectorAll<HTMLElement>(".grecaptcha-badge");
+    badges.forEach((el) => {
+      el.style.visibility = visible ? "visible" : "hidden";
+      el.style.opacity = visible ? "1" : "0";
+      el.style.pointerEvents = visible ? "auto" : "none";
+    });
+  };
+  apply();
+  // Google injects the badge asynchronously after api.js finishes loading
+  if (!visible) window.setTimeout(apply, 600);
+}
+
 /** Generate a fresh single-use reCAPTCHA v3 token immediately before a protected action. */
 export async function getRecaptchaToken(action: string): Promise<string | undefined> {
   if (!SITE_KEY) return undefined;

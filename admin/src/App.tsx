@@ -14,7 +14,7 @@ import {
   Users,
 } from "lucide-react";
 import { adminApi, type AdminUser } from "./api";
-import { getRecaptchaToken } from "./lib/recaptcha";
+import { getRecaptchaToken, setRecaptchaBadgeVisible } from "./lib/recaptcha";
 
 type Tab = "overview" | "organizations" | "users" | "gateway" | "usage" | "audit" | "security" | "health";
 
@@ -84,6 +84,10 @@ export default function App() {
       setBusy(false);
     }
   };
+
+  useEffect(() => {
+    setRecaptchaBadgeVisible(!admin && !checking);
+  }, [admin, checking]);
 
   useEffect(() => {
     if (admin) loadTabData(tab);
