@@ -2660,11 +2660,82 @@ async function cloudGetUserByEmail(env, email) {
   return null;
 }
 
+function slugifyOrgName(name, email) {
+  const base = String(name || email.split("@")[0] || "workspace")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40) || "org";
+  return `${base}-${crypto.createHash("sha256").update(String(email).toLowerCase()).digest("hex").slice(0, 6)}`;
+}
+
+/**
+ * Automatic idempotent dual-write into Neon PostgreSQL (users + organizations + workspaces + memberships).
+ * Never throws or blocks primary signup/login if DATABASE_URL is unset or temporarily unavailable.
+ */
+async function syncUserToNeon(user) {
+  if (!user?.email || !isDatabaseConfigured()) return { synced: false, reason: "db_not_configured" };
+  try {
+    const sql = getSql();
+    const email = String(user.email).trim().toLowerCase();
+    const name = String(user.name || email.split("@")[0] || "User").trim().slice(0, 120);
+    const mobile = String(user.mobile || "").trim().slice(0, 30);
+    const pwHash = String(user.password_hash || "migrated_from_blob").trim();
+    const emailVerified = Boolean(user.email_verified);
+    const isActive = user.is_active !== false;
+    const isSuperAdmin = email === PRIMARY_OWNER_EMAIL;
+
+    const uRows = await sql`
+      INSERT INTO users (email, name, mobile, password_hash, email_verified, is_active, is_super_admin, last_login_at, updated_at)
+      VALUES (${email}, ${name}, ${mobile}, ${pwHash}, ${emailVerified}, ${isActive}, ${isSuperAdmin}, NOW(), NOW())
+      ON CONFLICT (email) DO UPDATE SET
+        name = EXCLUDED.name,
+        mobile = CASE WHEN EXCLUDED.mobile <> '' THEN EXCLUDED.mobile ELSE users.mobile END,
+        email_verified = users.email_verified OR EXCLUDED.email_verified,
+        last_login_at = NOW(),
+        updated_at = NOW()
+      RETURNING id
+    `;
+    const neonUserId = uRows?.[0]?.id;
+    if (!neonUserId) return { synced: false, reason: "upsert_failed" };
+
+    const existingMem = await sql`
+      SELECT organization_id FROM organization_memberships WHERE user_id = ${neonUserId} LIMIT 1
+    `;
+    if (!existingMem?.length) {
+      const orgName = String(user.company_name || `${name}'s Workspace`).trim().slice(0, 120);
+      const slug = slugifyOrgName(orgName, email);
+      const oRows = await sql`
+        INSERT INTO organizations (name, slug, status, plan_tier)
+        VALUES (${orgName}, ${slug}, 'active', 'free')
+        ON CONFLICT (slug) DO UPDATE SET updated_at = NOW()
+        RETURNING id
+      `;
+      const orgId = oRows?.[0]?.id;
+      if (orgId) {
+        await sql`
+          INSERT INTO organization_memberships (organization_id, user_id, role_code, status)
+          VALUES (${orgId}, ${neonUserId}, 'owner', 'active')
+          ON CONFLICT (organization_id, user_id) DO NOTHING
+        `;
+        await sql`
+          INSERT INTO workspaces (organization_id, name, brand_name, is_default)
+          VALUES (${orgId}, 'Default Workspace', ${orgName}, TRUE)
+        `;
+      }
+    }
+    return { synced: true, user_id: neonUserId };
+  } catch (err) {
+    return { synced: false, reason: String(err?.message || "sync_error").slice(0, 160) };
+  }
+}
+
 async function cloudCreateUserPermanent(env, user) {
   if (env.storageBackend === "upstash_kv") {
     const res = await upstashCmd(env, ["SET", `reach:user:${user.email}`, JSON.stringify(user), "NX"]);
     if (res !== "OK") throw new Error("PROFILE_ALREADY_EXISTS");
     await upstashCmd(env, ["SADD", "reach:users_index", user.email]).catch(() => {});
+    await syncUserToNeon(user);
     return user;
   }
   if (env.storageBackend === "supabase") {
@@ -2682,7 +2753,9 @@ async function cloudCreateUserPermanent(env, user) {
     if (r.status === 409) throw new Error("PROFILE_ALREADY_EXISTS");
     if (!r.ok) throw new Error(`Supabase insert HTTP ${r.status}`);
     const rows = await r.json();
-    return rows?.[0] || user;
+    const created = rows?.[0] || user;
+    await syncUserToNeon(created);
+    return created;
   }
   if (env.storageBackend === "vercel_private_blob") {
     const exists = await cloudGetUserByEmail(env, user.email);
@@ -2695,6 +2768,7 @@ async function cloudCreateUserPermanent(env, user) {
       }
       throw e;
     }
+    await syncUserToNeon(user);
     return user;
   }
   throw new Error("CLOUD_DB_NOT_CONFIGURED");
@@ -2780,6 +2854,7 @@ async function cloudUpdateUserLogin(env, user, lastLoginAt) {
   } else if (env.storageBackend === "vercel_private_blob") {
     await blobWriteJson(env, blobUserPath(user.email), updated, true).catch(() => {});
   }
+  await syncUserToNeon(updated);
   return updated;
 }
 
@@ -4155,6 +4230,34 @@ export async function POST(request) {
     await cloudUpdateUserPassword(authEnv, user, hashClientPassword(newPassword));
     await cloudSaveOtpChallenge(authEnv, { ...ch, consumed: true }).catch(() => {});
     return json({ ok: true, message: "Password reset successful. You can now sign in with your new password." });
+  }
+
+  if (path === "/api/admin/sync-users-to-neon") {
+    if (!actingUser || !isOwner) {
+      return json({ detail: "Owner access required.", code: "OWNER_ACCESS_REQUIRED" }, 403);
+    }
+    if (!isDatabaseConfigured()) {
+      return json({ detail: "DATABASE_URL is not configured on User Portal.", code: "DB_NOT_CONFIGURED" }, 503);
+    }
+    const rawUsers = [];
+    if (authEnv.storageBackend === "vercel_private_blob") {
+      const res = await blobList({ prefix: "reach-auth/users/", limit: 500, token: authEnv.blobToken });
+      for (const item of res?.blobs || []) {
+        const u = await blobReadJson(authEnv, item.pathname).catch(() => null);
+        if (u?.email) rawUsers.push(u);
+      }
+    } else {
+      const listed = await cloudListAllUsers(authEnv).catch(() => []);
+      rawUsers.push(...listed);
+    }
+    let synced = 0;
+    const failed = [];
+    for (const u of rawUsers) {
+      const r = await syncUserToNeon(u);
+      if (r.synced) synced += 1;
+      else failed.push({ email: u.email, reason: r.reason });
+    }
+    return json({ ok: true, total_found: rawUsers.length, synced, failed_count: failed.length, failed });
   }
 
   if (path === "/api/channels/diagnostics") {
