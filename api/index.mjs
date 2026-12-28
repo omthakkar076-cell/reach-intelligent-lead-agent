@@ -2926,8 +2926,8 @@ async function verifyClientSessionFromCookies(env, cookies) {
 }
 
 async function dispatchCloudEmailOtp(env, email, name, otpCode) {
-  const subject = "Your IdeaWonder AI verification code";
-  const body = `Hi ${name},\n\nYour IdeaWonder AI email verification OTP is: ${otpCode}\n\nThis code expires in 10 minutes. If you did not request this, you can safely ignore this email.`;
+  const subject = "IdeawonderAI Verification code";
+  const body = `Hi ${name},\n\nYour IdeawonderAI verification code is: ${otpCode}\n\nThis code expires in 10 minutes. If you did not request this, you can safely ignore this email.`;
   return sendTransactionalEmail({
     to: email,
     subject,
@@ -4066,7 +4066,7 @@ export async function POST(request) {
     try {
       await sendTransactionalEmail({
         to: email,
-        subject: "IdeaWonder AI — Password Reset Verification Code",
+        subject: "IdeawonderAI Password Reset Verification code",
         text: `Hi ${user.name || "there"},\n\nYour password reset Email OTP is: ${emailOtp}\n\nYou will also be asked to answer 2 of your security questions.\n\nThis code expires in 10 minutes. If you did not request a password reset, ignore this email.`,
         dedupeKey: `pwr:${email}:${emailOtp}`,
       });
