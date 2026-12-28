@@ -261,3 +261,9 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(99, 102, 241, 0.55);
 }
+
+html[data-recaptcha-badge="hide"] .grecaptcha-badge {
+  visibility: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
