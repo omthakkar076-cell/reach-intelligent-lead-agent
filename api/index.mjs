@@ -3087,15 +3087,38 @@ async function dispatchCloudMobileOtp(env, mobile, name, otpCode) {
 
 async function backfillBlobUsersToNeonOnce(authEnv) {
   if (globalThis.__blobNeonBackfillDone) return;
+  const diag = {
+    ran_at: new Date().toISOString(),
+    db_configured: isDatabaseConfigured(),
+    storage_backend: authEnv?.storageBackend || "none",
+    has_blob_token: Boolean(authEnv?.blobToken),
+    blob_count: 0,
+    synced: 0,
+    failed: 0,
+    last_error: null,
+  };
+  globalThis.__blobBackfillDiag = diag;
   if (!authEnv?.blobToken || authEnv.storageBackend !== "vercel_private_blob" || !isDatabaseConfigured()) return;
   globalThis.__blobNeonBackfillDone = true;
   try {
     const res = await blobList({ prefix: "reach-auth/users/", limit: 500, token: authEnv.blobToken });
-    for (const item of res?.blobs || []) {
-      const u = await blobReadJson(authEnv, item.pathname).catch(() => null);
-      if (u?.email) await syncUserToNeon(u);
+    const blobs = res?.blobs || [];
+    diag.blob_count = blobs.length;
+    for (const item of blobs) {
+      const u = await blobReadJson(authEnv, item.pathname).catch((e) => {
+        diag.last_error = `read: ${String(e?.message || e).slice(0, 140)}`;
+        return null;
+      });
+      if (!u?.email) continue;
+      const r = await syncUserToNeon(u);
+      if (r.synced) diag.synced += 1;
+      else {
+        diag.failed += 1;
+        diag.last_error = `sync: ${r.reason}`;
+      }
     }
-  } catch {
+  } catch (err) {
+    diag.last_error = `list: ${String(err?.message || err).slice(0, 140)}`;
     globalThis.__blobNeonBackfillDone = false;
   }
 }
@@ -3556,6 +3579,7 @@ export async function GET(request) {
       agent_reach_found: false,
       agent_reach_bin: null,
       agent_reach_version: "Cloud Mode",
+      blob_sync_diag: globalThis.__blobBackfillDiag || null,
     });
   }
 
