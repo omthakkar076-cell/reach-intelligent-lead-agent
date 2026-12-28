@@ -387,6 +387,40 @@ export async function handleAdminRequest(request) {
     return json({ user: updated[0] });
   }
 
+  if (userPatchMatch && method === "DELETE") {
+    if (!hasAdminPermission(admin, "super_admin")) {
+      return json({ detail: "Only Super Admins can permanently delete users.", code: "SUPER_ADMIN_REQUIRED" }, 403);
+    }
+    const userId = userPatchMatch[1];
+    if (userId === admin.id) {
+      return json({ detail: "You cannot delete your own active Super Admin account." }, 400);
+    }
+    const found = await sql`
+      SELECT id, email, name, is_super_admin FROM users WHERE id = ${userId} LIMIT 1
+    `;
+    if (!found.length) return json({ detail: "User not found." }, 404);
+    if (found[0].is_super_admin) {
+      return json({ detail: "Super Admin accounts cannot be deleted from this endpoint." }, 403);
+    }
+    const deletedEmail = found[0].email;
+    await sql`DELETE FROM organization_memberships WHERE user_id = ${userId}`;
+    await sql`DELETE FROM users WHERE id = ${userId}`;
+    await writeAuditDb({
+      actorUserId: admin.id,
+      action: "user.deleted_permanently",
+      resourceType: "user",
+      resourceId: userId,
+      metadata: { email: deletedEmail, allow_reregister: true },
+      ip,
+    });
+    return json({
+      ok: true,
+      deleted_id: userId,
+      deleted_email: deletedEmail,
+      message: `${deletedEmail} was permanently deleted and may re-register a new account.`,
+    });
+  }
+
   if (path === "/api/admin/audit-logs" && method === "GET") {
     const rows = await sql`
       SELECT id, organization_id, actor_user_id, actor_type, action, resource_type, resource_id, metadata_json, ip_address, created_at

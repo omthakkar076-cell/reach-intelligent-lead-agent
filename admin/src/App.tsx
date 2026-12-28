@@ -334,13 +334,29 @@ export default function App() {
                     <td className="p-3 text-zinc-300">{u.email}</td>
                     <td className="p-3">{u.is_super_admin ? "Super Admin" : "Customer"}</td>
                     <td className="p-3">{u.is_active ? "Active" : "Suspended"}</td>
-                    <td className="p-3 text-right">
+                    <td className="p-3 text-right space-x-2">
                       <button
                         onClick={() => adminApi.updateUser(u.id, !u.is_active).then(() => loadTabData("users"))}
                         className="rounded-lg border border-zinc-700 px-2.5 py-1 text-[11px] hover:border-indigo-500"
                       >
                         {u.is_active ? "Suspend" : "Activate"}
                       </button>
+                      {!u.is_super_admin && (
+                        <button
+                          onClick={async () => {
+                            if (!window.confirm(`Permanently delete ${u.email}?\n\nThis removes the account immediately. They will be allowed to create a new account again with this email.`)) return;
+                            try {
+                              await adminApi.deleteUser(u.id);
+                              await loadTabData("users");
+                            } catch (err: any) {
+                              window.alert(err?.message || "Failed to delete user.");
+                            }
+                          }}
+                          className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-[11px] text-rose-300 hover:bg-rose-500/20"
+                        >
+                          Delete
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}
