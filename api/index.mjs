@@ -28,7 +28,7 @@ import { logSecurityEvent } from "./_audit.mjs";
 import { getEmailConfig, sendTransactionalEmail } from "./_email.mjs";
 import { verifyRecaptchaV3 } from "./_recaptcha.mjs";
 import { getSql, isDatabaseConfigured } from "./_db.mjs";
-import { resolveTenantContext } from "./_tenant.mjs";
+import { recordAiUsageDb, resolveTenantContext } from "./_tenant.mjs";
 import {
   decryptSecret,
   encryptSecret,
@@ -2356,7 +2356,25 @@ async function getCloudUserUsage(env, userId, isOwner, limitsOverride = null) {
 }
 
 async function checkAndConsumeCloudTaskLimit(env, user, taskType, limits) {
-  if (!user || user.is_owner) return null;
+  if (!user) return null;
+  if (isDatabaseConfigured()) {
+    resolveActingNeonOrg(user)
+      .then(({ organizationId, userId }) =>
+        recordAiUsageDb({
+          organizationId,
+          userId,
+          operation: String(taskType || "task"),
+          provider: "reach_platform",
+          model: "credits",
+          promptTokens: 0,
+          completionTokens: 0,
+          estimatedCostUsd: 0,
+          status: "ok",
+        })
+      )
+      .catch(() => {});
+  }
+  if (user.is_owner) return null;
   const keyMap = {
     lead_scrape: "lead_scrape_per_day",
     research: "research_per_day",

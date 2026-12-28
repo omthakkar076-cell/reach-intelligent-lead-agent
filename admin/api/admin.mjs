@@ -354,9 +354,13 @@ export async function handleAdminRequest(request) {
 
   if (path === "/api/admin/users" && method === "GET") {
     const rows = await sql`
-      SELECT id, email, name, mobile, email_verified, is_active, is_super_admin, last_login_at, created_at
-      FROM users
-      ORDER BY created_at DESC
+      SELECT u.id, u.email, u.name, u.mobile, u.email_verified, u.is_active, u.is_super_admin,
+             u.admin_role, u.mfa_enabled, u.last_login_at, u.created_at,
+             o.name AS organization_name
+      FROM users u
+      LEFT JOIN organization_memberships m ON m.user_id = u.id
+      LEFT JOIN organizations o ON o.id = m.organization_id
+      ORDER BY u.created_at DESC
       LIMIT 250
     `;
     return json({ users: rows });
@@ -442,18 +446,33 @@ export async function handleAdminRequest(request) {
   }
 
   if (path === "/api/admin/usage" && method === "GET") {
-    const rows = await sql`
+    const aiRows = await sql`
       SELECT operation, provider, model,
              COUNT(*)::int AS calls,
              COALESCE(SUM(prompt_tokens), 0)::int AS prompt_tokens,
              COALESCE(SUM(completion_tokens), 0)::int AS completion_tokens,
+             0::int AS credits_used,
              COALESCE(SUM(estimated_cost_usd), 0)::float AS estimated_cost_usd
       FROM usage_records
       GROUP BY operation, provider, model
-      ORDER BY estimated_cost_usd DESC
+      ORDER BY calls DESC, estimated_cost_usd DESC
       LIMIT 100
     `;
-    return json({ usage: rows });
+    const gwRows = await sql`
+      SELECT CONCAT('gateway:', task_type) AS operation,
+             provider,
+             key_source AS model,
+             COUNT(*)::int AS calls,
+             0::int AS prompt_tokens,
+             0::int AS completion_tokens,
+             COALESCE(SUM(credits_used), 0)::int AS credits_used,
+             COALESCE(SUM(estimated_cost_usd), 0)::float AS estimated_cost_usd
+      FROM research_gateway_logs
+      GROUP BY task_type, provider, key_source
+      ORDER BY credits_used DESC, calls DESC
+      LIMIT 100
+    `;
+    return json({ usage: [...gwRows, ...aiRows] });
   }
 
   // ---- CENTRALIZED RESEARCH GATEWAY (ADMIN MASTER KEYS, QUOTAS, HEALTH & LOGS) ----
