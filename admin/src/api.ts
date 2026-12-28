@@ -54,6 +54,11 @@ export const adminApi = {
       method: "PATCH",
       body: JSON.stringify({ is_active }),
     }),
+  deleteUser: (id: string) =>
+    req<{ ok: boolean; deleted_id: string; deleted_email: string; message: string }>(
+      `/api/admin/users/${encodeURIComponent(id)}`,
+      { method: "DELETE" }
+    ),
   usage: () => req<{ usage: any[] }>("/api/admin/usage"),
   auditLogs: () => req<{ logs: any[] }>("/api/admin/audit-logs"),
   securityLogs: () => req<{ logs: any[] }>("/api/admin/security-logs"),
