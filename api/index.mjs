@@ -4232,7 +4232,7 @@ export async function POST(request) {
     return json({ ok: true, message: "Password reset successful. You can now sign in with your new password." });
   }
 
-  if (path === "/api/admin/sync-users-to-neon") {
+  if (path === "/api/sync-users-to-neon") {
     if (!actingUser || !isOwner) {
       return json({ detail: "Owner access required.", code: "OWNER_ACCESS_REQUIRED" }, 403);
     }
