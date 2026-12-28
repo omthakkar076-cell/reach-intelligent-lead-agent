@@ -31,6 +31,7 @@ export default function App() {
   const [overview, setOverview] = useState<any>(null);
   const [orgs, setOrgs] = useState<any[]>([]);
   const [users, setUsers] = useState<any[]>([]);
+  const [userSearch, setUserSearch] = useState("");
   const [usage, setUsage] = useState<any[]>([]);
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [secLogs, setSecLogs] = useState<any[]>([]);
@@ -320,6 +321,25 @@ export default function App() {
         )}
 
         {tab === "users" && (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <input
+                type="search"
+                value={userSearch}
+                onChange={(e) => setUserSearch(e.target.value)}
+                placeholder="Search by brand, name, or email..."
+                className="w-full max-w-sm rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-xs text-white placeholder-zinc-500 focus:border-indigo-500 focus:outline-none"
+              />
+              <span className="text-xs text-zinc-400">
+                Showing {users.filter((u) => {
+                  const q = userSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  return String(u.name || "").toLowerCase().includes(q) ||
+                    String(u.email || "").toLowerCase().includes(q) ||
+                    String(u.organization_name || "").toLowerCase().includes(q);
+                }).length} of {users.length} account(s)
+              </span>
+            </div>
           <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-zinc-800 text-zinc-400">
@@ -328,17 +348,32 @@ export default function App() {
                   <th className="p-3">Email</th>
                   <th className="p-3">Workspace / Org</th>
                   <th className="p-3">Role</th>
+                  <th className="p-3">Credits Used</th>
+                  <th className="p-3">API Calls</th>
                   <th className="p-3">Status</th>
                   <th className="p-3 text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-800/70">
-                {users.map((u) => (
+                {users.filter((u) => {
+                  const q = userSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  return String(u.name || "").toLowerCase().includes(q) ||
+                    String(u.email || "").toLowerCase().includes(q) ||
+                    String(u.organization_name || "").toLowerCase().includes(q);
+                }).map((u) => (
                   <tr key={u.id}>
                     <td className="p-3 font-medium text-white">{u.name}</td>
                     <td className="p-3 text-zinc-300">{u.email}</td>
                     <td className="p-3 text-zinc-400">{u.organization_name || "—"}</td>
                     <td className="p-3">{u.is_super_admin ? "Super Admin" : u.admin_role && u.admin_role !== "member" ? u.admin_role : "Customer"}</td>
+                    <td className="p-3 font-mono text-emerald-300">
+                      {Number(u.gateway_credits_used || 0)} cr
+                      <span className="text-zinc-500"> / {Number(u.daily_research_limit || 30)} day</span>
+                    </td>
+                    <td className="p-3 font-mono text-zinc-300">
+                      {Number(u.ai_calls_count || 0)}
+                    </td>
                     <td className="p-3">{u.is_active ? "Active" : "Suspended"}</td>
                     <td className="p-3 text-right space-x-2">
                       <button
@@ -366,9 +401,10 @@ export default function App() {
                     </td>
                   </tr>
                 ))}
-                {!users.length && <tr><td colSpan={6} className="p-6 text-center text-zinc-500">No users yet.</td></tr>}
+                {!users.length && <tr><td colSpan={8} className="p-6 text-center text-zinc-500">No users yet.</td></tr>}
               </tbody>
             </table>
+          </div>
           </div>
         )}
 

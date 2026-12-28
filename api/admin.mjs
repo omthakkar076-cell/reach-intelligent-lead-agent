@@ -353,16 +353,40 @@ export async function handleAdminRequest(request) {
   }
 
   if (path === "/api/admin/users" && method === "GET") {
-    const rows = await sql`
-      SELECT u.id, u.email, u.name, u.mobile, u.email_verified, u.is_active, u.is_super_admin,
-             u.admin_role, u.mfa_enabled, u.last_login_at, u.created_at,
-             o.name AS organization_name
-      FROM users u
-      LEFT JOIN organization_memberships m ON m.user_id = u.id
-      LEFT JOIN organizations o ON o.id = m.organization_id
-      ORDER BY u.created_at DESC
-      LIMIT 250
-    `;
+    const q = String(url.searchParams.get("q") || "").trim().toLowerCase();
+    const limit = Math.max(10, Math.min(2000, Number(url.searchParams.get("limit") || 500)));
+    const rows = q
+      ? await sql`
+          SELECT u.id, u.email, u.name, u.mobile, u.email_verified, u.is_active, u.is_super_admin,
+                 u.admin_role, u.mfa_enabled, u.last_login_at, u.created_at,
+                 o.name AS organization_name,
+                 COALESCE(o.daily_research_limit, 30)::int AS daily_research_limit,
+                 COALESCE((SELECT SUM(g.credits_used)::int FROM research_gateway_logs g WHERE g.user_id = u.id), 0) AS gateway_credits_used,
+                 COALESCE((SELECT COUNT(*)::int FROM usage_records ur WHERE ur.user_id = u.id), 0) AS ai_calls_count,
+                 COALESCE((SELECT SUM(ur.estimated_cost_usd)::float FROM usage_records ur WHERE ur.user_id = u.id), 0) AS est_cost_usd
+          FROM users u
+          LEFT JOIN organization_memberships m ON m.user_id = u.id
+          LEFT JOIN organizations o ON o.id = m.organization_id
+          WHERE LOWER(u.email) LIKE ${`%${q}%`}
+             OR LOWER(u.name) LIKE ${`%${q}%`}
+             OR LOWER(COALESCE(o.name, '')) LIKE ${`%${q}%`}
+          ORDER BY u.created_at DESC
+          LIMIT ${limit}
+        `
+      : await sql`
+          SELECT u.id, u.email, u.name, u.mobile, u.email_verified, u.is_active, u.is_super_admin,
+                 u.admin_role, u.mfa_enabled, u.last_login_at, u.created_at,
+                 o.name AS organization_name,
+                 COALESCE(o.daily_research_limit, 30)::int AS daily_research_limit,
+                 COALESCE((SELECT SUM(g.credits_used)::int FROM research_gateway_logs g WHERE g.user_id = u.id), 0) AS gateway_credits_used,
+                 COALESCE((SELECT COUNT(*)::int FROM usage_records ur WHERE ur.user_id = u.id), 0) AS ai_calls_count,
+                 COALESCE((SELECT SUM(ur.estimated_cost_usd)::float FROM usage_records ur WHERE ur.user_id = u.id), 0) AS est_cost_usd
+          FROM users u
+          LEFT JOIN organization_memberships m ON m.user_id = u.id
+          LEFT JOIN organizations o ON o.id = m.organization_id
+          ORDER BY u.created_at DESC
+          LIMIT ${limit}
+        `;
     return json({ users: rows });
   }
 
