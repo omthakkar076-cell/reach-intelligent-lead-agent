@@ -1536,7 +1536,7 @@ export const api = {
 
   getClientSession: () => request<ClientSessionResponse>("/api/auth/session"),
 
-  loginClient: (payload: { email: string; password: string }) =>
+  loginClient: (payload: { email: string; password: string; recaptcha_token?: string }) =>
     request<ClientAuthSuccessResponse>("/api/auth/login", {
       method: "POST",
       body: JSON.stringify(payload),
@@ -1548,13 +1548,14 @@ export const api = {
     mobile: string;
     email: string;
     password: string;
+    recaptcha_token?: string;
   }) =>
     request<SignupOtpRequestResponse>("/api/auth/signup/request-otp", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
 
-  verifySignupOtps: (payload: { challenge_id: string; email_otp: string; mobile_otp?: string }) =>
+  verifySignupOtps: (payload: { challenge_id: string; email_otp: string; mobile_otp?: string; recaptcha_token?: string }) =>
     request<ClientAuthSuccessResponse>("/api/auth/signup/verify-otp", {
       method: "POST",
       body: JSON.stringify(payload),

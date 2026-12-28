@@ -26,6 +26,7 @@ import {
 import { checkRateLimit, validateCsrfOrigin } from "./_auth.mjs";
 import { logSecurityEvent } from "./_audit.mjs";
 import { getEmailConfig, sendTransactionalEmail } from "./_email.mjs";
+import { verifyRecaptchaV3 } from "./_recaptcha.mjs";
 import { getSql, isDatabaseConfigured } from "./_db.mjs";
 import { resolveTenantContext } from "./_tenant.mjs";
 import {
@@ -3753,6 +3754,17 @@ export async function POST(request) {
   }
 
   if (path === "/api/auth/login") {
+    const clientIp = String(request.headers.get("x-forwarded-for") || "unknown").split(",")[0].trim();
+    const captcha = await verifyRecaptchaV3({
+      token: body.recaptcha_token,
+      expectedAction: "login",
+      portal: "user",
+      remoteIp: clientIp,
+    });
+    if (!captcha.ok) {
+      logSecurityEvent({ eventType: "user_login_captcha_failed", severity: "warning", emailOrIp: clientIp, detail: captcha.code });
+      return json({ detail: captcha.detail, code: captcha.code }, captcha.status || 403);
+    }
     const email = String(body.email || "").trim().toLowerCase();
     const password = String(body.password || "");
     if (!email || !password) return json({ detail: "Please enter both Email ID and Password.", code: "MISSING_CREDENTIALS" }, 400);
@@ -3796,6 +3808,17 @@ export async function POST(request) {
   }
 
   if (path === "/api/auth/signup/request-otp") {
+    const clientIp = String(request.headers.get("x-forwarded-for") || "unknown").split(",")[0].trim();
+    const captcha = await verifyRecaptchaV3({
+      token: body.recaptcha_token,
+      expectedAction: "send_otp",
+      portal: "user",
+      remoteIp: clientIp,
+    });
+    if (!captcha.ok) {
+      logSecurityEvent({ eventType: "signup_otp_captcha_failed", severity: "warning", emailOrIp: clientIp, detail: captcha.code });
+      return json({ detail: captcha.detail, code: captcha.code }, captcha.status || 403);
+    }
     const name = String(body.name || "").trim();
     const companyName = String(body.company_name || "").trim();
     const rawMobile = String(body.mobile || "").trim();
@@ -3862,6 +3885,17 @@ export async function POST(request) {
   }
 
   if (path === "/api/auth/signup/verify-otp") {
+    const clientIp = String(request.headers.get("x-forwarded-for") || "unknown").split(",")[0].trim();
+    const captcha = await verifyRecaptchaV3({
+      token: body.recaptcha_token,
+      expectedAction: "verify_otp",
+      portal: "user",
+      remoteIp: clientIp,
+    });
+    if (!captcha.ok) {
+      logSecurityEvent({ eventType: "verify_otp_captcha_failed", severity: "warning", emailOrIp: clientIp, detail: captcha.code });
+      return json({ detail: captcha.detail, code: captcha.code }, captcha.status || 403);
+    }
     const cid = String(body.challenge_id || "").trim();
     const eCode = String(body.email_otp || "").replace(/\s+/g, "");
     if (!cid || eCode.length !== 6) {

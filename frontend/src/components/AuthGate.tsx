@@ -20,6 +20,7 @@ import {
   UserPlus,
 } from "lucide-react";
 import { api, type ApiRequestError } from "../api";
+import { getRecaptchaToken } from "../lib/recaptcha";
 import type { ClientAuthStatus, ClientUser, SignupOtpRequestResponse } from "../types";
 
 interface AuthGateProps {
@@ -73,9 +74,11 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
     }
     setLoginLoading(true);
     try {
+      const recaptcha_token = await getRecaptchaToken("login");
       const res = await api.loginClient({
         email: loginEmail.trim(),
         password: loginPassword,
+        recaptcha_token,
       });
       onAuthenticated(res.user);
     } catch (err) {
@@ -114,12 +117,14 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
 
     setSignupLoading(true);
     try {
+      const recaptcha_token = await getRecaptchaToken("send_otp");
       const res = await api.requestSignupOtps({
         name: name.trim(),
         company_name: companyName.trim(),
         mobile: mobile.trim(),
         email: signupEmail.trim(),
         password: signupPassword,
+        recaptcha_token,
       });
       setOtpChallenge(res);
       setEmailOtp("");
@@ -142,9 +147,11 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
     }
     setSignupLoading(true);
     try {
+      const recaptcha_token = await getRecaptchaToken("verify_otp");
       const res = await api.verifySignupOtps({
         challenge_id: otpChallenge.challenge_id,
         email_otp: emailOtp.trim(),
+        recaptcha_token,
       });
       onAuthenticated(res.user);
     } catch (err) {

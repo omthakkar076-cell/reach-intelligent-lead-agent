@@ -25,10 +25,10 @@ export interface AdminUser {
 
 export const adminApi = {
   session: () => req<{ authenticated: boolean; admin: AdminUser | null; database_configured: boolean }>("/api/admin/auth/session"),
-  login: (email: string, password: string) =>
+  login: (email: string, password: string, recaptcha_token?: string) =>
     req<{ ok: boolean; admin: AdminUser }>("/api/admin/auth/login", {
       method: "POST",
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ email, password, recaptcha_token }),
     }),
   logout: () => req<{ ok: boolean }>("/api/admin/auth/logout", { method: "POST" }),
   overview: () =>

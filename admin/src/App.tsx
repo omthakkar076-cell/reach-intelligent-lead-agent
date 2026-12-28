@@ -14,6 +14,7 @@ import {
   Users,
 } from "lucide-react";
 import { adminApi, type AdminUser } from "./api";
+import { getRecaptchaToken } from "./lib/recaptcha";
 
 type Tab = "overview" | "organizations" | "users" | "gateway" | "usage" | "audit" | "security" | "health";
 
@@ -93,7 +94,8 @@ export default function App() {
     setLoginBusy(true);
     setLoginErr(null);
     try {
-      const res = await adminApi.login(email.trim(), password);
+      const recaptcha_token = await getRecaptchaToken("admin_login");
+      const res = await adminApi.login(email.trim(), password, recaptcha_token);
       setAdmin(res.admin);
       setPassword("");
     } catch (e: any) {

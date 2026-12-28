@@ -24,6 +24,7 @@ import {
   verifyTotpCode,
 } from "./_auth.mjs";
 import { logAuditEvent, logSecurityEvent } from "./_audit.mjs";
+import { verifyRecaptchaV3 } from "./_recaptcha.mjs";
 import {
   currentMonthStr,
   decryptSecret,
@@ -172,6 +173,17 @@ export async function handleAdminRequest(request) {
     if (!rl.allowed) {
       await writeSecurityDb({ eventType: "admin_login_rate_limited", severity: "warning", emailOrIp: ip, detail: "Too many login attempts" });
       return json({ detail: `Too many login attempts. Retry in ${rl.retryAfterSec}s.` }, 429);
+    }
+    const captcha = await verifyRecaptchaV3({
+      token: body.recaptcha_token,
+      expectedAction: "admin_login",
+      portal: "admin",
+      remoteIp: ip,
+      strict: true,
+    });
+    if (!captcha.ok) {
+      await writeSecurityDb({ eventType: "admin_login_captcha_failed", severity: "warning", emailOrIp: ip, detail: captcha.code });
+      return json({ detail: captcha.detail, code: captcha.code }, captcha.status || 403);
     }
     const email = String(body.email || "").trim().toLowerCase();
     const password = String(body.password || "");
