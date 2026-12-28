@@ -3579,7 +3579,6 @@ export async function GET(request) {
       agent_reach_found: false,
       agent_reach_bin: null,
       agent_reach_version: "Cloud Mode",
-      blob_sync_diag: globalThis.__blobBackfillDiag || null,
     });
   }
 
