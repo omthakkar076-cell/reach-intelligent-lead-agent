@@ -326,6 +326,7 @@ export default function App() {
                 <tr>
                   <th className="p-3">Name</th>
                   <th className="p-3">Email</th>
+                  <th className="p-3">Workspace / Org</th>
                   <th className="p-3">Role</th>
                   <th className="p-3">Status</th>
                   <th className="p-3 text-right">Action</th>
@@ -336,7 +337,8 @@ export default function App() {
                   <tr key={u.id}>
                     <td className="p-3 font-medium text-white">{u.name}</td>
                     <td className="p-3 text-zinc-300">{u.email}</td>
-                    <td className="p-3">{u.is_super_admin ? "Super Admin" : "Customer"}</td>
+                    <td className="p-3 text-zinc-400">{u.organization_name || "—"}</td>
+                    <td className="p-3">{u.is_super_admin ? "Super Admin" : u.admin_role && u.admin_role !== "member" ? u.admin_role : "Customer"}</td>
                     <td className="p-3">{u.is_active ? "Active" : "Suspended"}</td>
                     <td className="p-3 text-right space-x-2">
                       <button
@@ -364,7 +366,7 @@ export default function App() {
                     </td>
                   </tr>
                 ))}
-                {!users.length && <tr><td colSpan={5} className="p-6 text-center text-zinc-500">No users yet.</td></tr>}
+                {!users.length && <tr><td colSpan={6} className="p-6 text-center text-zinc-500">No users yet.</td></tr>}
               </tbody>
             </table>
           </div>
@@ -378,7 +380,7 @@ export default function App() {
                   <th className="p-3">Operation</th>
                   <th className="p-3">Provider / Model</th>
                   <th className="p-3">Calls</th>
-                  <th className="p-3">Tokens (in/out)</th>
+                  <th className="p-3">Credits / Tokens</th>
                   <th className="p-3 text-right">Est. Cost</th>
                 </tr>
               </thead>
@@ -388,7 +390,7 @@ export default function App() {
                     <td className="p-3 font-medium text-white">{r.operation}</td>
                     <td className="p-3 text-zinc-300">{r.provider} · {r.model}</td>
                     <td className="p-3">{r.calls}</td>
-                    <td className="p-3">{r.prompt_tokens} / {r.completion_tokens}</td>
+                    <td className="p-3">{Number(r.credits_used || 0) > 0 ? `${r.credits_used} cr` : `${r.prompt_tokens} / ${r.completion_tokens}`}</td>
                     <td className="p-3 text-right">${Number(r.estimated_cost_usd).toFixed(6)}</td>
                   </tr>
                 ))}
