@@ -3245,7 +3245,11 @@ export async function GET(request) {
     }
     const redirectUri = `${baseOrigin}/api/auth/google/callback`;
     const state = b64UrlEncode(crypto.randomBytes(24));
-    const stateToken = signClientSessionToken(authEnv.authSecret, { state, exp: Math.floor(Date.now() / 1000) + 600 });
+    const statePayloadB64 = b64UrlEncode(
+      Buffer.from(JSON.stringify({ state, exp: Math.floor(Date.now() / 1000) + 600 }), "utf8")
+    );
+    const stateSig = b64UrlEncode(crypto.createHmac("sha256", authEnv.authSecret).update(statePayloadB64).digest());
+    const stateToken = `${statePayloadB64}.${stateSig}`;
     const stateCookie = serializeCookie("reach_g_auth_state", stateToken, {
       maxAge: 600,
       path: "/api/auth/google",
