@@ -27,6 +27,14 @@ import { checkRateLimit, validateCsrfOrigin } from "./_auth.mjs";
 import { logSecurityEvent } from "./_audit.mjs";
 import { getEmailConfig, sendTransactionalEmail } from "./_email.mjs";
 import { verifyRecaptchaV3 } from "./_recaptcha.mjs";
+import {
+  PLATFORM_SPECS,
+  READ_ONLY_OPERATIONS,
+  SPECIALIST_SKILLS,
+  calculateDeterministicMetrics,
+  checkReadOnlyOperation,
+  runDeterministicSkillAnalysis,
+} from "./_performance-ai.mjs";
 import { getSql, isDatabaseConfigured } from "./_db.mjs";
 import { recordAiUsageDb, resolveTenantContext } from "./_tenant.mjs";
 import {
@@ -3726,6 +3734,61 @@ export async function GET(request) {
     });
   }
 
+  if (path === "/api/performance-ai/overview") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    const { organizationId } = await resolveActingNeonOrg(actingUser);
+    if (!organizationId || !isDatabaseConfigured()) {
+      return json({
+        db_configured: isDatabaseConfigured(),
+        organization_linked: Boolean(organizationId),
+        clients: [],
+        platforms: PLATFORM_SPECS,
+        skills: SPECIALIST_SKILLS,
+        read_only_operations: [...READ_ONLY_OPERATIONS],
+        recent_runs: [],
+        policy_logs: [],
+      });
+    }
+    const sql = getSql();
+    const [clients, accounts, runs, policyLogs] = await Promise.all([
+      sql`SELECT id, business_name, website_url, industry, currency, timezone, monthly_budget, primary_goal, primary_kpi, status, created_at FROM pm_clients WHERE organization_id = ${organizationId} ORDER BY created_at DESC`,
+      sql`SELECT id, client_id, platform, platform_account_id, account_label, mode, connection_status, missing_permissions_json, last_sync_at, last_error FROM pm_ad_accounts WHERE organization_id = ${organizationId} ORDER BY created_at DESC`,
+      sql`SELECT id, client_id, skill_id, confidence_label, status, summary, findings_json, retrieved_at FROM pm_analysis_runs WHERE organization_id = ${organizationId} ORDER BY retrieved_at DESC LIMIT 30`,
+      sql`SELECT id, client_id, action, allowed, reason, created_at FROM pm_policy_logs WHERE organization_id = ${organizationId} ORDER BY created_at DESC LIMIT 20`,
+    ]);
+    return json({
+      db_configured: true,
+      organization_linked: true,
+      clients,
+      accounts,
+      platforms: PLATFORM_SPECS,
+      skills: SPECIALIST_SKILLS,
+      read_only_operations: [...READ_ONLY_OPERATIONS],
+      recent_runs: runs,
+      policy_logs: policyLogs,
+    });
+  }
+
+  if (path === "/api/performance-ai/metrics") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    const { organizationId } = await resolveActingNeonOrg(actingUser);
+    const clientId = String(url.searchParams.get("client_id") || "").trim();
+    if (!organizationId || !clientId || !isDatabaseConfigured()) {
+      return json({ metrics: calculateDeterministicMetrics([]), snapshots: [] });
+    }
+    const sql = getSql();
+    const rows = await sql`
+      SELECT id, platform, platform_account_id, campaign_id, campaign_name, metric_date, currency,
+             impressions, reach, clicks, spend, conversions, leads, attributed_revenue,
+             attribution_definition, completeness, source_type, retrieved_at
+      FROM pm_metric_snapshots
+      WHERE organization_id = ${organizationId} AND client_id = ${clientId}
+      ORDER BY metric_date DESC
+      LIMIT 300
+    `;
+    return json({ metrics: calculateDeterministicMetrics(rows), snapshots: rows });
+  }
+
   if (path === "/api/seo-ai/state") {
     if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
     const siteId = url.searchParams.get("site_id") || undefined;
@@ -6601,6 +6664,153 @@ export async function POST(request) {
     });
     await saveCloudSeoDoc(authEnv, actingUser, seoDoc);
     return json(buildSeoPublicState(seoDoc, body.site_id));
+  }
+
+  if (path === "/api/performance-ai/clients") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    const { organizationId } = await resolveActingNeonOrg(actingUser);
+    if (!organizationId || !isDatabaseConfigured()) {
+      return json({ detail: "Workspace database link required.", code: "DB_NOT_READY" }, 503);
+    }
+    const businessName = String(body.business_name || "").trim();
+    const currency = String(body.currency || "INR").trim().toUpperCase().slice(0, 6);
+    const timezone = String(body.timezone || "Asia/Kolkata").trim().slice(0, 60);
+    const primaryGoal = String(body.primary_goal || "lead_generation").trim().slice(0, 60);
+    const primaryKpi = String(body.primary_kpi || "CPL").trim().slice(0, 30);
+    if (businessName.length < 2) return json({ detail: "business_name is required." }, 400);
+    const budgetVal = body.monthly_budget === "" || body.monthly_budget === null || body.monthly_budget === undefined
+      ? null
+      : Number(body.monthly_budget);
+    const sql = getSql();
+    const rows = await sql`
+      INSERT INTO pm_clients (organization_id, business_name, website_url, industry, currency, timezone, monthly_budget, primary_goal, primary_kpi)
+      VALUES (${organizationId}, ${businessName}, ${String(body.website_url || "").trim()}, ${String(body.industry || "").trim()}, ${currency}, ${timezone}, ${Number.isFinite(budgetVal) ? budgetVal : null}, ${primaryGoal}, ${primaryKpi})
+      RETURNING id, business_name, website_url, industry, currency, timezone, monthly_budget, primary_goal, primary_kpi, status, created_at
+    `;
+    return json({ client: rows[0] }, 201);
+  }
+
+  if (path === "/api/performance-ai/accounts") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    const { organizationId } = await resolveActingNeonOrg(actingUser);
+    if (!organizationId || !isDatabaseConfigured()) return json({ detail: "Workspace database link required." }, 503);
+    const clientId = String(body.client_id || "").trim();
+    const platform = String(body.platform || "").trim();
+    const spec = PLATFORM_SPECS.find((p) => p.id === platform);
+    if (!clientId || !spec) return json({ detail: "Valid client_id and supported platform are required." }, 400);
+    const sql = getSql();
+    const owned = await sql`SELECT id FROM pm_clients WHERE id = ${clientId} AND organization_id = ${organizationId} LIMIT 1`;
+    if (!owned.length) return json({ detail: "Client not found in your organization." }, 404);
+    const credObj = body.credentials && typeof body.credentials === "object" ? body.credentials : {};
+    const hasCreds = Object.values(credObj).some((v) => String(v || "").trim().length > 0);
+    const enc = hasCreds ? encryptSecret(JSON.stringify(credObj)) : null;
+    const status = hasCreds ? "pending_approval" : "not_configured";
+    const rows = await sql`
+      INSERT INTO pm_ad_accounts (organization_id, client_id, platform, platform_account_id, account_label, mode, connection_status, encrypted_credentials, missing_permissions_json)
+      VALUES (${organizationId}, ${clientId}, ${platform}, ${String(body.platform_account_id || "").trim()}, ${String(body.account_label || spec.name).trim()}, 'read_only', ${status}, ${enc}, ${JSON.stringify(spec.required_access)}::jsonb)
+      RETURNING id, client_id, platform, platform_account_id, account_label, mode, connection_status, missing_permissions_json, last_sync_at
+    `;
+    return json({ account: rows[0] }, 201);
+  }
+
+  if (path === "/api/performance-ai/snapshots/import") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    const { organizationId } = await resolveActingNeonOrg(actingUser);
+    if (!organizationId || !isDatabaseConfigured()) return json({ detail: "Workspace database link required." }, 503);
+    const clientId = String(body.client_id || "").trim();
+    const platform = String(body.platform || "google_ads").trim();
+    const rowsIn = Array.isArray(body.rows) ? body.rows.slice(0, 200) : [];
+    if (!clientId || !PLATFORM_SPECS.some((p) => p.id === platform) || !rowsIn.length) {
+      return json({ detail: "client_id, valid platform, and non-empty rows[] are required." }, 400);
+    }
+    const sql = getSql();
+    const owned = await sql`SELECT id, currency FROM pm_clients WHERE id = ${clientId} AND organization_id = ${organizationId} LIMIT 1`;
+    if (!owned.length) return json({ detail: "Client not found in your organization." }, 404);
+    const defCurrency = String(owned[0].currency || "INR").toUpperCase();
+    const nullNum = (v) => (v === null || v === undefined || v === "" ? null : Number.isFinite(Number(v)) ? Number(v) : null);
+    let inserted = 0;
+    for (const r of rowsIn) {
+      const mDate = String(r.metric_date || r.date || "").trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(mDate)) continue;
+      const imp = nullNum(r.impressions);
+      const clk = nullNum(r.clicks);
+      const sp = nullNum(r.spend);
+      const lds = nullNum(r.leads);
+      const cnv = nullNum(r.conversions);
+      const rev = nullNum(r.attributed_revenue);
+      const completeness = imp !== null && clk !== null && sp !== null && (lds !== null || cnv !== null || rev !== null)
+        ? "complete"
+        : imp !== null || clk !== null || sp !== null
+          ? "partial"
+          : "unknown";
+      await sql`
+        INSERT INTO pm_metric_snapshots (
+          organization_id, client_id, platform, platform_account_id, campaign_id, campaign_name,
+          metric_date, currency, impressions, reach, clicks, spend, conversions, leads,
+          attributed_revenue, attribution_definition, raw_metric_names_json, completeness, source_type
+        ) VALUES (
+          ${organizationId}, ${clientId}, ${platform}, ${String(r.platform_account_id || "")},
+          ${String(r.campaign_id || "")}, ${String(r.campaign_name || "")},
+          ${mDate}::date, ${String(r.currency || defCurrency).toUpperCase().slice(0, 6)},
+          ${imp}, ${nullNum(r.reach)}, ${clk}, ${sp}, ${cnv}, ${lds}, ${rev},
+          ${String(r.attribution_definition || "")},
+          ${JSON.stringify(Object.keys(r || {}))}::jsonb, ${completeness}, 'csv_import'
+        )
+      `;
+      inserted += 1;
+    }
+    return json({ ok: true, inserted });
+  }
+
+  if (path === "/api/performance-ai/skills/run") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    const { organizationId } = await resolveActingNeonOrg(actingUser);
+    if (!organizationId || !isDatabaseConfigured()) return json({ detail: "Workspace database link required." }, 503);
+    const clientId = String(body.client_id || "").trim();
+    const skillId = String(body.skill_id || "campaign-auditor").trim();
+    const sql = getSql();
+    const owned = await sql`SELECT * FROM pm_clients WHERE id = ${clientId} AND organization_id = ${organizationId} LIMIT 1`;
+    if (!owned.length) return json({ detail: "Client not found in your organization." }, 404);
+    const snapshots = await sql`
+      SELECT platform, campaign_name, metric_date, currency, impressions, reach, clicks, spend,
+             conversions, leads, attributed_revenue, attribution_definition, completeness
+      FROM pm_metric_snapshots
+      WHERE organization_id = ${organizationId} AND client_id = ${clientId}
+      ORDER BY metric_date DESC
+      LIMIT 300
+    `;
+    const result = runDeterministicSkillAnalysis({
+      skillId,
+      client: owned[0],
+      snapshots,
+      customPrompt: body.prompt || "",
+    });
+    const saved = await sql`
+      INSERT INTO pm_analysis_runs (organization_id, client_id, skill_id, confidence_label, status, summary, findings_json)
+      VALUES (${organizationId}, ${clientId}, ${result.skill_id}, ${result.confidence_label}, 'completed', ${result.summary}, ${JSON.stringify(result)}::jsonb)
+      RETURNING id, client_id, skill_id, confidence_label, status, summary, findings_json, retrieved_at
+    `;
+    return json({ run: saved[0], analysis: result });
+  }
+
+  if (path === "/api/performance-ai/mutate") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    const { organizationId } = await resolveActingNeonOrg(actingUser);
+    const op = String(body.operation || "unknown_mutation").trim();
+    const check = checkReadOnlyOperation(op);
+    if (isDatabaseConfigured()) {
+      try {
+        const sql = getSql();
+        await sql`
+          INSERT INTO pm_policy_logs (organization_id, client_id, action, allowed, reason)
+          VALUES (${organizationId || null}, ${body.client_id || null}, ${op}, ${check.allowed}, ${check.reason})
+        `;
+      } catch {}
+    }
+    if (!check.allowed) {
+      return json({ ok: false, allowed: false, code: check.code, detail: check.reason }, 403);
+    }
+    return json({ ok: true, allowed: true, reason: check.reason });
   }
 
   if (path === "/api/seo-ai/chat") {

@@ -1806,4 +1806,68 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ url, task_type: taskType, bypass_cache: bypassCache }),
     }),
+
+  // ==================== PERFORMANCE AI AGENCY (STRICT READ-ONLY) ====================
+  getPerformanceAiOverview: () =>
+    request<{
+      db_configured: boolean;
+      organization_linked: boolean;
+      clients: any[];
+      accounts?: any[];
+      platforms: any[];
+      skills: any[];
+      read_only_operations: string[];
+      recent_runs: any[];
+      policy_logs: any[];
+    }>("/api/performance-ai/overview"),
+
+  createPerformanceClient: (payload: {
+    business_name: string;
+    website_url?: string;
+    industry?: string;
+    currency: string;
+    timezone: string;
+    monthly_budget?: number | null;
+    primary_goal: string;
+    primary_kpi: string;
+  }) =>
+    request<{ client: any }>("/api/performance-ai/clients", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getPerformanceMetrics: (clientId: string) =>
+    request<{ metrics: any; snapshots: any[] }>(
+      `/api/performance-ai/metrics?client_id=${encodeURIComponent(clientId)}`
+    ),
+
+  importPerformanceSnapshots: (payload: { client_id: string; platform: string; rows: any[] }) =>
+    request<{ ok: boolean; inserted: number }>("/api/performance-ai/snapshots/import", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  connectPerformanceAccount: (payload: {
+    client_id: string;
+    platform: string;
+    platform_account_id?: string;
+    account_label?: string;
+    credentials?: Record<string, string>;
+  }) =>
+    request<{ account: any }>("/api/performance-ai/accounts", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  runPerformanceSkill: (payload: { client_id: string; skill_id: string; prompt?: string }) =>
+    request<{ run: any; analysis: any }>("/api/performance-ai/skills/run", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  testReadOnlyPolicyBlock: (operation: string, clientId?: string) =>
+    request<{ ok: boolean; allowed: boolean; code?: string; detail?: string }>("/api/performance-ai/mutate", {
+      method: "POST",
+      body: JSON.stringify({ operation, client_id: clientId }),
+    }),
 };

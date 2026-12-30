@@ -21,6 +21,7 @@ import { HistoryReportsPage } from "./components/HistoryReportsPage";
 import { LeadScraperPage } from "./components/LeadScraperPage";
 import { OverviewPage } from "./components/OverviewPage";
 import { SeoAiPage } from "./components/SeoAiPage";
+import { PerformanceAiPage } from "./components/PerformanceAiPage";
 import { SettingsPage } from "./components/SettingsPage";
 import { Sidebar } from "./components/Sidebar";
 import { SocialAiPage } from "./components/SocialAiPage";
@@ -41,6 +42,7 @@ const NAV_LABELS: Record<NavSection, string> = {
   "lead-scraper": "Lead Scraper",
   "social-ai": "Social AI",
   "seo-ai": "SEO AI",
+  "performance-ai": "Performance AI Agency",
   "competitor-research": "Competitor Research",
   history: "Research History",
   reports: "Saved Reports",
@@ -55,6 +57,7 @@ export default function App() {
       if (
         tab === "social-ai" ||
         tab === "seo-ai" ||
+        tab === "performance-ai" ||
         tab === "channels" ||
         tab === "overview" ||
         tab === "settings" ||
@@ -516,6 +519,8 @@ export default function App() {
           {nav === "social-ai" && <SocialAiPage onNavigateSettings={() => setNav("settings")} />}
 
           {nav === "seo-ai" && <SeoAiPage onOpenMainSettings={() => setNav("settings")} />}
+
+          {nav === "performance-ai" && <PerformanceAiPage />}
 
           {nav === "competitor-research" && (
             <CompetitorResearchPage

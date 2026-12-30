@@ -3,6 +3,7 @@ export type NavSection =
   | "lead-scraper"
   | "social-ai"
   | "seo-ai"
+  | "performance-ai"
   | "competitor-research"
   | "history"
   | "reports"
