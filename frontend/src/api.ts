@@ -1537,7 +1537,22 @@ export const api = {
   getClientSession: () => request<ClientSessionResponse>("/api/auth/session"),
 
   loginClient: (payload: { email: string; password: string; recaptcha_token?: string }) =>
-    request<ClientAuthSuccessResponse>("/api/auth/login", {
+    request<
+      | ClientAuthSuccessResponse
+      | {
+          otp_required: true;
+          challenge_id: string;
+          email: string;
+          expires_in_seconds: number;
+          message: string;
+        }
+    >("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  verifyLoginOtp: (payload: { challenge_id: string; email_otp: string; recaptcha_token?: string }) =>
+    request<ClientAuthSuccessResponse>("/api/auth/login/verify-otp", {
       method: "POST",
       body: JSON.stringify(payload),
     }),

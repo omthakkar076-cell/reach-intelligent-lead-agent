@@ -4036,6 +4036,100 @@ export async function POST(request) {
     if (existing.is_active === false && !getCloudOwnerEmails().has(email)) {
       return json({ detail: "This client account has been paused by the account owner.", code: "ACCOUNT_SUSPENDED" }, 403);
     }
+
+    // 2-Step Login Email OTP Verification (always enforced unless explicitly bypassed in local dev)
+    const skipLoginOtp = String(process.env.DISABLE_LOGIN_EMAIL_OTP || "").toLowerCase() === "true";
+    if (!skipLoginOtp) {
+      if (!authEnv.emailOtpConfigured) {
+        return json({ detail: "Email OTP delivery is temporarily unavailable.", code: "OTP_PROVIDERS_NOT_CONFIGURED" }, 503);
+      }
+      const challengeId = `lgn_${crypto.randomBytes(7).toString("hex")}`;
+      const loginOtp = String(crypto.randomInt(100000, 1000000));
+      try {
+        await sendTransactionalEmail({
+          to: email,
+          subject: "IdeawonderAI Verification code",
+          text: `Hi ${existing.name || "there"},\n\nYour IdeawonderAI login verification code is: ${loginOtp}\n\nThis code expires in 10 minutes. If you did not try to sign in, please reset your password immediately.`,
+          dedupeKey: `login_otp:${email}:${loginOtp}`,
+          webhookPayload: { event: "client_login_otp", to_email: email, name: existing.name || "there", otp_code: loginOtp, expires_minutes: 10 },
+        });
+        await cloudSaveOtpChallenge(authEnv, {
+          id: challengeId,
+          type: "login_otp",
+          email,
+          email_otp_hash: hashOtpCode(authEnv.authSecret, challengeId, "email", loginOtp),
+          attempts: 0,
+          expires_at: Math.floor(Date.now() / 1000) + CLIENT_OTP_TTL_S,
+          consumed: false,
+          created_at: nowIso(),
+        });
+        return json({
+          otp_required: true,
+          challenge_id: challengeId,
+          email,
+          expires_in_seconds: CLIENT_OTP_TTL_S,
+          message: `A 6-digit login verification code has been sent to ${email}.`,
+        });
+      } catch (e) {
+        await logCloudSystemError(authEnv, "auth_login_otp", "OTP_DELIVERY_FAILED", String(e?.message || e), email);
+        return json({ detail: "Unable to send login OTP email right now. Please try again shortly.", code: "OTP_DELIVERY_FAILED" }, 502);
+      }
+    }
+
+    const updatedUser = await cloudUpdateUserLogin(authEnv, existing, nowIso());
+    const pubUser = sanitizeClientUser(updatedUser);
+    const tok = signClientSessionToken(authEnv.authSecret, pubUser);
+    const sessCookie = serializeCookie(CLIENT_SESSION_COOKIE, tok, {
+      maxAge: CLIENT_SESSION_TTL_S,
+      path: "/api",
+      httpOnly: true,
+      secure: metaCfg.isHttps,
+      sameSite: "Lax",
+    });
+    return new Response(JSON.stringify({ authenticated: true, user: pubUser }), {
+      status: 200,
+      headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Set-Cookie": sessCookie },
+    });
+  }
+
+  if (path === "/api/auth/login/verify-otp") {
+    const clientIp = String(request.headers.get("x-forwarded-for") || "unknown").split(",")[0].trim();
+    const captcha = await verifyRecaptchaV3({
+      token: body.recaptcha_token,
+      expectedAction: "verify_otp",
+      portal: "user",
+      remoteIp: clientIp,
+    });
+    if (!captcha.ok) {
+      logSecurityEvent({ eventType: "login_otp_captcha_failed", severity: "warning", emailOrIp: clientIp, detail: captcha.code });
+      return json({ detail: captcha.detail, code: captcha.code }, captcha.status || 403);
+    }
+    const cid = String(body.challenge_id || "").trim();
+    const eCode = String(body.email_otp || "").replace(/\s+/g, "");
+    if (!cid || eCode.length !== 6) {
+      return json({ detail: "Please enter the 6-digit login OTP.", code: "INVALID_OTP_FORMAT" }, 400);
+    }
+    if (!authEnv.storageConfigured) return json({ detail: "Cloud DB not configured.", code: "CLOUD_DB_NOT_CONFIGURED" }, 503);
+
+    const ch = await cloudGetOtpChallenge(authEnv, cid);
+    if (!ch || ch.type !== "login_otp") return json({ detail: "Login verification session not found. Please sign in again.", code: "CHALLENGE_NOT_FOUND" }, 404);
+    if (ch.consumed) return json({ detail: "This login OTP has already been used.", code: "OTP_ALREADY_USED" }, 400);
+    if (Number(ch.expires_at || 0) < Math.floor(Date.now() / 1000)) return json({ detail: "Login OTP expired (10 minute limit). Please sign in again.", code: "OTP_EXPIRED" }, 400);
+    if (Number(ch.attempts || 0) >= MAX_CLIENT_OTP_ATTEMPTS) return json({ detail: "Too many failed attempts. Please sign in again.", code: "OTP_LOCKED" }, 429);
+
+    const otpOk = timingSafeStrEq(hashOtpCode(authEnv.authSecret, cid, "email", eCode), ch.email_otp_hash);
+    if (!otpOk) {
+      await cloudSaveOtpChallenge(authEnv, { ...ch, attempts: Number(ch.attempts || 0) + 1 }).catch(() => {});
+      return json({ detail: "Login OTP is incorrect.", code: "INVALID_EMAIL_OTP" }, 400);
+    }
+
+    const existing = await cloudGetUserByEmail(authEnv, ch.email);
+    if (!existing) return json({ detail: "Account not found.", code: "NO_PROFILE_FOUND" }, 404);
+    if (existing.is_active === false && !getCloudOwnerEmails().has(ch.email)) {
+      return json({ detail: "This client account has been paused by the account owner.", code: "ACCOUNT_SUSPENDED" }, 403);
+    }
+
+    await cloudSaveOtpChallenge(authEnv, { ...ch, consumed: true }).catch(() => {});
     const updatedUser = await cloudUpdateUserLogin(authEnv, existing, nowIso());
     const pubUser = sanitizeClientUser(updatedUser);
     const tok = signClientSessionToken(authEnv.authSecret, pubUser);
