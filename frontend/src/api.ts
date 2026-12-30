@@ -1783,6 +1783,11 @@ export const api = {
         crawl4ai: { configured: boolean; base_url: string; key_masked: string };
         jina: { configured: boolean; base_url: string; key_masked: string };
         firecrawl: { configured: boolean; base_url: string; key_masked: string };
+        gemini?: { configured: boolean; key_masked: string };
+        openai?: { configured: boolean; base_url: string; key_masked: string };
+        anthropic?: { configured: boolean; key_masked: string };
+        resend?: { configured: boolean; from_email: string; key_masked: string };
+        whatsapp?: { configured: boolean; phone_id: string; key_masked: string };
       };
     }>("/api/research-gateway/status"),
 
@@ -1791,6 +1796,14 @@ export const api = {
     crawl4ai_api_key?: string;
     jina_api_key?: string;
     firecrawl_api_key?: string;
+    gemini_api_key?: string;
+    openai_api_key?: string;
+    openai_base_url?: string;
+    anthropic_api_key?: string;
+    resend_api_key?: string;
+    resend_from_email?: string;
+    whatsapp_token?: string;
+    whatsapp_phone_id?: string;
   }) =>
     request<{
       ok: boolean;
@@ -1804,10 +1817,28 @@ export const api = {
         crawl4ai: { configured: boolean; base_url: string; key_masked: string };
         jina: { configured: boolean; base_url: string; key_masked: string };
         firecrawl: { configured: boolean; base_url: string; key_masked: string };
+        gemini?: { configured: boolean; key_masked: string };
+        openai?: { configured: boolean; base_url: string; key_masked: string };
+        anthropic?: { configured: boolean; key_masked: string };
+        resend?: { configured: boolean; from_email: string; key_masked: string };
+        whatsapp?: { configured: boolean; phone_id: string; key_masked: string };
       };
     }>("/api/research-gateway/keys", {
       method: "PUT",
       body: JSON.stringify(payload),
+    }),
+
+  saveDailyTaskLimits: (limits: {
+    lead_scrape_per_day: number;
+    max_leads_per_scrape: number;
+    research_per_day: number;
+    social_ai_per_day: number;
+    outreach_per_day: number;
+    ai_calls_per_day: number;
+  }) =>
+    request<{ ok: boolean; limits: any }>("/api/usage/limits", {
+      method: "PUT",
+      body: JSON.stringify({ limits }),
     }),
 
   extractUrlViaGateway: (url: string, taskType = "extract", bypassCache = false) =>

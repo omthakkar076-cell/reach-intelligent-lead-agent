@@ -91,9 +91,14 @@ async function resolveActingNeonOrg(actingUser) {
 
 async function getUserByokProviderSummary(organizationId) {
   const empty = {
-    crawl4ai: { configured: false, base_url: "", key_masked: "" },
+    crawl4ai: { configured: false, base_url: "https://api.crawl4ai.com", key_masked: "" },
     jina: { configured: false, base_url: "https://r.jina.ai", key_masked: "" },
-    firecrawl: { configured: false, base_url: "https://api.firecrawl.dev/v1", key_masked: "" },
+    firecrawl: { configured: false, base_url: "https://api.firecrawl.dev/v2", key_masked: "" },
+    gemini: { configured: false, key_masked: "" },
+    openai: { configured: false, base_url: "https://api.openai.com/v1", key_masked: "" },
+    anthropic: { configured: false, key_masked: "" },
+    resend: { configured: false, from_email: "", key_masked: "" },
+    whatsapp: { configured: false, phone_id: "", key_masked: "" },
   };
   if (!organizationId || !isDatabaseConfigured()) return empty;
   try {
@@ -101,7 +106,8 @@ async function getUserByokProviderSummary(organizationId) {
     const rows = await sql`
       SELECT provider, encrypted_secret, metadata_json
       FROM integration_credentials
-      WHERE organization_id = ${organizationId} AND provider IN ('crawl4ai', 'jina', 'firecrawl')
+      WHERE organization_id = ${organizationId}
+        AND provider IN ('crawl4ai', 'jina', 'firecrawl', 'gemini', 'openai', 'anthropic', 'resend', 'whatsapp')
     `;
     for (const r of rows) {
       const meta = r.metadata_json || {};
@@ -109,7 +115,7 @@ async function getUserByokProviderSummary(organizationId) {
       if (r.provider === "crawl4ai") {
         empty.crawl4ai = {
           configured: Boolean(String(meta.base_url || "").trim()),
-          base_url: String(meta.base_url || "").trim(),
+          base_url: String(meta.base_url || "https://api.crawl4ai.com").trim(),
           key_masked: hasSecret ? maskSecret("configured_key") : "",
         };
       } else if (r.provider === "jina") {
@@ -121,7 +127,29 @@ async function getUserByokProviderSummary(organizationId) {
       } else if (r.provider === "firecrawl") {
         empty.firecrawl = {
           configured: hasSecret,
-          base_url: String(meta.base_url || "https://api.firecrawl.dev/v1"),
+          base_url: String(meta.base_url || "https://api.firecrawl.dev/v2"),
+          key_masked: hasSecret ? "•••••••• (Saved)" : "",
+        };
+      } else if (r.provider === "gemini") {
+        empty.gemini = { configured: hasSecret, key_masked: hasSecret ? "•••••••• (Saved)" : "" };
+      } else if (r.provider === "openai") {
+        empty.openai = {
+          configured: hasSecret,
+          base_url: String(meta.base_url || "https://api.openai.com/v1"),
+          key_masked: hasSecret ? "•••••••• (Saved)" : "",
+        };
+      } else if (r.provider === "anthropic") {
+        empty.anthropic = { configured: hasSecret, key_masked: hasSecret ? "•••••••• (Saved)" : "" };
+      } else if (r.provider === "resend") {
+        empty.resend = {
+          configured: hasSecret,
+          from_email: String(meta.from_email || ""),
+          key_masked: hasSecret ? "•••••••• (Saved)" : "",
+        };
+      } else if (r.provider === "whatsapp") {
+        empty.whatsapp = {
+          configured: hasSecret,
+          phone_id: String(meta.phone_id || ""),
           key_masked: hasSecret ? "•••••••• (Saved)" : "",
         };
       }
@@ -7192,25 +7220,49 @@ export async function PUT(request) {
     const updates = [
       {
         provider: "crawl4ai",
-        base_url: typeof body.crawl4ai_base_url === "string" ? body.crawl4ai_base_url.trim() : undefined,
+        meta: typeof body.crawl4ai_base_url === "string" && body.crawl4ai_base_url.trim() ? { base_url: body.crawl4ai_base_url.trim() } : {},
         api_key: typeof body.crawl4ai_api_key === "string" ? body.crawl4ai_api_key.trim() : undefined,
       },
       {
         provider: "jina",
-        base_url: "https://r.jina.ai",
+        meta: { base_url: "https://r.jina.ai" },
         api_key: typeof body.jina_api_key === "string" ? body.jina_api_key.trim() : undefined,
       },
       {
         provider: "firecrawl",
-        base_url: "https://api.firecrawl.dev/v1",
+        meta: { base_url: "https://api.firecrawl.dev/v2" },
         api_key: typeof body.firecrawl_api_key === "string" ? body.firecrawl_api_key.trim() : undefined,
+      },
+      {
+        provider: "gemini",
+        meta: {},
+        api_key: typeof body.gemini_api_key === "string" ? body.gemini_api_key.trim() : undefined,
+      },
+      {
+        provider: "openai",
+        meta: typeof body.openai_base_url === "string" && body.openai_base_url.trim() ? { base_url: body.openai_base_url.trim() } : {},
+        api_key: typeof body.openai_api_key === "string" ? body.openai_api_key.trim() : undefined,
+      },
+      {
+        provider: "anthropic",
+        meta: {},
+        api_key: typeof body.anthropic_api_key === "string" ? body.anthropic_api_key.trim() : undefined,
+      },
+      {
+        provider: "resend",
+        meta: typeof body.resend_from_email === "string" && body.resend_from_email.trim() ? { from_email: body.resend_from_email.trim() } : {},
+        api_key: typeof body.resend_api_key === "string" ? body.resend_api_key.trim() : undefined,
+      },
+      {
+        provider: "whatsapp",
+        meta: typeof body.whatsapp_phone_id === "string" && body.whatsapp_phone_id.trim() ? { phone_id: body.whatsapp_phone_id.trim() } : {},
+        api_key: typeof body.whatsapp_token === "string" ? body.whatsapp_token.trim() : undefined,
       },
     ];
     for (const u of updates) {
-      const hasUrlUpdate = u.base_url !== undefined && u.base_url !== "";
+      const hasMetaUpdate = Object.keys(u.meta).length > 0 && !(u.provider === "jina" || u.provider === "firecrawl");
       const hasKeyUpdate = u.api_key !== undefined && u.api_key !== "" && !u.api_key.includes("•");
-      if (!hasUrlUpdate && !hasKeyUpdate) continue;
-      if (u.provider === "crawl4ai" && !hasUrlUpdate && !hasKeyUpdate) continue;
+      if (!hasMetaUpdate && !hasKeyUpdate) continue;
       const existing = await sql`
         SELECT encrypted_secret, metadata_json
         FROM integration_credentials
@@ -7218,7 +7270,7 @@ export async function PUT(request) {
         LIMIT 1
       `;
       const prevMeta = existing?.[0]?.metadata_json || {};
-      const nextMeta = { ...prevMeta, ...(hasUrlUpdate ? { base_url: u.base_url } : {}) };
+      const nextMeta = { ...prevMeta, ...u.meta };
       const nextEnc = hasKeyUpdate ? encryptSecret(u.api_key) : existing?.[0]?.encrypted_secret || "";
       await sql`
         INSERT INTO integration_credentials (organization_id, provider, encrypted_secret, metadata_json, status, updated_at)
@@ -7233,6 +7285,23 @@ export async function PUT(request) {
     const trial = await getOrgTrialStatus(organizationId);
     const user_providers = await getUserByokProviderSummary(organizationId);
     return json({ ok: true, ...trial, neon_linked: true, user_providers });
+  }
+
+  if (path === "/api/usage/limits") {
+    if (!actingUser) return json({ detail: "Please sign in first.", code: "AUTH_REQUIRED" }, 401);
+    if (!isOwner) {
+      return json({ detail: "Only the workspace owner can edit daily task allowances.", code: "OWNER_ACCESS_REQUIRED" }, 403);
+    }
+    const body = await request.json().catch(() => ({}));
+    const cur = await loadCloudOwnerControls(authEnv);
+    const nextLimits = sanitizeTaskLimits(body?.limits || body || cur.limits);
+    await cloudWriteAdminDoc(authEnv, "reach-auth/admin/control-config.json", {
+      limits: nextLimits,
+      global_ai: cur.global_ai,
+      global_outreach: cur.global_outreach,
+      updated_at: nowIso(),
+    });
+    return json({ ok: true, limits: nextLimits });
   }
 
   if (path === "/api/workspace/state") {

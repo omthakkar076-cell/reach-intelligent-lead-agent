@@ -49,12 +49,25 @@ export function SettingsPage({
       crawl4ai: { configured: boolean; base_url: string; key_masked: string };
       jina: { configured: boolean; base_url: string; key_masked: string };
       firecrawl: { configured: boolean; base_url: string; key_masked: string };
+      gemini?: { configured: boolean; key_masked: string };
+      openai?: { configured: boolean; base_url: string; key_masked: string };
+      anthropic?: { configured: boolean; key_masked: string };
+      resend?: { configured: boolean; from_email: string; key_masked: string };
+      whatsapp?: { configured: boolean; phone_id: string; key_masked: string };
     };
   } | null>(null);
   const [rgCrawlUrl, setRgCrawlUrl] = useState("");
   const [rgCrawlKey, setRgCrawlKey] = useState("");
   const [rgJinaKey, setRgJinaKey] = useState("");
   const [rgFirecrawlKey, setRgFirecrawlKey] = useState("");
+  const [rgGeminiKey, setRgGeminiKey] = useState("");
+  const [rgOpenaiKey, setRgOpenaiKey] = useState("");
+  const [rgAnthropicKey, setRgAnthropicKey] = useState("");
+  const [rgResendKey, setRgResendKey] = useState("");
+  const [rgResendFrom, setRgResendFrom] = useState("");
+  const [rgWaToken, setRgWaToken] = useState("");
+  const [rgWaPhoneId, setRgWaPhoneId] = useState("");
+  const [editingLimits, setEditingLimits] = useState(false);
   const [rgSaving, setRgSaving] = useState(false);
   const [rgNotice, setRgNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -107,12 +120,24 @@ export function SettingsPage({
         crawl4ai_api_key: rgCrawlKey.trim() || undefined,
         jina_api_key: rgJinaKey.trim() || undefined,
         firecrawl_api_key: rgFirecrawlKey.trim() || undefined,
+        gemini_api_key: rgGeminiKey.trim() || undefined,
+        openai_api_key: rgOpenaiKey.trim() || undefined,
+        anthropic_api_key: rgAnthropicKey.trim() || undefined,
+        resend_api_key: rgResendKey.trim() || undefined,
+        resend_from_email: rgResendFrom.trim() || undefined,
+        whatsapp_token: rgWaToken.trim() || undefined,
+        whatsapp_phone_id: rgWaPhoneId.trim() || undefined,
       });
       setRgStatus({ ...updated, neon_linked: true });
       setRgCrawlKey("");
       setRgJinaKey("");
       setRgFirecrawlKey("");
-      setRgNotice({ ok: true, text: "Your research API keys are encrypted and saved securely." });
+      setRgGeminiKey("");
+      setRgOpenaiKey("");
+      setRgAnthropicKey("");
+      setRgResendKey("");
+      setRgWaToken("");
+      setRgNotice({ ok: true, text: "All platform API keys are encrypted at rest and saved securely to your workspace." });
     } catch (err: any) {
       setRgNotice({ ok: false, text: err?.message || "Failed to save API keys." });
     } finally {
@@ -952,31 +977,111 @@ export function SettingsPage({
       ) : (
         myUsage && (
           <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-5 text-xs space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 font-semibold text-zinc-900 dark:text-zinc-100 text-sm">
                 <Gauge className="h-4 w-4 text-indigo-400" />
                 Daily Task Allowances ({myUsage.date})
               </div>
-              <span className="rounded-full bg-indigo-500/10 border border-indigo-500/30 px-2.5 py-0.5 text-[10px] text-indigo-300">
-                Member Workspace
-              </span>
+              <div className="flex items-center gap-2">
+                {currentUser?.is_owner && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLimits({
+                        lead_scrape_per_day: myUsage.limits.lead_scrape_per_day,
+                        max_leads_per_scrape: myUsage.limits.max_leads_per_scrape || 50,
+                        research_per_day: myUsage.limits.research_per_day,
+                        social_ai_per_day: myUsage.limits.social_ai_per_day,
+                        outreach_per_day: myUsage.limits.outreach_per_day,
+                        ai_calls_per_day: myUsage.limits.ai_calls_per_day,
+                      });
+                      setEditingLimits((v) => !v);
+                      setLimitsNotice(null);
+                    }}
+                    className="rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-2.5 py-1 text-[11px] font-medium text-indigo-300 hover:bg-indigo-500/20"
+                  >
+                    {editingLimits ? "Close Editor" : "Edit Allowances"}
+                  </button>
+                )}
+                <span className="rounded-full bg-indigo-500/10 border border-indigo-500/30 px-2.5 py-0.5 text-[10px] text-indigo-300">
+                  {currentUser?.is_owner ? "Owner Workspace" : "Member Workspace"}
+                </span>
+              </div>
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
-              {[
-                { label: "Lead Scraper", used: myUsage.used.lead_scrape, max: myUsage.limits.lead_scrape_per_day },
-                { label: "Competitor Research", used: myUsage.used.research, max: myUsage.limits.research_per_day },
-                { label: "Social AI Tasks", used: myUsage.used.social_ai, max: myUsage.limits.social_ai_per_day },
-                { label: "Outreach Sends", used: myUsage.used.outreach, max: myUsage.limits.outreach_per_day },
-                { label: "AI Chat & Pitch", used: myUsage.used.ai_calls, max: myUsage.limits.ai_calls_per_day },
-              ].map((row) => (
-                <div key={row.label} className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/60 p-3">
-                  <div className="text-[11px] text-zinc-500">{row.label}</div>
-                  <div className="mt-1 font-mono text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                    {row.used} / {row.max}
-                  </div>
+            {editingLimits && currentUser?.is_owner ? (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setLimitsSaving(true);
+                  setLimitsNotice(null);
+                  try {
+                    const r = await api.saveDailyTaskLimits(limits);
+                    setMyUsage((prev) => (prev ? { ...prev, limits: r.limits } : prev));
+                    setLimitsNotice("Daily task allowances updated.");
+                    setEditingLimits(false);
+                  } catch (err: any) {
+                    setLimitsNotice(err?.message || "Failed to update allowances.");
+                  } finally {
+                    setLimitsSaving(false);
+                  }
+                }}
+                className="space-y-3"
+              >
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+                  {[
+                    { key: "lead_scrape_per_day", label: "Lead Scraper / day" },
+                    { key: "max_leads_per_scrape", label: "Max Leads / run" },
+                    { key: "research_per_day", label: "Research / day" },
+                    { key: "social_ai_per_day", label: "Social AI / day" },
+                    { key: "outreach_per_day", label: "Outreach / day" },
+                    { key: "ai_calls_per_day", label: "AI Chat / day" },
+                  ].map((f) => (
+                    <div key={f.key}>
+                      <label className="mb-1 block text-[10px] text-zinc-400">{f.label}</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={10000}
+                        value={(limits as any)[f.key]}
+                        onChange={(e) => setLimits((prev) => ({ ...prev, [f.key]: Math.max(1, Number(e.target.value) || 1) }))}
+                        className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-white"
+                      />
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-emerald-400">{limitsNotice}</span>
+                  <button
+                    type="submit"
+                    disabled={limitsSaving}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 px-3.5 py-1.5 text-[11px] font-semibold text-white disabled:opacity-50"
+                  >
+                    {limitsSaving ? <Loader2 className="h-3 w-3 animate-spin" /> : <Save className="h-3 w-3" />}
+                    Save Allowances
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                {[
+                  { label: "Lead Scraper", used: myUsage.used.lead_scrape, max: myUsage.limits.lead_scrape_per_day },
+                  { label: "Competitor Research", used: myUsage.used.research, max: myUsage.limits.research_per_day },
+                  { label: "Social AI Tasks", used: myUsage.used.social_ai, max: myUsage.limits.social_ai_per_day },
+                  { label: "Outreach Sends", used: myUsage.used.outreach, max: myUsage.limits.outreach_per_day },
+                  { label: "AI Chat & Pitch", used: myUsage.used.ai_calls, max: myUsage.limits.ai_calls_per_day },
+                ].map((row) => (
+                  <div key={row.label} className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/60 p-3">
+                    <div className="text-[11px] text-zinc-500">{row.label}</div>
+                    <div className="mt-1 font-mono text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                      {row.used} / {row.max}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+            {!editingLimits && limitsNotice && (
+              <div className="text-[11px] text-emerald-400">{limitsNotice}</div>
+            )}
           </div>
         )
       )}
@@ -1079,6 +1184,106 @@ export function SettingsPage({
                   />
                 </div>
               </div>
+
+              <div className="pt-2 border-t border-zinc-800 space-y-2">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-indigo-300">
+                  AI Reasoning &amp; Content Models (Lead Scraper, Social AI, SEO AI, Performance AI)
+                </div>
+                <div className="grid gap-3 md:grid-cols-3">
+                  <div>
+                    <label className="mb-1 block text-zinc-400">
+                      Gemini API Key {rgStatus.user_providers.gemini?.configured ? `(${rgStatus.user_providers.gemini.key_masked})` : ""}
+                    </label>
+                    <input
+                      type="password"
+                      value={rgGeminiKey}
+                      onChange={(e) => setRgGeminiKey(e.target.value)}
+                      placeholder="AIza..."
+                      className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-zinc-400">
+                      OpenAI / Compatible Key {rgStatus.user_providers.openai?.configured ? `(${rgStatus.user_providers.openai.key_masked})` : ""}
+                    </label>
+                    <input
+                      type="password"
+                      value={rgOpenaiKey}
+                      onChange={(e) => setRgOpenaiKey(e.target.value)}
+                      placeholder="sk-..."
+                      className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-zinc-400">
+                      Anthropic Claude Key {rgStatus.user_providers.anthropic?.configured ? `(${rgStatus.user_providers.anthropic.key_masked})` : ""}
+                    </label>
+                    <input
+                      type="password"
+                      value={rgAnthropicKey}
+                      onChange={(e) => setRgAnthropicKey(e.target.value)}
+                      placeholder="sk-ant-..."
+                      className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-zinc-800 space-y-2">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
+                  Email &amp; WhatsApp Outreach Keys
+                </div>
+                <div className="grid gap-3 md:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-zinc-400">
+                      Resend Email API Key {rgStatus.user_providers.resend?.configured ? `(${rgStatus.user_providers.resend.key_masked})` : ""}
+                    </label>
+                    <input
+                      type="password"
+                      value={rgResendKey}
+                      onChange={(e) => setRgResendKey(e.target.value)}
+                      placeholder="re_..."
+                      className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-zinc-400">
+                      Verified From Email {rgStatus.user_providers.resend?.from_email ? `(${rgStatus.user_providers.resend.from_email})` : ""}
+                    </label>
+                    <input
+                      type="email"
+                      value={rgResendFrom}
+                      onChange={(e) => setRgResendFrom(e.target.value)}
+                      placeholder="hello@yourbrand.com"
+                      className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-zinc-400">
+                      WhatsApp Cloud Access Token {rgStatus.user_providers.whatsapp?.configured ? `(${rgStatus.user_providers.whatsapp.key_masked})` : ""}
+                    </label>
+                    <input
+                      type="password"
+                      value={rgWaToken}
+                      onChange={(e) => setRgWaToken(e.target.value)}
+                      placeholder="EAA..."
+                      className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-zinc-400">
+                      WhatsApp Phone Number ID {rgStatus.user_providers.whatsapp?.phone_id ? `(${rgStatus.user_providers.whatsapp.phone_id})` : ""}
+                    </label>
+                    <input
+                      type="text"
+                      value={rgWaPhoneId}
+                      onChange={(e) => setRgWaPhoneId(e.target.value)}
+                      placeholder="123456789012345"
+                      className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2 font-mono"
+                    />
+                  </div>
+                </div>
+              </div>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="text-[11px]">
                   {rgNotice && (
@@ -1091,7 +1296,7 @@ export function SettingsPage({
                   className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
                 >
                   {rgSaving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
-                  Save My Research API Keys
+                  Save All My Platform API Keys
                 </button>
               </div>
             </form>
