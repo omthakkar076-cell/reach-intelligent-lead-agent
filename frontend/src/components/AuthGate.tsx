@@ -61,6 +61,31 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
   } | null>(null);
   const [loginOtpCode, setLoginOtpCode] = useState("");
   const [loginOtpTimer, setLoginOtpTimer] = useState(0);
+  const [googleOtpMode, setGoogleOtpMode] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const gCid = params.get("google_otp_cid");
+    const gEmail = params.get("google_email") || "";
+    const gErr = params.get("google_auth_error");
+    if (gCid) {
+      setMode("login");
+      setGoogleOtpMode(true);
+      setLoginOtpChallenge({
+        challenge_id: gCid,
+        email: gEmail,
+        message: `Google account verified. Enter the 6-digit OTP sent to ${gEmail} to continue.`,
+      });
+      setLoginOtpCode("");
+      setLoginOtpTimer(600);
+      window.history.replaceState({}, "", window.location.pathname);
+    } else if (gErr) {
+      setMode("login");
+      setLoginError(gErr);
+      window.history.replaceState({}, "", window.location.pathname);
+    }
+  }, []);
 
   // Sign Up state
   const [name, setName] = useState("");
@@ -169,12 +194,19 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
     setLoginLoading(true);
     try {
       const recaptcha_token = await getRecaptchaToken("verify_otp");
-      const res = await api.verifyLoginOtp({
-        challenge_id: loginOtpChallenge.challenge_id,
-        email_otp: loginOtpCode.trim(),
-        recaptcha_token,
-      });
+      const res = googleOtpMode
+        ? await api.verifyGoogleOtp({
+            challenge_id: loginOtpChallenge.challenge_id,
+            email_otp: loginOtpCode.trim(),
+            recaptcha_token,
+          })
+        : await api.verifyLoginOtp({
+            challenge_id: loginOtpChallenge.challenge_id,
+            email_otp: loginOtpCode.trim(),
+            recaptcha_token,
+          });
       setLoginOtpChallenge(null);
+      setGoogleOtpMode(false);
       onAuthenticated(res.user);
       setRecaptchaBadgeVisible(false);
     } catch (err) {
@@ -613,6 +645,24 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
                     )}
                   </button>
 
+                  <div className="relative py-1">
+                    <div className="absolute inset-0 flex items-center"><div className="w-full border-t border-zinc-800" /></div>
+                    <div className="relative flex justify-center text-[11px] uppercase tracking-wider"><span className="bg-zinc-900 px-2.5 text-zinc-500">or</span></div>
+                  </div>
+
+                  <a
+                    href="/api/auth/google/start"
+                    className="w-full py-2.5 px-4 rounded-xl border border-zinc-700 bg-zinc-950 hover:bg-zinc-800/80 text-white font-medium text-sm transition flex items-center justify-center gap-2.5"
+                  >
+                    <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
+                      <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/>
+                      <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"/>
+                      <path fill="#FBBC05" d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"/>
+                      <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/>
+                    </svg>
+                    Continue with Google
+                  </a>
+
                   <p className="text-center text-xs text-zinc-400 pt-1">
                     Don&apos;t have a client profile yet?{" "}
                     <button
@@ -789,6 +839,24 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
                       </>
                     )}
                   </button>
+
+                  <div className="relative py-1">
+                    <div className="absolute inset-0 flex items-center"><div className="w-full border-t border-zinc-800" /></div>
+                    <div className="relative flex justify-center text-[11px] uppercase tracking-wider"><span className="bg-zinc-900 px-2.5 text-zinc-500">or</span></div>
+                  </div>
+
+                  <a
+                    href="/api/auth/google/start"
+                    className="w-full py-2.5 px-4 rounded-xl border border-zinc-700 bg-zinc-950 hover:bg-zinc-800/80 text-white font-medium text-sm transition flex items-center justify-center gap-2.5"
+                  >
+                    <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
+                      <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/>
+                      <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"/>
+                      <path fill="#FBBC05" d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"/>
+                      <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/>
+                    </svg>
+                    Sign Up with Google
+                  </a>
                 </form>
               ) : mode === "forgot" ? (
                 !forgotChallenge ? (
