@@ -3235,6 +3235,147 @@ export async function GET(request) {
     return json({ clients, count: clients.length });
   }
 
+  if (path === "/api/auth/google/start") {
+    const gClientId = String(process.env.GOOGLE_CLIENT_ID || "").trim();
+    const gClientSecret = String(process.env.GOOGLE_CLIENT_SECRET || "").trim();
+    const isLocalHost = /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(url.host);
+    const baseOrigin = isLocalHost ? url.origin : PRODUCTION_BASE_URL;
+    if (!gClientId || !gClientSecret) {
+      return Response.redirect(`${baseOrigin}/?google_auth_error=${encodeURIComponent("Google Sign-In is not configured yet (add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in Vercel).")}`, 302);
+    }
+    const redirectUri = `${baseOrigin}/api/auth/google/callback`;
+    const state = b64UrlEncode(crypto.randomBytes(24));
+    const stateToken = signClientSessionToken(authEnv.authSecret, { state, exp: Math.floor(Date.now() / 1000) + 600 });
+    const stateCookie = serializeCookie("reach_g_auth_state", stateToken, {
+      maxAge: 600,
+      path: "/api/auth/google",
+      httpOnly: true,
+      secure: !isLocalHost,
+      sameSite: "Lax",
+    });
+    const gUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+    gUrl.searchParams.set("client_id", gClientId);
+    gUrl.searchParams.set("redirect_uri", redirectUri);
+    gUrl.searchParams.set("response_type", "code");
+    gUrl.searchParams.set("scope", "openid email profile");
+    gUrl.searchParams.set("prompt", "select_account");
+    gUrl.searchParams.set("state", state);
+    return new Response(null, {
+      status: 302,
+      headers: { Location: gUrl.toString(), "Set-Cookie": stateCookie, "Cache-Control": "no-store" },
+    });
+  }
+
+  if (path === "/api/auth/google/callback") {
+    const isLocalHost = /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(url.host);
+    const baseOrigin = isLocalHost ? url.origin : PRODUCTION_BASE_URL;
+    const clearStateCookie = serializeCookie("reach_g_auth_state", "", {
+      maxAge: 0,
+      path: "/api/auth/google",
+      httpOnly: true,
+      secure: !isLocalHost,
+      sameSite: "Lax",
+    });
+    const failRedirect = (msg) =>
+      new Response(null, {
+        status: 302,
+        headers: {
+          Location: `${baseOrigin}/?google_auth_error=${encodeURIComponent(msg)}`,
+          "Set-Cookie": clearStateCookie,
+          "Cache-Control": "no-store",
+        },
+      });
+
+    const gErr = url.searchParams.get("error");
+    if (gErr) return failRedirect("Google sign-in was cancelled.");
+    const code = String(url.searchParams.get("code") || "").trim();
+    const state = String(url.searchParams.get("state") || "").trim();
+    const rawStateTok = String(cookies.reach_g_auth_state || "").trim();
+    if (!code || !state || !rawStateTok || !rawStateTok.includes(".")) {
+      return failRedirect("Invalid or expired Google OAuth session.");
+    }
+    try {
+      const [pB64, sB64] = rawStateTok.split(".", 2);
+      const expectedSig = b64UrlEncode(crypto.createHmac("sha256", authEnv.authSecret).update(pB64).digest());
+      if (!timingSafeStrEq(sB64, expectedSig)) return failRedirect("Google OAuth state verification failed.");
+      const payload = JSON.parse(b64UrlDecode(pB64).toString("utf8"));
+      if (Number(payload?.exp || 0) < Math.floor(Date.now() / 1000) || !timingSafeStrEq(String(payload?.state || ""), state)) {
+        return failRedirect("Google OAuth state expired. Please try again.");
+      }
+    } catch {
+      return failRedirect("Google OAuth state verification failed.");
+    }
+
+    const gClientId = String(process.env.GOOGLE_CLIENT_ID || "").trim();
+    const gClientSecret = String(process.env.GOOGLE_CLIENT_SECRET || "").trim();
+    if (!gClientId || !gClientSecret) return failRedirect("Google OAuth is not configured on the server.");
+    const redirectUri = `${baseOrigin}/api/auth/google/callback`;
+
+    try {
+      const tokenResp = await fetch("https://oauth2.googleapis.com/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          code,
+          client_id: gClientId,
+          client_secret: gClientSecret,
+          redirect_uri: redirectUri,
+          grant_type: "authorization_code",
+        }).toString(),
+        signal: AbortSignal.timeout(12_000),
+      });
+      const tokenData = await tokenResp.json().catch(() => ({}));
+      if (!tokenResp.ok || !tokenData.access_token) {
+        return failRedirect("Google authorization failed. Please try again.");
+      }
+      const profileResp = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
+        headers: { Authorization: `Bearer ${tokenData.access_token}` },
+        signal: AbortSignal.timeout(10_000),
+      });
+      const profile = await profileResp.json().catch(() => ({}));
+      const email = String(profile?.email || "").trim().toLowerCase();
+      if (!profileResp.ok || !email || !profile?.email_verified) {
+        return failRedirect("Google account email could not be verified.");
+      }
+      const name = String(profile?.name || email.split("@")[0] || "User").trim().slice(0, 100);
+      if (!authEnv.emailOtpConfigured) {
+        return failRedirect("Email OTP delivery is temporarily unavailable.");
+      }
+      const challengeId = `ggl_${crypto.randomBytes(7).toString("hex")}`;
+      const otpCode = String(crypto.randomInt(100000, 1000000));
+      await sendTransactionalEmail({
+        to: email,
+        subject: "IdeawonderAI Verification code",
+        text: `Hi ${name},\n\nYour IdeawonderAI Google sign-in verification code is: ${otpCode}\n\nThis code expires in 10 minutes. If you did not request this, ignore this email.`,
+        dedupeKey: `google_otp:${email}:${otpCode}`,
+        webhookPayload: { event: "google_login_otp", to_email: email, name, otp_code: otpCode, expires_minutes: 10 },
+      });
+      await cloudSaveOtpChallenge(authEnv, {
+        id: challengeId,
+        type: "google_otp",
+        email,
+        name,
+        google_sub: String(profile?.sub || ""),
+        email_otp_hash: hashOtpCode(authEnv.authSecret, challengeId, "email", otpCode),
+        attempts: 0,
+        expires_at: Math.floor(Date.now() / 1000) + CLIENT_OTP_TTL_S,
+        consumed: false,
+        created_at: nowIso(),
+      });
+      return new Response(null, {
+        status: 302,
+        headers: {
+          Location: `${baseOrigin}/?google_otp_cid=${encodeURIComponent(challengeId)}&google_email=${encodeURIComponent(email)}`,
+          "Set-Cookie": clearStateCookie,
+          "Cache-Control": "no-store",
+        },
+      });
+    } catch (e) {
+      await logCloudSystemError(authEnv, "auth_google_oauth", "GOOGLE_OAUTH_FAILED", String(e?.message || e), "");
+      return failRedirect("Unable to complete Google sign-in right now. Please try again.");
+    }
+  }
+
   if (path === "/api/auth/instagram/status") {
     return json(buildPublicInstagramOAuthStatus(metaCfg, igSession));
   }
@@ -4078,6 +4219,85 @@ export async function POST(request) {
 
     const updatedUser = await cloudUpdateUserLogin(authEnv, existing, nowIso());
     const pubUser = sanitizeClientUser(updatedUser);
+    const tok = signClientSessionToken(authEnv.authSecret, pubUser);
+    const sessCookie = serializeCookie(CLIENT_SESSION_COOKIE, tok, {
+      maxAge: CLIENT_SESSION_TTL_S,
+      path: "/api",
+      httpOnly: true,
+      secure: metaCfg.isHttps,
+      sameSite: "Lax",
+    });
+    return new Response(JSON.stringify({ authenticated: true, user: pubUser }), {
+      status: 200,
+      headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Set-Cookie": sessCookie },
+    });
+  }
+
+  if (path === "/api/auth/google/verify-otp") {
+    const clientIp = String(request.headers.get("x-forwarded-for") || "unknown").split(",")[0].trim();
+    const captcha = await verifyRecaptchaV3({
+      token: body.recaptcha_token,
+      expectedAction: "verify_otp",
+      portal: "user",
+      remoteIp: clientIp,
+    });
+    if (!captcha.ok) {
+      logSecurityEvent({ eventType: "google_otp_captcha_failed", severity: "warning", emailOrIp: clientIp, detail: captcha.code });
+      return json({ detail: captcha.detail, code: captcha.code }, captcha.status || 403);
+    }
+    const cid = String(body.challenge_id || "").trim();
+    const eCode = String(body.email_otp || "").replace(/\s+/g, "");
+    if (!cid || eCode.length !== 6) {
+      return json({ detail: "Please enter the 6-digit verification OTP.", code: "INVALID_OTP_FORMAT" }, 400);
+    }
+    if (!authEnv.storageConfigured) return json({ detail: "Cloud DB not configured.", code: "CLOUD_DB_NOT_CONFIGURED" }, 503);
+
+    const ch = await cloudGetOtpChallenge(authEnv, cid);
+    if (!ch || ch.type !== "google_otp") return json({ detail: "Google verification session not found. Please continue with Google again.", code: "CHALLENGE_NOT_FOUND" }, 404);
+    if (ch.consumed) return json({ detail: "This verification OTP has already been used.", code: "OTP_ALREADY_USED" }, 400);
+    if (Number(ch.expires_at || 0) < Math.floor(Date.now() / 1000)) return json({ detail: "OTP expired (10 minute limit). Please sign in with Google again.", code: "OTP_EXPIRED" }, 400);
+    if (Number(ch.attempts || 0) >= MAX_CLIENT_OTP_ATTEMPTS) return json({ detail: "Too many failed attempts. Please sign in with Google again.", code: "OTP_LOCKED" }, 429);
+
+    const otpOk = timingSafeStrEq(hashOtpCode(authEnv.authSecret, cid, "email", eCode), ch.email_otp_hash);
+    if (!otpOk) {
+      await cloudSaveOtpChallenge(authEnv, { ...ch, attempts: Number(ch.attempts || 0) + 1 }).catch(() => {});
+      return json({ detail: "Verification OTP is incorrect.", code: "INVALID_EMAIL_OTP" }, 400);
+    }
+
+    const email = String(ch.email || "").trim().toLowerCase();
+    let user = await cloudGetUserByEmail(authEnv, email);
+    const now = nowIso();
+    if (!user) {
+      const access = resolveCloudAccessProfile(email);
+      const randomPw = crypto.randomBytes(24).toString("base64url");
+      user = await cloudCreateUserPermanent(authEnv, {
+        id: `usr_${crypto.randomBytes(6).toString("hex")}`,
+        name: ch.name || email.split("@")[0] || "User",
+        company_name: String(body.company_name || `${ch.name || "Brand"} Workspace`).trim(),
+        mobile: "",
+        email,
+        password_hash: hashClientPassword(randomPw),
+        auth_provider: "google",
+        google_sub: ch.google_sub || "",
+        role: access.role,
+        access_level: access.access_level,
+        permissions_json: JSON.stringify(access.permissions),
+        email_verified: true,
+        mobile_verified: false,
+        is_active: true,
+        created_at: now,
+        updated_at: now,
+        last_login_at: now,
+      });
+    } else {
+      if (user.is_active === false && !getCloudOwnerEmails().has(email)) {
+        return json({ detail: "This client account has been paused by the account owner.", code: "ACCOUNT_SUSPENDED" }, 403);
+      }
+      user = await cloudUpdateUserLogin(authEnv, user, now);
+    }
+
+    await cloudSaveOtpChallenge(authEnv, { ...ch, consumed: true }).catch(() => {});
+    const pubUser = sanitizeClientUser(user);
     const tok = signClientSessionToken(authEnv.authSecret, pubUser);
     const sessCookie = serializeCookie(CLIENT_SESSION_COOKIE, tok, {
       maxAge: CLIENT_SESSION_TTL_S,

@@ -1557,6 +1557,12 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  verifyGoogleOtp: (payload: { challenge_id: string; email_otp: string; recaptcha_token?: string }) =>
+    request<ClientAuthSuccessResponse>("/api/auth/google/verify-otp", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
   requestSignupOtps: (payload: {
     name: string;
     company_name: string;
