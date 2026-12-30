@@ -3236,8 +3236,8 @@ export async function GET(request) {
   }
 
   if (path === "/api/auth/google/start") {
-    const gClientId = String(process.env.GOOGLE_CLIENT_ID || "").trim();
-    const gClientSecret = String(process.env.GOOGLE_CLIENT_SECRET || "").trim();
+    const gClientId = String(process.env.GOOGLE_CLIENT_ID || process.env.Client_ID || "").trim();
+    const gClientSecret = String(process.env.GOOGLE_CLIENT_SECRET || process.env.Client_Secret || "").trim();
     const isLocalHost = /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(url.host);
     const baseOrigin = isLocalHost ? url.origin : PRODUCTION_BASE_URL;
     if (!gClientId || !gClientSecret) {
@@ -3306,8 +3306,8 @@ export async function GET(request) {
       return failRedirect("Google OAuth state verification failed.");
     }
 
-    const gClientId = String(process.env.GOOGLE_CLIENT_ID || "").trim();
-    const gClientSecret = String(process.env.GOOGLE_CLIENT_SECRET || "").trim();
+    const gClientId = String(process.env.GOOGLE_CLIENT_ID || process.env.Client_ID || "").trim();
+    const gClientSecret = String(process.env.GOOGLE_CLIENT_SECRET || process.env.Client_Secret || "").trim();
     if (!gClientId || !gClientSecret) return failRedirect("Google OAuth is not configured on the server.");
     const redirectUri = `${baseOrigin}/api/auth/google/callback`;
 
