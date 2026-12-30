@@ -75,6 +75,14 @@ export function PerformanceAiPage() {
   const [policyTestResult, setPolicyTestResult] = useState<any>(null);
   const [policyBusy, setPolicyBusy] = useState(false);
 
+  // Connect Paid Media Account (Read-Only) modal/drawer state
+  const [connectingPlatform, setConnectingPlatform] = useState<any>(null);
+  const [acctId, setAcctId] = useState("");
+  const [acctLabel, setAcctLabel] = useState("");
+  const [acctCreds, setAcctCreds] = useState<Record<string, string>>({});
+  const [acctSaving, setAcctSaving] = useState(false);
+  const [acctMsg, setAcctMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
   const loadOverview = async () => {
     setLoading(true);
     setError(null);
@@ -192,6 +200,36 @@ export function PerformanceAiPage() {
       setImpMsg({ ok: false, text: err?.message || "CSV import failed." });
     } finally {
       setImpBusy(false);
+    }
+  };
+
+  const handleSaveAdAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!connectingPlatform) return;
+    if (!selectedClientId) {
+      setAcctMsg({ ok: false, text: "Create or select a client brand first." });
+      return;
+    }
+    setAcctSaving(true);
+    setAcctMsg(null);
+    try {
+      await api.connectPerformanceAccount({
+        client_id: selectedClientId,
+        platform: connectingPlatform.id,
+        platform_account_id: acctId.trim(),
+        account_label: acctLabel.trim() || connectingPlatform.name,
+        credentials: acctCreds,
+      });
+      setAcctMsg({ ok: true, text: `${connectingPlatform.name} read-only account saved securely (credentials encrypted at rest).` });
+      setConnectingPlatform(null);
+      setAcctId("");
+      setAcctLabel("");
+      setAcctCreds({});
+      await loadOverview();
+    } catch (err: any) {
+      setAcctMsg({ ok: false, text: err?.message || "Failed to save ad account." });
+    } finally {
+      setAcctSaving(false);
     }
   };
 
@@ -519,31 +557,132 @@ export function PerformanceAiPage() {
       {/* TAB 3: AD PLATFORMS & CSV IMPORT */}
       {tab === "platforms" && (
         <div className="space-y-5">
+          {acctMsg && (
+            <div className={`rounded-xl border px-4 py-3 text-xs ${acctMsg.ok ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300" : "border-rose-500/40 bg-rose-500/10 text-rose-300"}`}>
+              {acctMsg.text}
+            </div>
+          )}
+
           <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
             {(overview?.platforms || []).map((p: any) => {
               const linked = (overview?.accounts || []).find((a: any) => a.platform === p.id && a.client_id === selectedClientId);
               return (
-                <div key={p.id} className="rounded-2xl border border-white/[0.07] bg-zinc-900/60 p-4 space-y-2.5 text-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm font-semibold text-white">{p.name}</span>
-                    <span className={`rounded-full border px-2.5 py-0.5 text-[10px] ${
-                      linked?.connection_status === "connected"
-                        ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
-                        : "border-amber-500/35 bg-amber-500/10 text-amber-300"
-                    }`}>
-                      {linked?.connection_status || "not_configured"} · read_only
-                    </span>
+                <div key={p.id} className="rounded-2xl border border-white/[0.07] bg-zinc-900/60 p-4 flex flex-col justify-between gap-3 text-xs hover:border-indigo-500/40 transition">
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-semibold text-white">{p.name}</span>
+                      <span className={`rounded-full border px-2.5 py-0.5 text-[10px] shrink-0 ${
+                        linked?.connection_status === "connected"
+                          ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                          : linked?.connection_status === "pending_approval"
+                            ? "border-cyan-500/40 bg-cyan-500/10 text-cyan-300"
+                            : "border-amber-500/35 bg-amber-500/10 text-amber-300"
+                      }`}>
+                        {linked?.connection_status || "not_configured"} · read_only
+                      </span>
+                    </div>
+                    {linked?.platform_account_id && (
+                      <div className="text-[11px] font-mono text-zinc-300">
+                        Account ID: {linked.platform_account_id}
+                      </div>
+                    )}
+                    <div className="text-[11px] text-zinc-400">
+                      Required approvals: <span className="text-zinc-300">{p.required_access.join(", ")}</span>
+                    </div>
                   </div>
-                  <div className="text-[11px] text-zinc-400">
-                    Required approvals: <span className="text-zinc-300">{p.required_access.join(", ")}</span>
+                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/[0.05]">
+                    <a href={p.api_docs} target="_blank" rel="noreferrer" className="text-[11px] text-indigo-400 hover:underline">
+                      API Docs →
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConnectingPlatform(p);
+                        setAcctId(linked?.platform_account_id || "");
+                        setAcctLabel(linked?.account_label || p.name);
+                        setAcctCreds({});
+                        setAcctMsg(null);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 px-3 py-1.5 text-[11px] font-semibold text-white transition"
+                    >
+                      <Plus className="h-3 w-3" /> {linked ? "Update Account" : "Connect Account"}
+                    </button>
                   </div>
-                  <a href={p.api_docs} target="_blank" rel="noreferrer" className="inline-flex text-[11px] text-indigo-400 hover:underline">
-                    Official API Docs →
-                  </a>
                 </div>
               );
             })}
           </div>
+
+          {connectingPlatform && (
+            <form onSubmit={handleSaveAdAccount} className="rounded-2xl border border-indigo-500/35 bg-[#0a0e1d] p-5 space-y-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-white">
+                    Connect {connectingPlatform.name} (Read-Only)
+                  </h3>
+                  <p className="text-[11px] text-zinc-400">
+                    Credentials are encrypted at rest with AES-256-GCM and isolated to {activeClient?.business_name || "your selected brand"}.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setConnectingPlatform(null)}
+                  className="rounded-lg border border-zinc-700 px-2.5 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800"
+                >
+                  Close
+                </button>
+              </div>
+              <div className="grid gap-3 md:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-zinc-400">Account Label</label>
+                  <input
+                    value={acctLabel}
+                    onChange={(e) => setAcctLabel(e.target.value)}
+                    placeholder={`e.g. ${activeClient?.business_name || "Brand"} ${connectingPlatform.name}`}
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-zinc-400">Ad Account / Customer ID</label>
+                  <input
+                    value={acctId}
+                    onChange={(e) => setAcctId(e.target.value)}
+                    placeholder="e.g. 123-456-7890 or act_123456"
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white font-mono"
+                  />
+                </div>
+                {(connectingPlatform.required_access || []).map((field: string) => (
+                  <div key={field}>
+                    <label className="mb-1 block text-zinc-400">{field.replace(/_/g, " ")}</label>
+                    <input
+                      type="password"
+                      value={acctCreds[field] || ""}
+                      onChange={(e) => setAcctCreds((prev) => ({ ...prev, [field]: e.target.value }))}
+                      placeholder={`Enter ${field.replace(/_/g, " ")}`}
+                      className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white"
+                    />
+                  </div>
+                ))}
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConnectingPlatform(null)}
+                  className="rounded-xl border border-zinc-700 px-3.5 py-2 text-zinc-300"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={acctSaving}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 px-4 py-2 font-semibold text-white disabled:opacity-50"
+                >
+                  {acctSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  Save Encrypted Read-Only Connection
+                </button>
+              </div>
+            </form>
+          )}
 
           <form onSubmit={handleImportCsv} className="rounded-2xl border border-indigo-500/25 bg-zinc-900/70 p-5 space-y-3 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
