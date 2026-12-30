@@ -1,5 +1,6 @@
 import React from "react";
 import {
+  BarChart3,
   ChevronLeft,
   ChevronRight,
   Compass,
@@ -26,6 +27,7 @@ const PRIMARY_ITEMS: Array<{
   { id: "lead-scraper", label: "Lead Scraper", icon: Target, accent: "from-cyan-500/25 to-indigo-500/20" },
   { id: "social-ai", label: "Social AI", icon: TrendingUp, accent: "from-fuchsia-500/25 to-violet-500/20" },
   { id: "seo-ai", label: "SEO AI", icon: Search, accent: "from-emerald-500/25 to-cyan-500/20" },
+  { id: "performance-ai", label: "Performance AI", icon: BarChart3, accent: "from-cyan-500/25 to-fuchsia-500/20" },
   { id: "competitor-research", label: "Competitor Research", icon: Radar, accent: "from-amber-500/25 to-indigo-500/20" },
 ];
 

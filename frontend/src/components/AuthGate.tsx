@@ -54,6 +54,13 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
   const [loginLoading, setLoginLoading] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [noProfilePrompt, setNoProfilePrompt] = useState(false);
+  const [loginOtpChallenge, setLoginOtpChallenge] = useState<{
+    challenge_id: string;
+    email: string;
+    message: string;
+  } | null>(null);
+  const [loginOtpCode, setLoginOtpCode] = useState("");
+  const [loginOtpTimer, setLoginOtpTimer] = useState(0);
 
   // Sign Up state
   const [name, setName] = useState("");
@@ -102,6 +109,12 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
     return () => clearInterval(t);
   }, [otpSecondsLeft]);
 
+  useEffect(() => {
+    if (loginOtpTimer <= 0) return;
+    const t = setInterval(() => setLoginOtpTimer((p) => (p > 0 ? p - 1 : 0)), 1000);
+    return () => clearInterval(t);
+  }, [loginOtpTimer]);
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError(null);
@@ -118,8 +131,20 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
         password: loginPassword,
         recaptcha_token,
       });
-      onAuthenticated(res.user);
-      setRecaptchaBadgeVisible(false);
+      if ("otp_required" in res && res.otp_required) {
+        setLoginOtpChallenge({
+          challenge_id: res.challenge_id,
+          email: res.email,
+          message: res.message,
+        });
+        setLoginOtpCode("");
+        setLoginOtpTimer(res.expires_in_seconds || 600);
+        return;
+      }
+      if ("user" in res) {
+        onAuthenticated(res.user);
+        setRecaptchaBadgeVisible(false);
+      }
     } catch (err) {
       const apiErr = err as ApiRequestError;
       if (apiErr.code === "NO_PROFILE_FOUND" || apiErr.status === 404) {
@@ -128,6 +153,33 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
       } else {
         setLoginError(apiErr.message || "Unable to sign in right now. Please try again.");
       }
+    } finally {
+      setLoginLoading(false);
+    }
+  };
+
+  const handleVerifyLoginOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!loginOtpChallenge) return;
+    setLoginError(null);
+    if (loginOtpCode.trim().length !== 6) {
+      setLoginError("Enter the 6-digit login OTP sent to your Email ID.");
+      return;
+    }
+    setLoginLoading(true);
+    try {
+      const recaptcha_token = await getRecaptchaToken("verify_otp");
+      const res = await api.verifyLoginOtp({
+        challenge_id: loginOtpChallenge.challenge_id,
+        email_otp: loginOtpCode.trim(),
+        recaptcha_token,
+      });
+      setLoginOtpChallenge(null);
+      onAuthenticated(res.user);
+      setRecaptchaBadgeVisible(false);
+    } catch (err) {
+      const apiErr = err as ApiRequestError;
+      setLoginError(apiErr.message || "Login OTP verification failed.");
     } finally {
       setLoginLoading(false);
     }
@@ -393,6 +445,58 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
               </div>
 
               {mode === "login" ? (
+                loginOtpChallenge ? (
+                  <form onSubmit={handleVerifyLoginOtp} className="space-y-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-2xl font-semibold text-white">Verify Login OTP</h3>
+                        <p className="text-sm text-zinc-400 mt-1">
+                          Enter the 6-digit code sent to {loginOtpChallenge.email} to complete sign in.
+                        </p>
+                      </div>
+                      <span className="px-2.5 py-1 rounded-lg bg-zinc-950 border border-zinc-800 text-xs font-mono text-indigo-300 shrink-0">
+                        {formatTimer(loginOtpTimer)}
+                      </span>
+                    </div>
+                    <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-200 flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+                      <span>{loginOtpChallenge.message}</span>
+                    </div>
+                    {loginError && (
+                      <div className="rounded-xl p-3.5 text-xs border bg-rose-500/10 border-rose-500/40 text-rose-200 flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span>{loginError}</span>
+                      </div>
+                    )}
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-300 mb-1.5">6-Digit Login OTP</label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={6}
+                        value={loginOtpCode}
+                        onChange={(e) => setLoginOtpCode(e.target.value.replace(/\D/g, ""))}
+                        placeholder="123456"
+                        className="w-full px-4 py-3 rounded-xl bg-zinc-950 border border-zinc-800 text-center text-lg tracking-[0.4em] text-white font-mono focus:outline-none focus:border-indigo-500"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={loginLoading}
+                      className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-semibold text-sm transition flex items-center justify-center gap-2"
+                    >
+                      {loginLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
+                      Verify &amp; Enter Workspace
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setLoginOtpChallenge(null); setLoginError(null); }}
+                      className="w-full text-xs text-zinc-400 hover:text-zinc-200 flex items-center justify-center gap-1"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" /> Back to Sign In
+                    </button>
+                  </form>
+                ) : (
                 <form onSubmit={handleLogin} className="space-y-5">
                   <div>
                     <h3 className="text-xl font-semibold text-white">Welcome back</h3>
@@ -520,6 +624,7 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
                     </button>
                   </p>
                 </form>
+                )
               ) : mode === "signup" && !otpChallenge ? (
                 <form onSubmit={handleRequestOtps} className="space-y-4">
                   <div>
