@@ -1,0 +1,31 @@
+name: Autonomous Security Monitor
+
+on:
+  schedule:
+    # Daily secret + dependency + live header audit (03:00 UTC)
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  autonomous-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run non-printing secret & live header scan
+        run: node scripts/security-scan.mjs
+
+      - name: Audit Admin dependencies
+        working-directory: admin
+        run: npm audit --omit=dev --audit-level=critical
+
+      - name: Audit Frontend dependencies
+        working-directory: frontend
+        run: npm audit --omit=dev --audit-level=critical

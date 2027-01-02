@@ -469,6 +469,140 @@ export async function handleAdminRequest(request) {
     return json({ logs: rows });
   }
 
+  // ---- AUTONOMOUS SECURITY CONTROL CENTER ----
+  if (path === "/api/admin/security/center" && method === "GET") {
+    const [scans, bugs, healthRows, secSummary, mfaStats, providers] = await Promise.all([
+      sql`SELECT id, scan_type, status, triggered_by, severity_counts_json, findings_json, created_at FROM security_scans ORDER BY created_at DESC LIMIT 15`,
+      sql`SELECT id, component, title, root_cause, severity, proposed_fix, git_branch, status, detected_at, updated_at FROM detected_bugs ORDER BY detected_at DESC LIMIT 50`,
+      sql`SELECT id, target, status_code, ok, latency_ms, detail, checked_at FROM health_checks ORDER BY checked_at DESC LIMIT 20`,
+      sql`SELECT severity, COUNT(*)::int AS c FROM security_logs WHERE created_at >= NOW() - INTERVAL '7 days' GROUP BY severity`,
+      sql`SELECT COUNT(*) FILTER (WHERE is_super_admin = TRUE OR admin_role IN ('admin','super_admin'))::int AS admin_count, COUNT(*) FILTER (WHERE (is_super_admin = TRUE OR admin_role IN ('admin','super_admin')) AND mfa_enabled = TRUE)::int AS mfa_count FROM users`,
+      sql`SELECT provider, health_status, last_error, last_checked_at FROM platform_provider_configs ORDER BY priority_order ASC`,
+    ]);
+    return json({
+      scans,
+      bugs,
+      health_checks: healthRows,
+      security_events_7d: secSummary,
+      admin_mfa: mfaStats[0] || { admin_count: 0, mfa_count: 0 },
+      gateway_providers: providers,
+      env_hygiene: {
+        DATABASE_URL: isDatabaseConfigured(),
+        ADMIN_SESSION_SECRET: Boolean(String(process.env.ADMIN_SESSION_SECRET || "").trim()),
+        AUTH_SESSION_SECRET: Boolean(String(process.env.AUTH_SESSION_SECRET || "").trim()),
+        RESEARCH_ENCRYPTION_KEY: Boolean(String(process.env.RESEARCH_ENCRYPTION_KEY || "").trim()),
+        RECAPTCHA_SECRET_KEY: Boolean(String(process.env.RECAPTCHA_SECRET_KEY || process.env.Recaptcha_Secret_Key || "").trim()),
+      },
+    });
+  }
+
+  if (path === "/api/admin/security/health-check" && method === "POST") {
+    const targets = ["https://app.ideawonderai.com", "https://admin.ideawonderai.com"];
+    const results = [];
+    for (const target of targets) {
+      const t0 = Date.now();
+      try {
+        const resp = await fetch(target, { method: "HEAD", signal: AbortSignal.timeout(8000) });
+        const latencyMs = Date.now() - t0;
+        const ok = resp.status >= 200 && resp.status < 400;
+        await sql`INSERT INTO health_checks (target, status_code, ok, latency_ms, detail) VALUES (${target}, ${resp.status}, ${ok}, ${latencyMs}, ${ok ? "reachable" : `HTTP ${resp.status}`})`;
+        results.push({ target, status_code: resp.status, ok, latency_ms: latencyMs });
+      } catch (err) {
+        const latencyMs = Date.now() - t0;
+        const detail = String(err?.message || "timeout").slice(0, 120);
+        await sql`INSERT INTO health_checks (target, status_code, ok, latency_ms, detail) VALUES (${target}, NULL, FALSE, ${latencyMs}, ${detail})`;
+        results.push({ target, status_code: null, ok: false, latency_ms: latencyMs, detail });
+      }
+    }
+    const db = await dbHealthCheck();
+    await sql`INSERT INTO health_checks (target, status_code, ok, latency_ms, detail) VALUES ('neon-postgres', ${db.ok ? 200 : 503}, ${db.ok}, ${db.latencyMs || 0}, ${db.ok ? "connected" : String(db.error || "error").slice(0, 120)})`;
+    results.push({ target: "neon-postgres", ok: db.ok, latency_ms: db.latencyMs || 0 });
+    return json({ ok: true, results });
+  }
+
+  if (path === "/api/admin/security/scan" && method === "POST") {
+    const findings = [];
+    const counts = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0, INFO: 0 };
+    const addFinding = (severity, component, title, remediation) => {
+      counts[severity] = (counts[severity] || 0) + 1;
+      findings.push({ severity, component, title, remediation });
+    };
+
+    // 1. Live portal security header checks
+    for (const target of ["https://app.ideawonderai.com", "https://admin.ideawonderai.com"]) {
+      const t0 = Date.now();
+      try {
+        const resp = await fetch(target, { method: "HEAD", signal: AbortSignal.timeout(8000) });
+        const latencyMs = Date.now() - t0;
+        await sql`INSERT INTO health_checks (target, status_code, ok, latency_ms, detail) VALUES (${target}, ${resp.status}, ${resp.ok}, ${latencyMs}, 'scan_probe')`;
+        if (!resp.headers.get("strict-transport-security")) addFinding("HIGH", target, "Missing HSTS header", "Add Strict-Transport-Security in vercel.json.");
+        if (!resp.headers.get("content-security-policy")) addFinding("HIGH", target, "Missing CSP header", "Add Content-Security-Policy in vercel.json.");
+        if (resp.headers.get("x-frame-options") !== "DENY") addFinding("MEDIUM", target, "X-Frame-Options not set to DENY", "Set X-Frame-Options: DENY.");
+        if (resp.headers.get("x-content-type-options") !== "nosniff") addFinding("MEDIUM", target, "Missing X-Content-Type-Options: nosniff", "Add nosniff header.");
+        if (target.includes("admin.") && !resp.headers.get("x-robots-tag")) addFinding("MEDIUM", target, "Missing X-Robots-Tag noindex on Admin Portal", "Add X-Robots-Tag header.");
+      } catch {
+        addFinding("CRITICAL", target, "Portal unreachable during live scan", "Verify Vercel deployment & DNS immediately.");
+      }
+    }
+
+    // 2. Env & secret hygiene checks (booleans only, never values)
+    if (!String(process.env.RESEARCH_ENCRYPTION_KEY || "").trim()) {
+      addFinding("MEDIUM", "env", "RESEARCH_ENCRYPTION_KEY not set separately", "Set a dedicated 32-byte hex key so rotating session secrets does not invalidate encrypted provider keys.");
+    }
+    if (!String(process.env.RECAPTCHA_SECRET_KEY || process.env.Recaptcha_Secret_Key || "").trim()) {
+      addFinding("HIGH", "recaptcha", "reCAPTCHA secret missing on Admin Portal", "Add RECAPTCHA_SECRET_KEY in Vercel Admin project env vars.");
+    }
+
+    // 3. Admin MFA enrollment check
+    const mfaRow = (await sql`
+      SELECT COUNT(*) FILTER (WHERE is_super_admin = TRUE OR admin_role IN ('admin','super_admin'))::int AS admin_count,
+             COUNT(*) FILTER (WHERE (is_super_admin = TRUE OR admin_role IN ('admin','super_admin')) AND mfa_enabled = TRUE)::int AS mfa_count
+      FROM users
+    `)[0];
+    if ((mfaRow?.admin_count || 0) > (mfaRow?.mfa_count || 0)) {
+      addFinding("MEDIUM", "admin-auth", "One or more Admin accounts do not have TOTP MFA enabled", "Enroll via POST /api/admin/auth/mfa/setup & /mfa/enable.");
+    }
+
+    // 4. Recent failed admin login burst check
+    const fails = (await sql`
+      SELECT COUNT(*)::int AS c FROM security_logs
+      WHERE event_type IN ('admin_login_failed', 'admin_unauthorized_access') AND created_at >= NOW() - INTERVAL '24 hours'
+    `)[0]?.c || 0;
+    if (fails >= 10) {
+      addFinding("HIGH", "auth-monitor", `${fails} failed/unauthorized admin attempts in last 24h`, "Review Security Logs & consider IP blocks.");
+    } else if (fails > 0) {
+      addFinding("INFO", "auth-monitor", `${fails} failed/unauthorized admin attempt(s) logged in last 24h`, "Normal monitoring.");
+    }
+
+    const saved = await sql`
+      INSERT INTO security_scans (scan_type, status, triggered_by, severity_counts_json, findings_json)
+      VALUES ('live_full', 'completed', ${admin.email}, ${JSON.stringify(counts)}::jsonb, ${JSON.stringify(findings)}::jsonb)
+      RETURNING id, scan_type, status, triggered_by, severity_counts_json, findings_json, created_at
+    `;
+    await writeAuditDb({ actorUserId: admin.id, action: "security.scan.executed", resourceType: "security_scan", resourceId: saved[0]?.id || "", metadata: counts, ip });
+    return json({ ok: true, scan: saved[0] });
+  }
+
+  const bugStatusMatch = path.match(/^\/api\/admin\/security\/bugs\/([^/]+)\/status$/);
+  if (bugStatusMatch && method === "POST") {
+    if (!hasAdminPermission(admin, "admin")) {
+      return json({ detail: "Admin privilege required." }, 403);
+    }
+    const bugId = bugStatusMatch[1];
+    const nextStatus = String(body.status || "").trim();
+    if (!["open", "proposed", "approved", "fixed", "dismissed"].includes(nextStatus)) {
+      return json({ detail: "Invalid status." }, 400);
+    }
+    const rows = await sql`
+      UPDATE detected_bugs SET status = ${nextStatus}, updated_at = NOW()
+      WHERE id = ${bugId}
+      RETURNING id, title, status, updated_at
+    `;
+    if (!rows.length) return json({ detail: "Issue not found." }, 404);
+    await writeAuditDb({ actorUserId: admin.id, action: "security.bug.updated", resourceType: "detected_bug", resourceId: bugId, metadata: { status: nextStatus }, ip });
+    return json({ ok: true, bug: rows[0] });
+  }
+
   if (path === "/api/admin/usage" && method === "GET") {
     const aiRows = await sql`
       SELECT operation, provider, model,

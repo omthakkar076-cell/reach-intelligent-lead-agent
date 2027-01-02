@@ -35,6 +35,10 @@ export default function App() {
   const [usage, setUsage] = useState<any[]>([]);
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [secLogs, setSecLogs] = useState<any[]>([]);
+  const [secCenter, setSecCenter] = useState<any>(null);
+  const [scanBusy, setScanBusy] = useState(false);
+  const [hcBusy, setHcBusy] = useState(false);
+  const [secMsg, setSecMsg] = useState<string | null>(null);
   const [health, setHealth] = useState<any>(null);
   const [providers, setProviders] = useState<any[]>([]);
   const [gwLogs, setGwLogs] = useState<any[]>([]);
@@ -71,7 +75,14 @@ export default function App() {
       if (target === "users") setUsers((await adminApi.users()).users);
       if (target === "usage") setUsage((await adminApi.usage()).usage);
       if (target === "audit") setAuditLogs((await adminApi.auditLogs()).logs);
-      if (target === "security") setSecLogs((await adminApi.securityLogs()).logs);
+      if (target === "security") {
+        const [logsRes, ctrRes] = await Promise.all([
+          adminApi.securityLogs(),
+          adminApi.securityCenter().catch(() => null),
+        ]);
+        setSecLogs(logsRes.logs);
+        setSecCenter(ctrRes);
+      }
       if (target === "health") setHealth(await adminApi.health());
       if (target === "gateway") {
         const [pRes, lRes] = await Promise.all([adminApi.researchProviders(), adminApi.researchLogs()]);
@@ -465,30 +476,182 @@ export default function App() {
         )}
 
         {tab === "security" && (
-          <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-zinc-800 text-zinc-400">
-                <tr>
-                  <th className="p-3">Time</th>
-                  <th className="p-3">Severity</th>
-                  <th className="p-3">Event</th>
-                  <th className="p-3">Target</th>
-                  <th className="p-3">Detail</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-zinc-800/70">
-                {secLogs.map((l) => (
-                  <tr key={l.id}>
-                    <td className="p-3 text-zinc-400">{new Date(l.created_at).toLocaleString()}</td>
-                    <td className="p-3 uppercase font-semibold">{l.severity}</td>
-                    <td className="p-3 font-mono text-amber-300">{l.event_type}</td>
-                    <td className="p-3">{l.email_or_ip}</td>
-                    <td className="p-3 text-zinc-400">{l.detail}</td>
-                  </tr>
+          <div className="space-y-5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-500/30 bg-indigo-500/10 p-4">
+              <div>
+                <div className="text-sm font-semibold text-white">Autonomous Security Control Center</div>
+                <p className="text-[11px] text-indigo-200/80 mt-0.5">
+                  Live header &amp; uptime probes, env/secret hygiene (booleans only), MFA posture, bug/repair queue &amp; audit events.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  disabled={hcBusy}
+                  onClick={async () => {
+                    setHcBusy(true); setSecMsg(null);
+                    try {
+                      await adminApi.runHealthCheck();
+                      setSecMsg("Live health check completed.");
+                      await loadTabData("security");
+                    } catch (e: any) { setSecMsg(e?.message || "Health check failed."); }
+                    finally { setHcBusy(false); }
+                  }}
+                  className="rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-2 font-semibold text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-50"
+                >
+                  {hcBusy ? "Checking..." : "Run Health Check"}
+                </button>
+                <button
+                  disabled={scanBusy}
+                  onClick={async () => {
+                    setScanBusy(true); setSecMsg(null);
+                    try {
+                      const r = await adminApi.runSecurityScan();
+                      const c = r.scan?.severity_counts_json || {};
+                      setSecMsg(`Live scan complete — CRIT:${c.CRITICAL || 0} HIGH:${c.HIGH || 0} MED:${c.MEDIUM || 0} LOW:${c.LOW || 0}`);
+                      await loadTabData("security");
+                    } catch (e: any) { setSecMsg(e?.message || "Security scan failed."); }
+                    finally { setScanBusy(false); }
+                  }}
+                  className="rounded-xl bg-indigo-600 px-3.5 py-2 font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+                >
+                  {scanBusy ? "Scanning..." : "Run Live Security Scan"}
+                </button>
+              </div>
+            </div>
+
+            {secMsg && (
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-emerald-200">{secMsg}</div>
+            )}
+
+            {secCenter && (
+              <div className="grid gap-3 md:grid-cols-4">
+                <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-4">
+                  <div className="text-[11px] text-zinc-400">Admin MFA Coverage</div>
+                  <div className="mt-1 font-mono text-lg font-bold text-white">
+                    {secCenter.admin_mfa?.mfa_count || 0} / {secCenter.admin_mfa?.admin_count || 0}
+                  </div>
+                </div>
+                <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-4">
+                  <div className="text-[11px] text-zinc-400">Latest Scan Findings</div>
+                  <div className="mt-1 font-mono text-xs text-zinc-200">
+                    {secCenter.scans?.[0]
+                      ? `CRIT ${secCenter.scans[0].severity_counts_json?.CRITICAL || 0} · HIGH ${secCenter.scans[0].severity_counts_json?.HIGH || 0} · MED ${secCenter.scans[0].severity_counts_json?.MEDIUM || 0}`
+                      : "No scan yet"}
+                  </div>
+                </div>
+                <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-4">
+                  <div className="text-[11px] text-zinc-400">Open Bugs / Repairs</div>
+                  <div className="mt-1 font-mono text-lg font-bold text-white">
+                    {(secCenter.bugs || []).filter((b: any) => b.status === "open" || b.status === "proposed").length}
+                  </div>
+                </div>
+                <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-4">
+                  <div className="text-[11px] text-zinc-400">Secrets Hygiene</div>
+                  <div className="mt-1 flex flex-wrap gap-1.5">
+                    {Object.entries(secCenter.env_hygiene || {}).map(([k, v]) => (
+                      <span key={k} className={`rounded px-1.5 py-0.5 text-[10px] font-mono ${v ? "bg-emerald-500/15 text-emerald-300" : "bg-amber-500/15 text-amber-300"}`}>
+                        {k}: {v ? "OK" : "MISSING"}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {secCenter?.scans?.[0]?.findings_json?.length > 0 && (
+              <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-4 space-y-2">
+                <div className="font-semibold text-white">Latest Scan Findings</div>
+                {secCenter.scans[0].findings_json.map((f: any, i: number) => (
+                  <div key={i} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-950/60 p-2.5">
+                    <div>
+                      <span className={`mr-2 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                        f.severity === "CRITICAL" ? "bg-rose-500/20 text-rose-300" :
+                        f.severity === "HIGH" ? "bg-amber-500/20 text-amber-300" :
+                        "bg-zinc-800 text-zinc-300"
+                      }`}>{f.severity}</span>
+                      <span className="font-medium text-white">{f.title}</span>
+                      <span className="ml-2 text-zinc-500">({f.component})</span>
+                    </div>
+                    <span className="text-[11px] text-zinc-400">{f.remediation}</span>
+                  </div>
                 ))}
-                {!secLogs.length && <tr><td colSpan={5} className="p-6 text-center text-zinc-500">No security events recorded yet.</td></tr>}
-              </tbody>
-            </table>
+              </div>
+            )}
+
+            {secCenter?.health_checks?.length > 0 && (
+              <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 overflow-x-auto">
+                <div className="border-b border-zinc-800 p-3 font-semibold text-white">Recent Live Health Checks</div>
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-zinc-800 text-zinc-400">
+                    <tr><th className="p-2.5">Target</th><th className="p-2.5">Status</th><th className="p-2.5">Latency</th><th className="p-2.5">Detail</th><th className="p-2.5">Checked</th></tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-800/70">
+                    {secCenter.health_checks.slice(0, 9).map((h: any) => (
+                      <tr key={h.id}>
+                        <td className="p-2.5 font-mono text-zinc-200">{h.target}</td>
+                        <td className="p-2.5">{h.ok ? <span className="text-emerald-400">OK ({h.status_code || "200"})</span> : <span className="text-rose-400">FAIL</span>}</td>
+                        <td className="p-2.5 font-mono">{h.latency_ms} ms</td>
+                        <td className="p-2.5 text-zinc-400">{h.detail}</td>
+                        <td className="p-2.5 text-zinc-500">{new Date(h.checked_at).toLocaleString()}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {secCenter?.bugs?.length > 0 && (
+              <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 overflow-x-auto">
+                <div className="border-b border-zinc-800 p-3 font-semibold text-white">Bug Detection &amp; Repair Queue</div>
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-zinc-800 text-zinc-400">
+                    <tr><th className="p-2.5">Severity</th><th className="p-2.5">Issue</th><th className="p-2.5">Component</th><th className="p-2.5">Status</th><th className="p-2.5 text-right">Action</th></tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-800/70">
+                    {secCenter.bugs.map((b: any) => (
+                      <tr key={b.id}>
+                        <td className="p-2.5 font-mono">{b.severity}</td>
+                        <td className="p-2.5 text-white">{b.title}<div className="text-[10px] text-zinc-400">{b.proposed_fix}</div></td>
+                        <td className="p-2.5 text-zinc-400">{b.component}</td>
+                        <td className="p-2.5 uppercase text-[10px]">{b.status}</td>
+                        <td className="p-2.5 text-right space-x-1.5">
+                          <button onClick={() => adminApi.updateBugStatus(b.id, "approved").then(() => loadTabData("security"))} className="rounded border border-emerald-500/40 px-2 py-0.5 text-[10px] text-emerald-300">Approve</button>
+                          <button onClick={() => adminApi.updateBugStatus(b.id, "fixed").then(() => loadTabData("security"))} className="rounded border border-indigo-500/40 px-2 py-0.5 text-[10px] text-indigo-300">Mark Fixed</button>
+                          <button onClick={() => adminApi.updateBugStatus(b.id, "dismissed").then(() => loadTabData("security"))} className="rounded border border-zinc-700 px-2 py-0.5 text-[10px] text-zinc-400">Dismiss</button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 overflow-x-auto">
+              <div className="border-b border-zinc-800 p-3 font-semibold text-white">Security Event Logs</div>
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-zinc-800 text-zinc-400">
+                  <tr>
+                    <th className="p-3">Time</th>
+                    <th className="p-3">Severity</th>
+                    <th className="p-3">Event</th>
+                    <th className="p-3">Target</th>
+                    <th className="p-3">Detail</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-800/70">
+                  {secLogs.map((l) => (
+                    <tr key={l.id}>
+                      <td className="p-3 text-zinc-400">{new Date(l.created_at).toLocaleString()}</td>
+                      <td className="p-3 uppercase font-semibold">{l.severity}</td>
+                      <td className="p-3 font-mono text-amber-300">{l.event_type}</td>
+                      <td className="p-3">{l.email_or_ip}</td>
+                      <td className="p-3 text-zinc-400">{l.detail}</td>
+                    </tr>
+                  ))}
+                  {!secLogs.length && <tr><td colSpan={5} className="p-6 text-center text-zinc-500">No security events recorded yet.</td></tr>}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
 

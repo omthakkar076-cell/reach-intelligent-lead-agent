@@ -62,6 +62,23 @@ export const adminApi = {
   usage: () => req<{ usage: any[] }>("/api/admin/usage"),
   auditLogs: () => req<{ logs: any[] }>("/api/admin/audit-logs"),
   securityLogs: () => req<{ logs: any[] }>("/api/admin/security-logs"),
+  securityCenter: () =>
+    req<{
+      scans: any[];
+      bugs: any[];
+      health_checks: any[];
+      security_events_7d: Array<{ severity: string; c: number }>;
+      admin_mfa: { admin_count: number; mfa_count: number };
+      gateway_providers: any[];
+      env_hygiene: Record<string, boolean>;
+    }>("/api/admin/security/center"),
+  runSecurityScan: () => req<{ ok: boolean; scan: any }>("/api/admin/security/scan", { method: "POST" }),
+  runHealthCheck: () => req<{ ok: boolean; results: any[] }>("/api/admin/security/health-check", { method: "POST" }),
+  updateBugStatus: (id: string, status: string) =>
+    req<{ ok: boolean; bug: any }>(`/api/admin/security/bugs/${encodeURIComponent(id)}/status`, {
+      method: "POST",
+      body: JSON.stringify({ status }),
+    }),
   health: () => req<{ ok: boolean; database: any; env_flags: Record<string, boolean>; checked_at: string }>("/api/admin/health"),
   researchProviders: () => req<{ providers: any[] }>("/api/admin/research-providers"),
   saveResearchProvider: (patch: {
