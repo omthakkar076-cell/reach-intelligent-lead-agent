@@ -546,6 +546,15 @@ export default function App() {
                   </div>
                 </div>
                 <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-4">
+                  <div className="text-[11px] text-zinc-400">CAPTCHA Bot Shield (7d)</div>
+                  <div className="mt-1 font-mono text-sm font-bold text-emerald-300">
+                    {secCenter.captcha_monitor?.configured ? "ACTIVE" : "UNCONFIGURED"}{" "}
+                    <span className="text-xs text-zinc-400 font-normal">
+                      · {secCenter.captcha_monitor?.blocked_7d || 0} blocked
+                    </span>
+                  </div>
+                </div>
+                <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-4">
                   <div className="text-[11px] text-zinc-400">Secrets Hygiene</div>
                   <div className="mt-1 flex flex-wrap gap-1.5">
                     {Object.entries(secCenter.env_hygiene || {}).map(([k, v]) => (

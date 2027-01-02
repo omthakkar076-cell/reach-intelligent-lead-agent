@@ -486,6 +486,12 @@ export async function handleAdminRequest(request) {
       security_events_7d: secSummary,
       admin_mfa: mfaStats[0] || { admin_count: 0, mfa_count: 0 },
       gateway_providers: providers,
+      captcha_monitor: {
+        provider: "Google reCAPTCHA v3 (Server-Side Verified)",
+        configured: Boolean(String(process.env.RECAPTCHA_SECRET_KEY || process.env.Recaptcha_Secret_Key || "").trim()),
+        blocked_7d: (await sql`SELECT COUNT(*)::int AS c FROM security_logs WHERE event_type LIKE '%captcha_failed%' AND created_at >= NOW() - INTERVAL '7 days'`)[0]?.c || 0,
+        last_blocked_at: (await sql`SELECT MAX(created_at) AS ts FROM security_logs WHERE event_type LIKE '%captcha_failed%'`)[0]?.ts || null,
+      },
       env_hygiene: {
         DATABASE_URL: isDatabaseConfigured(),
         ADMIN_SESSION_SECRET: Boolean(String(process.env.ADMIN_SESSION_SECRET || "").trim()),
